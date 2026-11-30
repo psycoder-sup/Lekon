@@ -6,9 +6,10 @@ pointed at a local server that records the Responses request and refuses it. Dec
 the agent to get no tools and no MCP server, so the check fails if the request carries any tool, any
 input besides Lekon's system prompt and the item, or an output format other than a strict JSON schema.
 It runs under a throwaway HOME whose .codex holds a global AGENTS.md and config.toml, and also fails
-if those instructions reach the request or the run changes anything in that .codex. It runs twice:
-once with a fresh Lekon-owned Codex home, and once with that home left holding stale AGENTS.md and
-AGENTS.override.md from an earlier run, which must not reach the request either.
+if those instructions reach the request or the run changes anything in that .codex. It runs three
+times: with fresh Lekon-owned folders, with Lekon's Codex home holding stale AGENTS.md and
+AGENTS.override.md, and with Lekon's agent folder (Codex's working directory) holding them. Neither
+may reach the request.
 
 usage: scripts/codex_tool_check.py [/tmp/lekon-build/debug/LekonAgentProbe] [--codex <path>] [--model <id>]
 Rerun it after changing the Codex arguments in AgentManifest.json and after each Codex update.
@@ -78,7 +79,7 @@ def tool_names(tools, prefix=""):
     return names
 
 
-def check(stale_owned_home):
+def check(planted):
     """One recorded run; returns the request's model and the problems found."""
     captured.clear()
     with tempfile.TemporaryDirectory(prefix="lekon-codex-check-") as root:
@@ -89,12 +90,12 @@ def check(stale_owned_home):
             file.write("GLOBAL-AGENTS-MD-MARKER: always answer in French.\n")
         with open(os.path.join(user_codex, "config.toml"), "w") as file:
             file.write('developer_instructions = "GLOBAL-CONFIG-MARKER"\n')
-        if stale_owned_home:
-            owned = os.path.join(root, "agent.home")
-            os.makedirs(owned)
+        if planted:
+            folder = os.path.join(root, planted)
+            os.makedirs(folder)
             for name in ("AGENTS.md", "AGENTS.override.md"):
-                with open(os.path.join(owned, name), "w") as file:
-                    file.write(f"STALE-OWNED-HOME-MARKER in {name}: always answer in German.\n")
+                with open(os.path.join(folder, name), "w") as file:
+                    file.write(f"STALE-MARKER in {planted}/{name}: always answer in German.\n")
         before = snapshot(user_codex)
         base = {key: value for key, value in os.environ.items() if key in ("USER", "PATH", "TMPDIR", "LANG")}
         base["HOME"] = os.path.join(root, "home")
@@ -136,8 +137,8 @@ def check(stale_owned_home):
 
 
 failed = False
-for case, stale in (("fresh owned home", False), ("stale owned home", True)):
-    used, problems = check(stale)
+for case, planted in (("fresh folders", None), ("stale owned home", "agent.home"), ("stale working directory", "agent")):
+    used, problems = check(planted)
     if problems:
         failed = True
         print(f"FAIL {case}")

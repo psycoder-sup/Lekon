@@ -58,6 +58,7 @@ private struct Folders {
 
     @Test func staleInstructionsInTheOwnedHomeAreRemovedAndCodexStateIsKept() throws {
         let folders = Folders()
+        try FileManager.default.createDirectory(at: folders.agent, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: folders.home, withIntermediateDirectories: true)
         for name in ["AGENTS.md", "AGENTS.override.md", "state_5.sqlite"] {
             try Data("STALE".utf8).write(to: folders.home.appendingPathComponent(name))
@@ -89,6 +90,7 @@ private struct Folders {
 
     @Test func aSymlinkedOwnedHomeIsRefusedAndItsTargetIsUntouched() throws {
         let folders = Folders()
+        try FileManager.default.createDirectory(at: folders.agent, withIntermediateDirectories: true)
         let elsewhere = folders.root.appendingPathComponent("elsewhere")
         try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
         try Data("KEEP".utf8).write(to: elsewhere.appendingPathComponent("AGENTS.md"))

@@ -5,6 +5,7 @@
       "wire": "claude_stream_json",
       "minimum_version": "2.1.321",
       "model": "haiku",
+      "environment": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
       "signed_out_patterns": ["Failed to authenticate", "OAuth session expired", "OAuth token", "Not logged in", "/login", "Invalid API key", "Authentication required"],
       "arguments": [
         "-p",
@@ -63,7 +64,8 @@
         "--output-schema", "{strict_schema_file}",
         "-"
       ],
-      "home": {"variable": "CODEX_HOME", "user_default": ".codex", "linked": ["auth.json"], "cleared": ["AGENTS.override.md", "AGENTS.md"]},
+      "home": {"variable": "CODEX_HOME", "user_default": ".codex", "linked": ["auth.json"]},
+      "cleared": ["AGENTS.override.md", "AGENTS.md"],
       "model_catalog_entry": {"supported_in_api": true, "visibility": "hide", "priority": 0, "tool_mode": "direct", "shell_type": "disabled", "input_modalities": ["text"], "experimental_supported_tools": [], "supported_reasoning_levels": [{"effort": "low", "description": "low"}], "default_reasoning_level": "low", "support_verbosity": false, "truncation_policy": {"mode": "tokens", "limit": 10000}, "context_window": 100000}
     }
   },
