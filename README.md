@@ -6,7 +6,7 @@ Lekon needs a Mac with Apple silicon and macOS 14 or later.
 
 ## Install
 
-Download the latest `Lekon-<version>.dmg` from the [releases page](https://github.com/psycoder-sup/Lekon/releases/latest) and drag Lekon onto Applications. The released app is signed, approved by Apple, and updates itself through **Lekon > Check for Updates…**. [docs/INSTALL.md](docs/INSTALL.md) covers the first launch, connecting your assistant, and uninstalling.
+Download [Lekon.dmg](https://github.com/psycoder-sup/Lekon/releases/latest/download/Lekon.dmg), the latest release (every version is on the [releases page](https://github.com/psycoder-sup/Lekon/releases)), and drag Lekon onto Applications. The released app is signed, approved by Apple, and updates itself through **Lekon > Check for Updates…**. [docs/INSTALL.md](docs/INSTALL.md) covers the first launch, connecting your assistant, and uninstalling.
 
 ## Build from source
 

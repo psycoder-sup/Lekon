@@ -75,7 +75,7 @@ Run the script from a normal Terminal. The signer and Sparkle's tools read the k
 | --- | --- |
 | `scripts/release.sh --dry-run` | Build, MCP bundle, sign (ad hoc, or the signer without Apple), disk image, verify. No Sparkle signature or upload. The result is not for distribution. |
 | `scripts/release.sh` | Everything except the upload. Needs the signer. Leaves `build/release/Lekon-<version>.dmg`, `build/release/Lekon-<version>.mcpb` and a feed entry in `build/release/appcast.xml`. |
-| `scripts/release.sh --publish` | The same, then creates release `v<version>` with the disk image and the MCP bundle, and pushes the updated feeds. |
+| `scripts/release.sh --publish` | The same, then creates release `v<version>` with the disk image (as `Lekon-<version>.dmg` and as `Lekon.dmg`) and the MCP bundle, and pushes the updated feeds. |
 
 The steps, in order:
 
@@ -87,7 +87,7 @@ The steps, in order:
 6. The disk image with an Applications shortcut, `<signer> dmg`, Gatekeeper.
 7. Mount the disk image and verify the app inside it, including its copy of the MCP bundle.
 8. Sign the disk image with the Sparkle key and write the feed entry.
-9. With `--publish`: upload the disk image and the MCP bundle first, then push the feeds, so no installed copy is offered a file that is not there yet.
+9. With `--publish`: upload the disk image and the MCP bundle first, then push the feeds, so no installed copy is offered a file that is not there yet. The disk image is uploaded twice, as `Lekon-<version>.dmg` and as a byte-identical copy `Lekon.dmg`, so `https://github.com/psycoder-sup/Lekon/releases/latest/download/Lekon.dmg` always downloads the newest release; the README and `docs/INSTALL.md` link there. The feed names only `Lekon-<version>.dmg`, whose URL never changes. A release uploaded by hand needs both names too.
 
 ## The MCP bundle
 
