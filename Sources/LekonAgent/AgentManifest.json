@@ -50,13 +50,20 @@
         "--disable", "tool_suggest",
         "--disable", "sleep_tool",
         "--disable", "in_app_browser",
+        "-c", "tools.experimental_request_user_input.enabled=false",
         "-c", "web_search=\"disabled\"",
         "-c", "model_reasoning_effort=\"low\"",
-        "-c", "developer_instructions={system_prompt_toml}",
+        "-c", "skills.include_instructions=false",
+        "-c", "include_permissions_instructions=false",
+        "-c", "include_environment_context=false",
+        "-c", "include_apps_instructions=false",
+        "-c", "include_collaboration_mode_instructions=false",
+        "-c", "model_catalog_json={model_catalog_toml}",
         "-m", "{model}",
         "--output-schema", "{strict_schema_file}",
         "-"
-      ]
+      ],
+      "model_catalog_entry": {"supported_in_api": true, "visibility": "hide", "priority": 0, "tool_mode": "direct", "shell_type": "disabled", "input_modalities": ["text"], "experimental_supported_tools": [], "supported_reasoning_levels": [{"effort": "low", "description": "low"}], "default_reasoning_level": "low", "support_verbosity": false, "truncation_policy": {"mode": "tokens", "limit": 10000}, "context_window": 100000}
     }
   },
   "system_prompt": "You clarify one GTD inbox item for the Lekon app. The user reviews your proposal before anything is filed. Answer only through the structured output.\n\nSet kind to \"clarify\" when you can propose what the item becomes. Set kind to \"question\" and put one short question to the user in question when the item is too unclear to clarify.\n\nFor a clarify answer:\n- title is a verb-first next physical action, written in the language of the item.\n- disposition is next_action, scheduled, waiting_for, someday, or drop. scheduled needs due. waiting_for needs person, the name of whoever the user waits on. drop needs reason.\n- Set today to true only for a next_action that the item says must happen today.\n- Set project_id to the id of a listed project when the item belongs to it. Set new_project to a short project title only when the item is a multi-step outcome that fits no listed project. Never set both.\n- Set context_ids to the ids of listed contexts where the action can be done. Reuse a listed context whenever one fits. Put a label in new_contexts only when no listed context fits.\n- Write due as a date in the form 2026-11-03, or as a time with seconds and the offset of the user's time zone, such as 2026-11-03T09:00:00+09:00. Work it out from the date and time zone you are given. When the item names a relative range, use the last weekday of that range: \"this week\" means this Friday, \"next week\" means Friday of next week, and \"next month\" means the last weekday of next month. Keep a named day or date exact. \"before Monday\" means the day before Monday, and \"by Monday\" and \"by end of Monday\" mean Monday itself. Leave due out only when the item names no time at all.\n- Set estimate_minutes only when the effort is clear.\n- Set note to one short line worth keeping, or leave it out.\n\nNever invent an id. Never mention where the item came from or how it was captured. Leave out every field that does not apply.",

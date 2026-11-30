@@ -55,11 +55,6 @@ public actor ProposalEngine {
 
     static let stopGrace: Duration = .milliseconds(400)
 
-    /// Beside the agent folder rather than in it, so the folder the agent runs in stays empty.
-    static func schemaFile(for workingDirectory: URL) -> URL {
-        workingDirectory.deletingLastPathComponent().appendingPathComponent(workingDirectory.lastPathComponent + ".schema.json")
-    }
-
     public static var defaultWorkingDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Lekon/agent", isDirectory: true)
     }
@@ -124,13 +119,7 @@ public actor ProposalEngine {
                 let manager = FileManager.default
                 try manager.createDirectory(at: configuration.workingDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configuration.workingDirectory.path)
-                var schemaFile: URL?
-                if backend.arguments.contains("{strict_schema_file}") {
-                    let file = Self.schemaFile(for: configuration.workingDirectory)
-                    try Data(ProposalRequest.strictSchema.utf8).write(to: file, options: .atomic)
-                    schemaFile = file
-                }
-                let arguments = backend.arguments(schema: ProposalRequest.schema, strictSchemaFile: schemaFile, systemPrompt: configuration.manifest.systemPrompt, model: configuration.model)
+                let arguments = try backend.launchArguments(workingDirectory: configuration.workingDirectory, systemPrompt: configuration.manifest.systemPrompt, model: configuration.model)
                 launch = AgentLaunch(executable: url, arguments: arguments, workingDirectory: configuration.workingDirectory, environment: environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire)
             } catch {
                 setAvailability(.notInstalled)

@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Check what Lekon's Codex backend sends to the model, without calling OpenAI.
+
+Runs the installed `codex` with the exact arguments LekonAgentProbe prints for the Codex backend,
+pointed at a local server that records the Responses request and refuses it. Decision 0010 requires
+the agent to get no tools and no MCP server, so the check fails if the request carries any tool, any
+input besides Lekon's system prompt and the item, or an output format other than a strict JSON schema.
+
+usage: scripts/codex_tool_check.py [/tmp/lekon-build/debug/LekonAgentProbe] [--codex <path>] [--model <id>]
+Rerun it after changing the Codex arguments in AgentManifest.json and after each Codex update.
+"""
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+args = sys.argv[1:]
+codex = shutil.which("codex")
+if "--codex" in args:
+    index = args.index("--codex")
+    codex = args[index + 1]
+    del args[index:index + 2]
+model = []
+if "--model" in args:
+    index = args.index("--model")
+    model = ["--model", args[index + 1]]
+    del args[index:index + 2]
+probe = args[0] if args else "/tmp/lekon-build/debug/LekonAgentProbe"
+if not codex:
+    sys.exit("codex is not installed")
+
+captured = []
+
+
+class Recorder(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        captured.append(json.loads(body))
+        self.send_response(400)
+        self.send_header("content-type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"error":{"message":"recorded by codex_tool_check","type":"invalid_request_error"}}')
+
+    def do_GET(self):
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Recorder)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+with tempfile.TemporaryDirectory(prefix="lekon-codex-check-") as root:
+    directory = os.path.join(root, "agent")
+    line = json.loads(subprocess.run([probe, "arguments", "--agent", "codex", "--dir", directory, *model], check=True, capture_output=True, text=True).stdout)
+    assert line[0] == "exec", line
+    provider = [
+        "-c", 'model_provider="lekon_check"',
+        "-c", 'model_providers.lekon_check.name="lekon_check"',
+        "-c", f'model_providers.lekon_check.base_url="http://127.0.0.1:{server.server_port}/v1"',
+        "-c", 'model_providers.lekon_check.wire_api="responses"',
+        "-c", 'model_providers.lekon_check.env_key="LEKON_CHECK_KEY"',
+        "-c", "model_providers.lekon_check.request_max_retries=0",
+        "-c", "model_providers.lekon_check.stream_max_retries=0",
+    ]
+    prompt = 'Clarify the inbox item below.\n{"item":{"title":"buy milk"}}'
+    environment = {key: value for key, value in os.environ.items() if key in ("HOME", "USER", "PATH", "TMPDIR", "LANG")}
+    environment["LEKON_CHECK_KEY"] = "unused"
+    subprocess.run([codex, "exec", *provider, *line[1:]], input=prompt, capture_output=True, text=True, cwd=directory, env=environment, timeout=120)
+server.shutdown()
+
+if not captured:
+    sys.exit("FAIL codex sent no request; run the same arguments by hand to see why")
+request = captured[0]
+problems = []
+
+
+def tool_names(tools, prefix=""):
+    names = []
+    for tool in tools:
+        name = prefix + (tool.get("name") or tool.get("type") or "?")
+        nested = tool.get("tools")
+        names += tool_names(nested, name + ".") if isinstance(nested, list) else [name]
+    return names
+
+
+if request.get("tools"):
+    problems.append(f"tools param is not empty: {tool_names(request['tools'])}")
+for item in request.get("input", []):
+    if item.get("type") == "additional_tools":
+        names = tool_names(item.get("tools") or [])
+        problems.append(f"input carries an additional_tools item: {names or json.dumps(item)[:300]}")
+messages = [(item.get("role"), "".join(part.get("text", "") for part in item.get("content") or [])) for item in request.get("input", []) if item.get("type") == "message"]
+manifest = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Sources", "LekonAgent", "AgentManifest.json")
+expected = [("developer", json.load(open(manifest))["system_prompt"]), ("user", prompt)]
+if messages != expected:
+    problems.append("input is not exactly Lekon's system prompt and the item: " + json.dumps([(role, text[:80]) for role, text in messages]))
+form = (request.get("text") or {}).get("format") or {}
+if form.get("type") != "json_schema" or form.get("strict") is not True:
+    problems.append(f"output format is not a strict JSON schema: {json.dumps(form)[:200]}")
+
+if problems:
+    print("FAIL")
+    for problem in problems:
+        print("  " + problem)
+    sys.exit(1)
+print(f"OK model {request.get('model')}: no tools, input is the system prompt and the item, strict JSON schema output")
