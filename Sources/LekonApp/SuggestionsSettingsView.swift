@@ -28,7 +28,7 @@ struct SuggestionsSettingsView: View {
     }
 
     private var pathOverride: Binding<String> { choice == .codex ? $codexPath : $claudePath }
-    private var model: Binding<String> { choice == .codex ? $codexModel : $claudeModel }
+    private var model: Binding<String> { SuggestionsPreferences.modelSelection(choice == .codex ? $codexModel : $claudeModel, for: choice) }
 
     private var display: AvailabilityDisplay {
         .make(choice: choice, availability: runtime.availability, minimumVersion: runtime.minimumVersion)

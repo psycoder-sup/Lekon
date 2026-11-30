@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import LekonAgent
 import LekonCore
@@ -70,6 +71,18 @@ private func defaults() -> UserDefaults {
         store.set("claude_code", forKey: SuggestionsPreferences.choiceKey)
         store.set(false, forKey: SuggestionsPreferences.noticeKey(.claudeCode))
         #expect(SuggestionsPreferences.load(from: store).model == nil)
+    }
+
+    @Test func thePickerShowsDefaultForAnUnknownStoredModel() {
+        for (choice, known) in [(SuggestionsChoice.claudeCode, "opus"), (.codex, "gpt-6.2-sol")] {
+            var stored = "gpt-5"
+            let selection = SuggestionsPreferences.modelSelection(Binding(get: { stored }, set: { stored = $0 }), for: choice)
+            #expect(selection.wrappedValue == "")
+            #expect(choice.models.contains { $0.id == selection.wrappedValue })
+            selection.wrappedValue = known
+            #expect(stored == known)
+            #expect(selection.wrappedValue == known)
+        }
     }
 
     @Test func blankPathIsNoOverride() {

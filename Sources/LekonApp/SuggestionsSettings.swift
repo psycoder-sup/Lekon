@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import LekonAgent
 import LekonCore
 
@@ -77,9 +78,18 @@ struct SuggestionsPreferences: Equatable, Sendable {
     /// Each agent keeps its own program path. Claude Code keeps the key it had before Codex existed.
     static func pathKey(_ choice: SuggestionsChoice) -> String { choice == .codex ? "suggestionsBinaryPath.codex" : "suggestionsBinaryPath" }
 
+    /// A stored id that is not on the agent's list runs the default, so it reads as nil.
+    static func knownModel(_ stored: String, for choice: SuggestionsChoice) -> String? {
+        !stored.isEmpty && choice.models.contains { $0.id == stored } ? stored : nil
+    }
+
     static func model(for choice: SuggestionsChoice, in defaults: UserDefaults) -> String? {
-        let stored = defaults.string(forKey: modelKey(choice)) ?? ""
-        return choice.models.contains { $0.id == stored } && !stored.isEmpty ? stored : nil
+        knownModel(defaults.string(forKey: modelKey(choice)) ?? "", for: choice)
+    }
+
+    /// The Picker shows the model that actually runs, so an unknown stored id selects Default.
+    static func modelSelection(_ stored: Binding<String>, for choice: SuggestionsChoice) -> Binding<String> {
+        Binding(get: { knownModel(stored.wrappedValue, for: choice) ?? "" }, set: { stored.wrappedValue = $0 })
     }
 
     static var workerRange: ClosedRange<Int> {
