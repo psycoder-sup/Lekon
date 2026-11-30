@@ -285,6 +285,18 @@ Suggestions.
 - The page says nothing about Codex. OpenAI's wording on third-party use of
   `codex` is not written down in a source we could fetch. The Codex backend
   records the current wording before it is coded.
+- Codex wording, fetched 2026-11-30 when the owner chose to build the Codex
+  backend. No OpenAI page we found says whether an app may run the user's own
+  `codex`, signed in by the user, under the user's ChatGPT plan, and none
+  forbids it. The Codex non-interactive mode page says "`codex exec` reuses
+  saved CLI authentication by default" and calls API keys "the right default
+  for automation". The Sign in with ChatGPT terms (effective November 4, 2026)
+  govern apps that run their own ChatGPT sign-in, which Lekon does not. Their
+  rules still match what Lekon does: "Requests must originate from the user's
+  local runtime", must "arise from their activity or expressly authorized
+  automations", and must not use "one user's subscription to fulfill another
+  user's requests". The Settings notice is that express authorization. Re-read
+  these pages before each release, as for the Anthropic page.
 
 **Consequence:** `docs/MVP.md` moves `LekonAI` and Proposals out of the deferred
 table. `REVIEW.md` failure mode 6 now guards the new rule. The proposal store is

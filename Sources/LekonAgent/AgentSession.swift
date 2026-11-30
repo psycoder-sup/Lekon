@@ -7,6 +7,32 @@ struct AgentLaunch: Sendable {
     var workingDirectory: URL
     var environment: [String: String]
     var signedOutPatterns: [String] = []
+    var wire: AgentWire = .claudeStreamJSON
+}
+
+/// How a backend takes the request on stdin and reports progress on stdout.
+public enum AgentWire: String, Decodable, Sendable {
+    /// `claude -p --input-format stream-json`: one user message line in, stream-json events out.
+    case claudeStreamJSON = "claude_stream_json"
+    /// `codex exec --json -`: the prompt as plain text until EOF, JSONL thread events out.
+    case codexExec = "codex_exec"
+
+    func encode(_ message: String) -> Data {
+        switch self {
+        case .claudeStreamJSON:
+            let line: [String: Any] = ["type": "user", "message": ["role": "user", "content": message]]
+            return ((try? JSONSerialization.data(withJSONObject: line)) ?? Data()) + Data("\n".utf8)
+        case .codexExec:
+            return Data(message.utf8)
+        }
+    }
+
+    func parse(_ line: Data) -> StreamEvent? {
+        switch self {
+        case .claudeStreamJSON: StreamEvent.parse(line)
+        case .codexExec: StreamEvent.parseCodex(line)
+        }
+    }
 }
 
 enum SessionOutcome: Equatable, Sendable {
@@ -31,6 +57,7 @@ struct SessionExit: Sendable {
 
 enum StreamEvent: Equatable {
     case initialized(model: String?)
+    case message(String)
     case rateLimit(rejected: Bool, resetsAt: Date?)
     case result(isError: Bool, text: String?, errors: [String], structuredOutput: Data?, apiErrorStatus: Int?)
 
@@ -50,6 +77,30 @@ enum StreamEvent: Equatable {
             return nil
         }
     }
+
+    /// Codex retries a failed connection for half a minute, so a 401 or 429 on the first `error` event ends the request at once.
+    static func parseCodex(_ line: Data) -> StreamEvent? {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return nil }
+        switch object["type"] as? String {
+        case "item.completed":
+            guard let item = object["item"] as? [String: Any], item["type"] as? String == "agent_message", let text = item["text"] as? String else { return nil }
+            return .message(text)
+        case "turn.completed":
+            return .result(isError: false, text: nil, errors: [], structuredOutput: nil, apiErrorStatus: nil)
+        case "turn.failed":
+            let message = (object["error"] as? [String: Any])?["message"] as? String
+            return .result(isError: true, text: message, errors: [], structuredOutput: nil, apiErrorStatus: message.flatMap(httpStatus))
+        case "error":
+            guard let message = object["message"] as? String, let status = httpStatus(message), status == 401 || status == 429 else { return nil }
+            return .result(isError: true, text: message, errors: [], structuredOutput: nil, apiErrorStatus: status)
+        default:
+            return nil
+        }
+    }
+
+    private static func httpStatus(_ message: String) -> Int? {
+        message.firstMatch(of: /status (\d{3})/).flatMap { Int($0.output.1) }
+    }
 }
 
 struct StreamReader {
@@ -57,6 +108,7 @@ struct StreamReader {
     let signedOutPatterns: [String]
     private(set) var model: String?
     private var rejection: Rejection?
+    private var lastMessage: String?
 
     init(signedOutPatterns: [String]) { self.signedOutPatterns = signedOutPatterns }
 
@@ -72,6 +124,9 @@ struct StreamReader {
         case .initialized(let model):
             self.model = model
             return nil
+        case .message(let text):
+            lastMessage = text
+            return nil
         case .rateLimit(let rejected, let resetsAt):
             rejection = rejected ? Rejection(resetsAt: resetsAt) : nil
             return nil
@@ -84,13 +139,13 @@ struct StreamReader {
                 return .failed(messages.first ?? "The agent reported an error.")
             }
             if let output { return .answered(output) }
-            if let text { return .answered(Data(text.utf8)) }
+            if let text = text ?? lastMessage { return .answered(Data(text.utf8)) }
             return .failed("The agent finished without an answer.")
         }
     }
 }
 
-actor ClaudeCodeSession {
+actor AgentSession {
     enum State: Equatable { case spawning, spare, busy(UUID), exited(String) }
     static let lineLimit = 1 << 20
     static let sessionLimit = 4 << 20
@@ -113,13 +168,15 @@ actor ClaudeCodeSession {
     private var exitWaiters: [CheckedContinuation<Void, Never>] = []
     private let onExit: @Sendable (SessionExit) async -> Void
 
-    private init(child: ChildProcess, signedOutPatterns: [String], onExit: @escaping @Sendable (SessionExit) async -> Void) {
-        self.child = child; self.onExit = onExit; reader = StreamReader(signedOutPatterns: signedOutPatterns)
+    private let wire: AgentWire
+
+    private init(child: ChildProcess, signedOutPatterns: [String], wire: AgentWire, onExit: @escaping @Sendable (SessionExit) async -> Void) {
+        self.child = child; self.onExit = onExit; self.wire = wire; reader = StreamReader(signedOutPatterns: signedOutPatterns)
     }
 
-    static func launch(_ launch: AgentLaunch, onExit: @escaping @Sendable (SessionExit) async -> Void) throws -> ClaudeCodeSession {
+    static func launch(_ launch: AgentLaunch, onExit: @escaping @Sendable (SessionExit) async -> Void) throws -> AgentSession {
         let child = try ChildProcess.spawn(launch.executable, launch.arguments, environment: launch.environment, directory: launch.workingDirectory)
-        let session = ClaudeCodeSession(child: child, signedOutPatterns: launch.signedOutPatterns, onExit: onExit)
+        let session = AgentSession(child: child, signedOutPatterns: launch.signedOutPatterns, wire: launch.wire, onExit: onExit)
         Task { await session.watch() }
         return session
     }
@@ -152,7 +209,7 @@ actor ClaudeCodeSession {
         while let newline = pending.firstIndex(of: 0x0A) {
             let line = Data(pending[pending.startIndex..<newline])
             pending.removeSubrange(pending.startIndex...newline)
-            if let event = StreamEvent.parse(line), let outcome = reader.consume(event) { resolve(outcome) }
+            if let event = wire.parse(line), let outcome = reader.consume(event) { resolve(outcome) }
         }
         if pending.count > Self.lineLimit { overflow() }
     }
@@ -202,8 +259,7 @@ actor ClaudeCodeSession {
         guard state == .spawning || state == .spare else { return SessionResult(outcome: .failed("The agent process is no longer available."), model: nil) }
         state = .busy(UUID())
         servedRequest = true
-        let line: [String: Any] = ["type": "user", "message": ["role": "user", "content": message]]
-        let data = ((try? JSONSerialization.data(withJSONObject: line)) ?? Data()) + Data("\n".utf8)
+        let data = wire.encode(message)
         return await withCheckedContinuation { continuation in
             waiter = continuation
             deadline = Task { [weak self] in
@@ -237,7 +293,7 @@ actor ClaudeCodeSession {
 
     nonisolated func killNow() { child.signalGroup(SIGKILL) }
 
-    func terminate(grace: Duration = ClaudeCodeSession.killGrace) async {
+    func terminate(grace: Duration = AgentSession.killGrace) async {
         cancelRequested = true
         resolve(.cancelled)
         if case .exited = state { return }
@@ -246,7 +302,7 @@ actor ClaudeCodeSession {
     }
 
     // An idle `claude` ignores SIGINT for over a second, so every stop escalates to SIGKILL.
-    private func end(with signal: Int32, grace: Duration = ClaudeCodeSession.killGrace) {
+    private func end(with signal: Int32, grace: Duration = AgentSession.killGrace) {
         child.signalGroup(signal)
         Task { [child] in
             try? await Task.sleep(for: grace)

@@ -25,7 +25,7 @@ private struct Harness {
     let workingDirectory: URL
     private let log: URL
 
-    init(scenario: String = "ok", maxWorkers: Int = 3, timeout: Duration = .seconds(15), idleExit: Duration = .seconds(30), environment: [String: String] = [:], binary: URL = fakeAgent) throws {
+    init(scenario: String = "ok", maxWorkers: Int = 3, timeout: Duration = .seconds(15), idleExit: Duration = .seconds(30), environment: [String: String] = [:], binary: URL = fakeAgent, kind: AgentKind = .claudeCode, model: String? = nil) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-agent-tests-\(UUID().uuidString)")
         log = directory.appendingPathComponent("fake-agent.log")
         workingDirectory = directory.appendingPathComponent("agent")
@@ -36,6 +36,8 @@ private struct Harness {
         configuration.maxWorkers = maxWorkers
         configuration.requestTimeout = timeout
         configuration.idleExit = idleExit
+        configuration.kind = kind
+        configuration.model = model
         engine = ProposalEngine(store: store, configuration: configuration)
     }
 
@@ -704,5 +706,76 @@ private func isClarify(_ body: ProposalBody?) -> Bool { if case .clarify = body 
         await harness.engine.stop()
         #expect(ContinuousClock.now - started < .milliseconds(900))
         #expect(try await eventually(.milliseconds(200)) { harness.alivePids().isEmpty })
+    }
+
+    @Test func codexRunsToolFreeWithTheChosenModelAndTheSchemaFile() async throws {
+        let harness = try Harness(kind: .codex, model: "gpt-6.2-sol")
+        let task = try harness.capture("call dentist")[0]
+        await harness.engine.start()
+        await harness.engine.enqueue(task.id)
+        let stored = try await harness.stored(1)
+        await harness.engine.stop()
+        #expect(stored.first?.agent == .codex)
+        #expect(stored.first?.model == "gpt-6.2-sol")
+        #expect(stored.first?.body == .clarify(ProposedClarification(title: "Do: call dentist", disposition: .nextAction(today: false), contexts: [.create(label: "phone")], due: "2026-11-20", estimateMinutes: 15)))
+        let arguments = try #require(harness.lines("spawn").first?.arguments)
+        func value(after flag: String) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
+        #expect(arguments.first == "exec")
+        #expect(arguments.last == "-")
+        #expect(value(after: "-m") == "gpt-6.2-sol")
+        #expect(value(after: "--sandbox") == "read-only")
+        #expect(arguments.contains("--ignore-user-config"))
+        #expect(arguments.contains("--ephemeral"))
+        for feature in ["shell_tool", "unified_exec", "apps", "plugins", "computer_use", "browser_use"] {
+            #expect(arguments.indices.contains { arguments[$0] == "--disable" && arguments[$0 + 1] == feature })
+        }
+        let schemaPath = try #require(value(after: "--output-schema"))
+        #expect(try String(contentsOfFile: schemaPath, encoding: .utf8) == ProposalRequest.strictSchema)
+        let instructions = try #require(arguments.first { $0.hasPrefix("developer_instructions=") }).dropFirst("developer_instructions=".count)
+        #expect(try JSONDecoder().decode(String.self, from: Data(instructions.utf8)) == AgentManifest.bundled.systemPrompt)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: harness.workingDirectory.path).isEmpty)
+    }
+
+    @Test func theStrictSchemaRequiresEveryKeyAndKeepsOptionalKeysNullable() throws {
+        let strict = try #require(JSONSerialization.jsonObject(with: Data(ProposalRequest.strictSchema.utf8)) as? [String: Any])
+        let loose = try #require(JSONSerialization.jsonObject(with: Data(ProposalRequest.schema.utf8)) as? [String: Any])
+        let properties = try #require(strict["properties"] as? [String: [String: Any]])
+        #expect(Set(strict["required"] as? [String] ?? []) == Set(properties.keys))
+        #expect(Set(properties.keys) == Set((loose["properties"] as? [String: Any] ?? [:]).keys))
+        #expect(properties["kind"]?["type"] as? String == "string")
+        #expect(properties["note"]?["type"] as? [String] == ["string", "null"])
+        #expect((properties["disposition"]?["enum"] as? [Any])?.contains { $0 is NSNull } == true)
+    }
+
+    @Test func codexWithoutAChosenModelRunsTheManifestDefault() async throws {
+        let harness = try Harness(kind: .codex)
+        let task = try harness.capture("call dentist")[0]
+        await harness.engine.start()
+        await harness.engine.enqueue(task.id)
+        let stored = try await harness.stored(1)
+        await harness.engine.stop()
+        let arguments = try #require(harness.lines("spawn").first?.arguments)
+        #expect(arguments.firstIndex(of: "-m").map { arguments[$0 + 1] } == "gpt-6-luna")
+        #expect(stored.first?.model == "gpt-6-luna")
+    }
+
+    @Test func codexUnauthorizedIsNotSignedInWithoutWaitingOutItsRetries() async throws {
+        let harness = try Harness(scenario: "not_signed_in", kind: .codex)
+        let task = try harness.capture("call dentist")[0]
+        await harness.engine.start()
+        await harness.engine.enqueue(task.id)
+        #expect(try await eventually(.seconds(3)) { await harness.engine.availability == .notSignedIn })
+        #expect(try harness.store.pendingProposals().isEmpty)
+        await harness.engine.stop()
+    }
+
+    @Test func codexMalformedAnswerIsStoredAsQuestion() async throws {
+        let harness = try Harness(scenario: "malformed", kind: .codex)
+        let task = try harness.capture("call dentist")[0]
+        await harness.engine.start()
+        await harness.engine.enqueue(task.id)
+        let stored = try await harness.stored(1)
+        await harness.engine.stop()
+        #expect(isQuestion(stored.first?.body))
     }
 }

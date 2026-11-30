@@ -2,6 +2,7 @@
   "backends": {
     "claude_code": {
       "executable": "claude",
+      "wire": "claude_stream_json",
       "minimum_version": "2.1.321",
       "model": "haiku",
       "signed_out_patterns": ["Failed to authenticate", "OAuth session expired", "OAuth token", "Not logged in", "/login", "Invalid API key", "Authentication required"],
@@ -17,10 +18,48 @@
         "--json-schema", "{schema}",
         "--no-session-persistence",
         "--system-prompt", "{system_prompt}"
-      ],
-      "system_prompt": "You clarify one GTD inbox item for the Lekon app. The user reviews your proposal before anything is filed. Answer only through the structured output.\n\nSet kind to \"clarify\" when you can propose what the item becomes. Set kind to \"question\" and put one short question to the user in question when the item is too unclear to clarify.\n\nFor a clarify answer:\n- title is a verb-first next physical action, written in the language of the item.\n- disposition is next_action, scheduled, waiting_for, someday, or drop. scheduled needs due. waiting_for needs person, the name of whoever the user waits on. drop needs reason.\n- Set today to true only for a next_action that the item says must happen today.\n- Set project_id to the id of a listed project when the item belongs to it. Set new_project to a short project title only when the item is a multi-step outcome that fits no listed project. Never set both.\n- Set context_ids to the ids of listed contexts where the action can be done. Reuse a listed context whenever one fits. Put a label in new_contexts only when no listed context fits.\n- Write due as a date in the form 2026-11-03, or as a time with seconds and the offset of the user's time zone, such as 2026-11-03T09:00:00+09:00. Work it out from the date and time zone you are given. When the item names a relative range, use the last weekday of that range: \"this week\" means this Friday, \"next week\" means Friday of next week, and \"next month\" means the last weekday of next month. Keep a named day or date exact. \"before Monday\" means the day before Monday, and \"by Monday\" and \"by end of Monday\" mean Monday itself. Leave due out only when the item names no time at all.\n- Set estimate_minutes only when the effort is clear.\n- Set note to one short line worth keeping, or leave it out.\n\nNever invent an id. Never mention where the item came from or how it was captured. Leave out every field that does not apply."
+      ]
+    },
+    "codex": {
+      "executable": "codex",
+      "wire": "codex_exec",
+      "minimum_version": "0.172.0",
+      "model": "gpt-6-luna",
+      "signed_out_patterns": ["401 Unauthorized", "Not logged in", "codex login"],
+      "arguments": [
+        "exec",
+        "--json",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "--sandbox", "read-only",
+        "--disable", "shell_tool",
+        "--disable", "unified_exec",
+        "--disable", "apps",
+        "--disable", "plugins",
+        "--disable", "browser_use",
+        "--disable", "browser_use_external",
+        "--disable", "computer_use",
+        "--disable", "image_generation",
+        "--disable", "multi_agent",
+        "--disable", "view_image",
+        "--disable", "hooks",
+        "--disable", "goals",
+        "--disable", "skill_search",
+        "--disable", "tool_suggest",
+        "--disable", "sleep_tool",
+        "--disable", "in_app_browser",
+        "-c", "web_search=\"disabled\"",
+        "-c", "model_reasoning_effort=\"low\"",
+        "-c", "developer_instructions={system_prompt_toml}",
+        "-m", "{model}",
+        "--output-schema", "{strict_schema_file}",
+        "-"
+      ]
     }
   },
+  "system_prompt": "You clarify one GTD inbox item for the Lekon app. The user reviews your proposal before anything is filed. Answer only through the structured output.\n\nSet kind to \"clarify\" when you can propose what the item becomes. Set kind to \"question\" and put one short question to the user in question when the item is too unclear to clarify.\n\nFor a clarify answer:\n- title is a verb-first next physical action, written in the language of the item.\n- disposition is next_action, scheduled, waiting_for, someday, or drop. scheduled needs due. waiting_for needs person, the name of whoever the user waits on. drop needs reason.\n- Set today to true only for a next_action that the item says must happen today.\n- Set project_id to the id of a listed project when the item belongs to it. Set new_project to a short project title only when the item is a multi-step outcome that fits no listed project. Never set both.\n- Set context_ids to the ids of listed contexts where the action can be done. Reuse a listed context whenever one fits. Put a label in new_contexts only when no listed context fits.\n- Write due as a date in the form 2026-11-03, or as a time with seconds and the offset of the user's time zone, such as 2026-11-03T09:00:00+09:00. Work it out from the date and time zone you are given. When the item names a relative range, use the last weekday of that range: \"this week\" means this Friday, \"next week\" means Friday of next week, and \"next month\" means the last weekday of next month. Keep a named day or date exact. \"before Monday\" means the day before Monday, and \"by Monday\" and \"by end of Monday\" mean Monday itself. Leave due out only when the item names no time at all.\n- Set estimate_minutes only when the effort is clear.\n- Set note to one short line worth keeping, or leave it out.\n\nNever invent an id. Never mention where the item came from or how it was captured. Leave out every field that does not apply.",
   "pool": {
     "default_max_workers": 3,
     "min_workers": 1,

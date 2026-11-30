@@ -5,16 +5,30 @@ import LekonAgent
 struct SuggestionsSettingsView: View {
     @ObservedObject var runtime: SuggestionsRuntime
     @AppStorage(SuggestionsPreferences.choiceKey, store: InstanceScope.current.defaults) private var choiceRaw = SuggestionsChoice.off.rawValue
-    @AppStorage(SuggestionsPreferences.pathKey, store: InstanceScope.current.defaults) private var pathOverride = ""
+    @AppStorage(SuggestionsPreferences.pathKey(.claudeCode), store: InstanceScope.current.defaults) private var claudePath = ""
+    @AppStorage(SuggestionsPreferences.pathKey(.codex), store: InstanceScope.current.defaults) private var codexPath = ""
     @AppStorage(SuggestionsPreferences.maxWorkersKey, store: InstanceScope.current.defaults) private var maxWorkers = SuggestionsPreferences.defaultWorkers
-    @AppStorage(SuggestionsPreferences.noticeKey, store: InstanceScope.current.defaults) private var noticeAccepted = false
+    @AppStorage(SuggestionsPreferences.noticeKey(.claudeCode), store: InstanceScope.current.defaults) private var claudeNoticeAccepted = false
+    @AppStorage(SuggestionsPreferences.noticeKey(.codex), store: InstanceScope.current.defaults) private var codexNoticeAccepted = false
     @AppStorage(SuggestionsPreferences.modelKey(.claudeCode), store: InstanceScope.current.defaults) private var claudeModel = ""
+    @AppStorage(SuggestionsPreferences.modelKey(.codex), store: InstanceScope.current.defaults) private var codexModel = ""
     @State private var pendingChoice: SuggestionsChoice?
 
     private var choice: SuggestionsChoice {
         let stored = SuggestionsChoice(rawValue: choiceRaw) ?? .off
-        return stored.isSelectable && noticeAccepted ? stored : .off
+        return noticeAccepted(stored).wrappedValue ? stored : .off
     }
+
+    private func noticeAccepted(_ choice: SuggestionsChoice) -> Binding<Bool> {
+        switch choice {
+        case .off: .constant(true)
+        case .claudeCode: $claudeNoticeAccepted
+        case .codex: $codexNoticeAccepted
+        }
+    }
+
+    private var pathOverride: Binding<String> { choice == .codex ? $codexPath : $claudePath }
+    private var model: Binding<String> { choice == .codex ? $codexModel : $claudeModel }
 
     private var display: AvailabilityDisplay {
         .make(choice: choice, availability: runtime.availability, minimumVersion: runtime.minimumVersion)
@@ -27,13 +41,13 @@ struct SuggestionsSettingsView: View {
                     Text("Suggestions propose how to clarify each new item. Nothing is filed until you accept.").foregroundStyle(.secondary)
                     Picker("Agent", selection: Binding(get: { pendingChoice ?? choice }, set: select)) {
                         ForEach(SuggestionsChoice.allCases) { option in
-                            Text(option.note.map { "\(option.label) (\($0))" } ?? option.label).tag(option).disabled(!option.isSelectable)
+                            Text(option.label).tag(option)
                         }
                     }
                     .accessibilityIdentifier("suggestions.choice")
-                    if choice == .claudeCode {
-                        Text("Uses your installed Claude Code.").foregroundStyle(.secondary)
-                        Picker("Model", selection: $claudeModel) {
+                    if choice.kind != nil {
+                        Text("Uses your installed \(choice.label).").foregroundStyle(.secondary)
+                        Picker("Model", selection: model) {
                             ForEach(choice.models) { Text($0.label).tag($0.id) }
                         }
                         .accessibilityIdentifier("suggestions.model")
@@ -49,8 +63,10 @@ struct SuggestionsSettingsView: View {
         }
         .frame(width: 520, height: 520)
         .onChange(of: choiceRaw) { _, _ in reapply() }
-        .onChange(of: pathOverride) { _, _ in reapply() }
+        .onChange(of: claudePath) { _, _ in reapply() }
+        .onChange(of: codexPath) { _, _ in reapply() }
         .onChange(of: claudeModel) { _, _ in reapply() }
+        .onChange(of: codexModel) { _, _ in reapply() }
         .onChange(of: maxWorkers) { _, value in
             let clamped = SuggestionsPreferences.clampWorkers(value)
             if clamped != value { maxWorkers = clamped }
@@ -66,7 +82,7 @@ struct SuggestionsSettingsView: View {
                 Spacer()
                 Button("Cancel") { pendingChoice = nil }.accessibilityIdentifier("suggestions.notice.cancel")
                 Button("Turn On Suggestions") {
-                    noticeAccepted = true
+                    noticeAccepted(pending).wrappedValue = true
                     choiceRaw = pending.rawValue
                     pendingChoice = nil
                 }
@@ -93,11 +109,11 @@ struct SuggestionsSettingsView: View {
             if display.offersChoose {
                 HStack {
                     Button("Choose…", action: choosePath).accessibilityIdentifier("suggestions.choose")
-                    if !pathOverride.isEmpty {
-                        Button("Use Default") { pathOverride = "" }.accessibilityIdentifier("suggestions.default")
+                    if !pathOverride.wrappedValue.isEmpty {
+                        Button("Use Default") { pathOverride.wrappedValue = "" }.accessibilityIdentifier("suggestions.default")
                     }
                 }
-                if !pathOverride.isEmpty { Text("Using \(pathOverride)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                if !pathOverride.wrappedValue.isEmpty { Text("Using \(pathOverride.wrappedValue)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
             }
             HStack {
                 Button("Test") { Task { await runtime.runTest() } }
@@ -127,8 +143,7 @@ struct SuggestionsSettingsView: View {
     }
 
     private func select(_ next: SuggestionsChoice) {
-        guard next.isSelectable else { return }
-        if SuggestionsPreferences.needsNotice(choosing: next, noticeAccepted: noticeAccepted) {
+        if SuggestionsPreferences.needsNotice(choosing: next, noticeAccepted: noticeAccepted(next).wrappedValue) {
             pendingChoice = next
         } else {
             pendingChoice = nil
@@ -147,6 +162,6 @@ struct SuggestionsSettingsView: View {
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
         panel.message = "Choose the agent program Lekon should run."
-        if panel.runModal() == .OK, let url = panel.url { pathOverride = url.path }
+        if panel.runModal() == .OK, let url = panel.url { pathOverride.wrappedValue = url.path }
     }
 }
