@@ -167,6 +167,9 @@ final class TodayNotchController {
     private var timer: Timer?
     private var mouseMonitors: [Any] = []
     private var screenObserver: NSObjectProtocol?
+    private var defaultsObserver: NSObjectProtocol?
+    /// The display setting the panel was last placed for, so unrelated defaults writes don't move it.
+    private var placedFor: String?
     private var collapse: Task<Void, Never>?
 
     init(model: AppModel, presentsGlance: Bool = true) {
@@ -199,6 +202,10 @@ final class TodayNotchController {
             screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.place() }
             }
+            // The menu and Settings both write the display setting; the panel follows whichever did.
+            defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: InstanceScope.current.defaults, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let self, self.placedFor != Self.chosenDisplay { self.place() } }
+            }
         }
         place()
         model.refreshToday()
@@ -224,21 +231,20 @@ final class TodayNotchController {
         panel?.orderOut(nil)
     }
 
-    /// Display chosen in the menu, by its hardware UUID. Empty means automatic.
+    /// Display chosen in the menu or Settings, by its hardware UUID. Empty means automatic.
     static let displayKey = "todayNotchDisplayUUID"
+    private static var chosenDisplay: String { InstanceScope.current.defaults.string(forKey: displayKey) ?? "" }
 
     /// The chosen display when it's connected; otherwise the notched screen, then the main screen.
     private var screen: NSScreen? {
-        let chosen = InstanceScope.current.defaults.string(forKey: Self.displayKey) ?? ""
+        let chosen = Self.chosenDisplay
         return NSScreen.screens.first { !chosen.isEmpty && $0.displayUUID == chosen }
             ?? NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main
     }
 
-    /// Move to the display chosen in the menu.
-    func displayChanged() { place() }
-
     /// Centre the panel on the top edge of the chosen screen.
     private func place() {
+        placedFor = Self.chosenDisplay
         guard let panel, let screen else { return }
         if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
             layout.notch = CGSize(width: screen.frame.width - left.width - right.width, height: screen.safeAreaInsets.top)
@@ -336,6 +342,24 @@ final class TodayNotchController {
             let total = screens.filter { $0.localizedName == name }.count
             seen[name, default: 0] += 1
             return Display(id: screen.displayUUID!, label: total > 1 ? "\(name) (\(seen[name]!))" : name)
+        }
+    }
+}
+
+/// The notch's display. The File menu and Settings each show one, and both write the same setting.
+struct NotchDisplayPicker: View {
+    let title: String
+    @ObservedObject var displays: DisplayList
+    @AppStorage(TodayNotchController.displayKey, store: InstanceScope.current.defaults) private var chosen = ""
+
+    var body: some View {
+        Picker(title, selection: $chosen) {
+            Text("Automatic").tag("")
+            ForEach(displays.displays) { Text($0.label).tag($0.id) }
+            // Keep a disconnected choice visible so the picker still shows what's saved.
+            if !chosen.isEmpty && !displays.displays.contains(where: { $0.id == chosen }) {
+                Text("Saved display (disconnected)").tag(chosen)
+            }
         }
     }
 }
