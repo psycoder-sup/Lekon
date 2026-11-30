@@ -769,6 +769,31 @@ private func isClarify(_ body: ProposalBody?) -> Bool { if case .clarify = body 
         await harness.engine.stop()
     }
 
+    @Test func codexExpiredLoginTurnFailureIsNotSignedInAndStoresNothing() async throws {
+        let event = #"{"type":"turn.failed","error":{"message":"Your access token could not be refreshed. Please log out and sign in again."}}"#
+        let harness = try Harness(scenario: "error", environment: ["FAKE_AGENT_RESULT": event], kind: .codex)
+        let task = try harness.capture("call dentist")[0]
+        await harness.engine.start()
+        await harness.engine.enqueue(task.id)
+        #expect(try await eventually { await harness.engine.availability == .notSignedIn })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try harness.store.pendingProposals().isEmpty)
+        #expect(await harness.engine.snapshot().queued == 1)
+        await harness.engine.stop()
+    }
+
+    @Test func codexUnrelatedTurnFailureIsStoredAsQuestionNotSignedOut() async throws {
+        let event = #"{"type":"turn.failed","error":{"message":"The model produced an invalid response."}}"#
+        let harness = try Harness(scenario: "error", environment: ["FAKE_AGENT_RESULT": event], kind: .codex)
+        let task = try harness.capture("call dentist")[0]
+        await harness.engine.start()
+        await harness.engine.enqueue(task.id)
+        let stored = try await harness.stored(1)
+        await harness.engine.stop()
+        #expect(isQuestion(stored.first?.body))
+        #expect(await harness.engine.availability != .notSignedIn)
+    }
+
     @Test func codexMalformedAnswerIsStoredAsQuestion() async throws {
         let harness = try Harness(scenario: "malformed", kind: .codex)
         let task = try harness.capture("call dentist")[0]

@@ -22,7 +22,7 @@ FAKE_AGENT_RETRY_SECONDS is the rate-limit delay the fake states, relative to no
 FAKE_AGENT_IGNORE_SIGNALS=1 ignores SIGINT and SIGTERM.
 FAKE_AGENT_VERSION and FAKE_AGENT_VERSION_DELAY shape the --version reply.
 FAKE_AGENT_LOG receives one JSON line per spawn, helper, request start, request end, and stated retry time.
-The codex mode supports ok, slow, malformed, not_signed_in, and rate_limited.
+The codex mode supports ok, slow, malformed, not_signed_in, rate_limited, and error, which replays FAKE_AGENT_RESULT as one event.
 """
 import json
 import os
@@ -89,6 +89,8 @@ def codex_exec():
     elif scenario == "rate_limited":
         emit({"type": "error", "message": "Reconnecting... 1/5 (unexpected status 429 Too Many Requests: usage limit reached)"})
         time.sleep(60)
+    elif scenario == "error":
+        emit(json.loads(os.environ["FAKE_AGENT_RESULT"]))
     elif scenario == "malformed":
         emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "this is not json"}})
         emit({"type": "turn.completed", "usage": {}})
