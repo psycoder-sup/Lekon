@@ -1,0 +1,500 @@
+import SwiftUI
+import AppKit
+import LekonCore
+import LekonAgent
+#if DEBUG && canImport(E2EBridgeCore) && canImport(E2EBridgeAX)
+import E2EBridgeCore
+import E2EBridgeAX
+#endif
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var shutdown: (@MainActor () async -> Void)?
+    var killAll: (@MainActor () -> Void)?
+    private var replied = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        InstanceScope.recordPid(environment: ProcessInfo.processInfo.environment, scope: InstanceScope.current)
+        if let policy = InstanceScope.current.launchActivationPolicy { NSApp.setActivationPolicy(policy) }
+    }
+
+    /// Agent children run in their own process groups, so they outlive the app unless the engine is stopped first.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let shutdown else { return .terminateNow }
+        Task {
+            await shutdown()
+            reply(sender)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.reply(sender) }
+        return .terminateLater
+    }
+
+    private func reply(_ sender: NSApplication) {
+        guard !replied else { return }
+        replied = true
+        killAll?()
+        sender.reply(toApplicationShouldTerminate: true)
+    }
+}
+
+@main
+struct LekonApplication: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var model = AppModel()
+    @State private var captureController: CaptureController?
+    @State private var todayChip: TodayChipController?
+    @State private var todayNotch: TodayNotchController?
+    @AppStorage("showTodayChip", store: InstanceScope.current.defaults) private var showTodayChip = true
+    @AppStorage("todayChipStyle", store: InstanceScope.current.defaults) private var todayChipStyle = "notch"
+    @AppStorage(TodayNotchController.displayKey, store: InstanceScope.current.defaults) private var todayNotchDisplay = ""
+    @StateObject private var displays = DisplayList()
+    @StateObject private var updates = Updates()
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    private let assistant = AssistantConnection.bundled()
+
+    var body: some Scene {
+        WindowGroup("Lekon", id: Self.mainWindowID) {
+            MainView(model: model)
+                .frame(minWidth: 900, minHeight: 600)
+                .onAppear {
+                    if captureController == nil {
+                        captureController = CaptureController(model: model)
+                    }
+                    if todayChip == nil {
+                        todayChip = TodayChipController(model: model)
+                        let notch = TodayNotchController(model: model)
+                        let capture = captureController
+                        notch.glance.actions = GlanceActions(
+                            openMain: { destination in showMainWindow(at: destination) },
+                            capture: { capture?.show() },
+                            settings: { NSApp.activate(); openSettings() }
+                        )
+                        todayNotch = notch
+                        applyTodayChip()
+                    }
+                    if InstanceScope.current.isolated { NSApp.windows.forEach { $0.setFrameAutosaveName("") } }
+                    model.reload()
+                    model.startSuggestions()
+                    appDelegate.shutdown = { await model.suggestions.shutdown() }
+                    appDelegate.killAll = { model.suggestions.killAllNow() }
+                    #if DEBUG && canImport(E2EBridgeCore) && canImport(E2EBridgeAX)
+                    E2EHost.start(model: model, capture: captureController, notch: todayNotch)
+                    #endif
+                }
+        }
+        Settings { SuggestionsSettingsView(runtime: model.suggestions) }
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { updates.check() }
+                    .disabled(!updates.canCheck)
+            }
+            CommandGroup(after: .appSettings) {
+                Button("Copy MCP Config") { if let assistant { AssistantConnection.copy(assistant.configuration) } }
+                    .disabled(assistant?.isInstalled != true)
+                Button("Copy Claude Code Command") { if let assistant { AssistantConnection.copy(assistant.claudeCommand) } }
+                    .disabled(assistant?.isInstalled != true)
+            }
+            CommandGroup(after: .newItem) {
+                Button("Capture…") { captureController?.show() }
+                    .keyboardShortcut("n", modifiers: .command)
+                Button("Refresh") { model.reload() }
+                    .keyboardShortcut("r", modifiers: .command)
+                Toggle("Show Today Chip", isOn: Binding(get: { showTodayChip }, set: { showTodayChip = $0; applyTodayChip() }))
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                Picker("Today Chip Style", selection: Binding(get: { todayChipStyle }, set: { todayChipStyle = $0; applyTodayChip() })) {
+                    Text("Notch").tag("notch")
+                    Text("Floating").tag("floating")
+                }
+                Picker("Notch Display", selection: Binding(get: { todayNotchDisplay }, set: { todayNotchDisplay = $0; todayNotch?.displayChanged() })) {
+                    Text("Automatic").tag("")
+                    ForEach(displays.displays) { Text($0.label).tag($0.id) }
+                    // Keep a disconnected choice visible so the menu still shows what's saved.
+                    if !todayNotchDisplay.isEmpty && !displays.displays.contains(where: { $0.id == todayNotchDisplay }) {
+                        Text("Saved display (disconnected)").tag(todayNotchDisplay)
+                    }
+                }
+                .disabled(todayChipStyle != "notch")
+            }
+        }
+    }
+
+    static let mainWindowID = "main"
+
+    /// Bring the main window forward, reopening it if it was closed, then point it at a destination.
+    private func showMainWindow(at destination: String?) {
+        if let destination { model.requestedDestination = destination }
+        NSApp.activate()
+        // SwiftUI names the group's windows "<id>-AppWindow-<n>".
+        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix(Self.mainWindowID + "-") == true }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: Self.mainWindowID)
+        }
+    }
+
+    /// One style shows at a time; "Show Today Chip" hides whichever is selected.
+    private func applyTodayChip() {
+        todayChip?.setVisible(showTodayChip && todayChipStyle == "floating")
+        todayNotch?.setVisible(showTodayChip && todayChipStyle == "notch")
+    }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var tasks: [LekonTask] = []
+    @Published var projects: [Project] = []
+    @Published var contexts: [Context] = []
+    @Published private(set) var proposals: [String: Proposal] = [:]
+    @Published var today: TodaySnapshot?
+    /// Tasks whose status is next action, the number the sidebar shows. Kept apart from `tasks` so the notch's poll can refresh it without a full reload.
+    @Published private(set) var nextActionCount = 0
+    @Published var availableContexts: Set<String> = [] { didSet { reload() } }
+    @Published var error: String?
+    @Published var captureTitle = ""
+    @Published var captureNotes = ""
+    @Published var captureError: String?
+    /// A sidebar destination asked for from outside the main window, such as a Glance tile. MainView takes it and clears it.
+    @Published var requestedDestination: String?
+    private var store: LekonStore?
+    private var databaseURL = StoreLocation.defaultDatabaseURL
+    private(set) var e2eRefusal: String?
+    private let suggestionsConfiguration: (SuggestionsPreferences) -> ProposalEngine.Configuration
+    private var inboxWatcher: Task<Void, Never>?
+    private let watchInterval: Duration
+    private(set) lazy var suggestions: SuggestionsRuntime = {
+        let runtime = SuggestionsRuntime(store: { [unowned self] in try self.database() }, configuration: suggestionsConfiguration)
+        runtime.didStart = { [weak self] in
+            self?.enqueueUnproposed()
+            self?.watchInbox()
+        }
+        runtime.didStop = { [weak self] in self?.stopWatchingInbox() }
+        runtime.didStore = { [weak self] proposal in self?.refreshProposal(forTask: proposal.taskId) }
+        return runtime
+    }()
+    private var suggestionsStarted = false
+
+    init(databaseURL: URL? = nil, suggestionsConfiguration: @escaping (SuggestionsPreferences) -> ProposalEngine.Configuration = SuggestionsRuntime.defaultConfiguration, watchInterval: Duration = .seconds(2)) {
+        self.suggestionsConfiguration = suggestionsConfiguration
+        self.watchInterval = watchInterval
+        if let databaseURL { self.databaseURL = databaseURL }
+        #if DEBUG && canImport(E2EBridgeCore) && canImport(E2EBridgeAX)
+        // Verified before anything opens the store, and the store opens the resolved path, so the bridge only ever sees the checked file.
+        switch DatabaseIsolation.verify(environment: ProcessInfo.processInfo.environment) {
+        case .success(let url): if databaseURL == nil { self.databaseURL = url }
+        case .failure(let refusal): e2eRefusal = refusal.message
+        }
+        #else
+        e2eRefusal = "bridge not compiled in"
+        #endif
+    }
+
+    func database() throws -> LekonStore {
+        if let store { return store }
+        let opened = try LekonStore.open(databaseURL: databaseURL)
+        store = opened
+        return opened
+    }
+
+    func startSuggestions() {
+        guard !suggestionsStarted else { return }
+        suggestionsStarted = true
+        let preferences = SuggestionsPreferences.load()
+        Task { await suggestions.apply(preferences) }
+    }
+
+    private struct Snapshot: Sendable {
+        var tasks: [LekonTask]
+        var projects: [Project]
+        var contexts: [Context]
+        var today: TodaySnapshot
+        var pending: [String: Proposal]
+    }
+
+    private nonisolated static func load(_ store: LekonStore, availableContexts: Set<String>) throws -> Snapshot {
+        var loaded: [LekonTask] = []
+        for status in TaskStatus.allCases {
+            var query = TaskQuery(status: status, limit: 500)
+            repeat {
+                let page = try store.list(query)
+                loaded.append(contentsOf: page.items)
+                query.cursor = page.nextCursor
+            } while query.cursor != nil
+        }
+        return Snapshot(
+            tasks: loaded,
+            projects: try store.projects(),
+            contexts: try store.contexts(),
+            today: try store.today(availableContexts: availableContexts),
+            pending: Dictionary(try store.pendingProposals().map { ($0.taskId, $0) }, uniquingKeysWith: { _, latest in latest })
+        )
+    }
+
+    private func apply(_ snapshot: Snapshot) {
+        if proposals != snapshot.pending { proposals = snapshot.pending }
+        tasks = snapshot.tasks
+        projects = snapshot.projects
+        contexts = snapshot.contexts
+        today = snapshot.today
+        setNextActionCount(snapshot.tasks.count { $0.status == .nextAction })
+        if error?.hasPrefix("Could not refresh Lekon.") == true { error = nil }
+    }
+
+    func reload() {
+        do { apply(try Self.load(try database(), availableContexts: availableContexts)) }
+        catch { self.error = "Could not refresh Lekon. \(error.localizedDescription) Check the database location, then choose Retry." }
+        enqueueUnproposed()
+    }
+
+    /// One indexed query, and nothing at all while Suggestions are off. The engine dedupes, so a repeat is harmless.
+    func enqueueUnproposed() {
+        guard suggestions.isOn, suggestions.isReady, let ids = try? database().inboxTaskIdsWithoutProposal(), !ids.isEmpty else { return }
+        if Self.hasUnloaded(ids, known: Set(tasks.lazy.map(\.id))) { refreshInbox() }
+        let runtime = suggestions
+        Task { for id in ids { await runtime.enqueue(id) } }
+    }
+
+    nonisolated static func hasUnloaded(_ ids: [String], known: Set<String>) -> Bool { ids.contains { !known.contains($0) } }
+
+    /// Runs whether or not the window is frontmost, because an assistant captures over MCP while Lekon sits in the background.
+    var isWatchingInbox: Bool { inboxWatcher != nil }
+
+    func stopWatchingInbox() {
+        inboxWatcher?.cancel()
+        inboxWatcher = nil
+    }
+
+    private func watchInbox() {
+        guard inboxWatcher == nil else { return }
+        let interval = watchInterval
+        inboxWatcher = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard let model = self else { return }
+                model.enqueueUnproposed()
+            }
+        }
+    }
+
+    /// Reloads only the inbox rows and their proposals, so a capture made while the window sits behind another app shows up without the full reload that waits for activation.
+    func refreshInbox() {
+        guard let store = try? database() else { return }
+        do {
+            let inbox = try store.inboxTasks()
+            let pending = Dictionary(try store.pendingProposals().map { ($0.taskId, $0) }, uniquingKeysWith: { _, latest in latest })
+            let merged = inbox + tasks.filter { $0.status != .inbox }
+            if merged != tasks { tasks = merged }
+            if proposals != pending { proposals = pending }
+        } catch {}
+    }
+
+    /// A stored proposal shows on its row without a full reload.
+    func refreshProposal(forTask taskId: String) {
+        if !tasks.contains(where: { $0.id == taskId }) { refreshInbox() }
+        guard let current = try? database().proposal(forTask: taskId) else { return }
+        if proposals[taskId] != current { proposals[taskId] = current }
+    }
+
+    /// Recomputes only Today. The MCP helper writes from another process, so the chip polls this instead of a full reload.
+    func refreshToday() {
+        do {
+            let store = try database()
+            setNextActionCount(try store.count(status: .nextAction))
+            let snapshot = try store.today(availableContexts: availableContexts)
+            // Publishing an unchanged snapshot every poll would re-render the main window's Today rows, which each hit the store.
+            guard let current = today, current.day == snapshot.day, current.must == snapshot.must, current.committed == snapshot.committed, current.available == snapshot.available, current.committedTotal == snapshot.committedTotal, current.committedDone == snapshot.committedDone else { today = snapshot; return }
+        }
+        catch { self.error = "Could not refresh Lekon. \(error.localizedDescription) Check the database location, then choose Retry." }
+    }
+
+    // Publishing an unchanged count every poll would re-render everything observing the model.
+    private func setNextActionCount(_ count: Int) { if nextActionCount != count { nextActionCount = count } }
+
+    @discardableResult
+    func perform(_ operation: (LekonStore) throws -> Void) -> Bool {
+        do { try operation(database()); error = nil; reload(); return true }
+        catch { self.error = error.localizedDescription; return false }
+    }
+
+    func capture(title: String, notes: String? = nil) -> String? {
+        do { _ = try database().capture(Capture(title: title, notes: notes)); reload(); return nil }
+        catch { return error.localizedDescription }
+    }
+
+    func saveCapture() -> Bool {
+        if let message = capture(title: captureTitle, notes: captureNotes.isEmpty ? nil : captureNotes) { captureError = message; return false }
+        captureTitle = ""; captureNotes = ""; captureError = nil
+        return true
+    }
+
+    /// Returns the message to show, or nil once filed. A proposal that is no longer pending after a failed accept went stale.
+    @discardableResult
+    func accept(_ proposal: Proposal, edits: ProposedClarification? = nil, notes: FieldChange<String> = .unchanged) -> String? {
+        do {
+            _ = try database().accept(proposalId: proposal.id, edits: edits, notes: notes)
+            error = nil
+            reload()
+            return nil
+        } catch {
+            reload()
+            let message = proposals[proposal.taskId]?.id == proposal.id ? error.localizedDescription : "This item changed after the suggestion was made, so nothing was filed."
+            self.error = message
+            return message
+        }
+    }
+
+    func accept(_ proposal: Proposal, draft: ClarifyDraft) -> String? {
+        guard case .clarify(let body) = proposal.body else { return "A question cannot be accepted. Clarify the task by hand." }
+        do { return accept(proposal, edits: try draft.edits(note: body.note), notes: draft.notesChange(note: body.note)) }
+        catch {
+            self.error = error.localizedDescription
+            return error.localizedDescription
+        }
+    }
+
+    func dismiss(_ proposal: Proposal) {
+        perform { try $0.dismiss(proposalId: proposal.id) }
+    }
+
+    func isCommitted(_ task: LekonTask) -> Bool {
+        guard let detail = try? database().show(task.id) else { return false }
+        let day = DateResolver().day(Date())
+        return detail.commitments.contains { $0.localDay == day && $0.withdrawnAt == nil }
+    }
+
+    func projectTitle(_ id: String?) -> String? {
+        guard let id else { return nil }
+        return projects.first { $0.id == id }?.title ?? "Archived project"
+    }
+}
+
+extension TaskStatus {
+    var label: String {
+        switch self {
+        case .inbox: "Inbox"
+        case .nextAction: "Next actions"
+        case .waitingFor: "Waiting for"
+        case .scheduled: "Scheduled"
+        case .someday: "Someday"
+        case .done: "Done"
+        case .dropped: "Dropped"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .inbox: "tray"
+        case .nextAction: "arrow.right.circle"
+        case .waitingFor: "hourglass"
+        case .scheduled: "calendar"
+        case .someday: "cloud"
+        case .done: "checkmark.circle"
+        case .dropped: "archivebox"
+        }
+    }
+}
+
+func dueText(_ due: Due?) -> String {
+    guard let due else { return "" }
+    if let day = due.day { return day }
+    guard let instant = due.instant else { return "" }
+    return instant.formatted(date: .abbreviated, time: .shortened)
+}
+
+func dueInput(_ due: Due?) -> String {
+    guard let due else { return "" }
+    if let day = due.day { return day }
+    guard let instant = due.instant else { return "" }
+    return ISO8601DateFormatter().string(from: instant)
+}
+
+#if DEBUG && canImport(E2EBridgeCore) && canImport(E2EBridgeAX)
+@MainActor
+enum E2EHost {
+    private static var server: E2EBridgeServer?
+
+    static func start(model: AppModel, capture: CaptureController?, notch: TodayNotchController?) {
+        guard server == nil else { return }
+        if let refusal = model.e2eRefusal {
+            FileHandle.standardError.write(Data("E2E bridge not started: \(refusal)\n".utf8))
+            return
+        }
+        // An accessory app never activates, so a harness run cannot take focus from whatever the user is typing in.
+        NSApp.setActivationPolicy(.accessory)
+        let bridge = E2EBridgeServer(driver: AppKitDebugBridge())
+        // Carbon hotkeys fire only from system-level key events, which the bridge's in-process key synthesis never produces.
+        bridge.registry.register("lekon.capture.show") { _ in
+            for _ in 0..<2 {
+                await MainActor.run { capture?.show() }
+                for _ in 0..<20 {
+                    if await MainActor.run(body: { capture?.isKey == true }) { return .object([:]) }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+            }
+            throw E2EOpError(code: "invalid_state", message: "the capture bar did not become the key window")
+        }
+        // Menu-style Pickers expose every option as the same identifier, and key events on the main window would activate the app, so the clarify card and the sidebar are driven by ops.
+        bridge.registry.register("lekon.navigate") { args in
+            guard let destination = args?["destination"]?.stringValue else { throw E2EOpError(code: "invalid_args", message: "destination is required") }
+            guard ["today", "search", "projects", "contexts"].contains(destination) || TaskStatus(rawValue: destination) != nil else {
+                throw E2EOpError(code: "invalid_args", message: "unknown destination \(destination)")
+            }
+            await MainActor.run { NotificationCenter.default.post(name: .e2eNavigate, object: nil, userInfo: ["destination": destination]) }
+            return .object([:])
+        }
+        bridge.registry.register("lekon.clarify.set") { args in
+            guard let field = args?["field"]?.stringValue, let value = args?["value"]?.stringValue else { throw E2EOpError(code: "invalid_args", message: "field and value are required") }
+            guard ["title", "status", "project", "due"].contains(field) else { throw E2EOpError(code: "invalid_args", message: "unknown clarify field \(field)") }
+            if field == "status", TaskStatus(rawValue: value) == nil { throw E2EOpError(code: "invalid_args", message: "unknown status \(value)") }
+            await MainActor.run { NotificationCenter.default.post(name: .e2eClarifySet, object: nil, userInfo: ["field": field, "value": value]) }
+            return .object([:])
+        }
+        // Opening Glance takes a click on the notch, which would move the user's pointer.
+        bridge.registry.register("lekon.glance.toggle") { _ in
+            let open = await MainActor.run { () -> Bool in
+                notch?.toggleGlance()
+                return notch?.glance.isOpen ?? false
+            }
+            return .object(["open": .bool(open)])
+        }
+        bridge.registry.register("lekon.inbox.titles") { _ in
+            let titles = try await MainActor.run { () throws -> [String] in
+                let store = try model.database()
+                var titles: [String] = []
+                var query = TaskQuery(status: .inbox, limit: 500)
+                repeat {
+                    let page = try store.list(query)
+                    titles.append(contentsOf: page.items.map(\.title))
+                    query.cursor = page.nextCursor
+                } while query.cursor != nil
+                return titles
+            }
+            return try JSONValue(encoding: titles)
+        }
+        bridge.registry.register("lekon.task.find") { args in
+            guard let title = args?["title"]?.stringValue else { throw E2EOpError(code: "invalid_args", message: "title is required") }
+            let found = try await MainActor.run { () throws -> [String: String]? in
+                let store = try model.database()
+                for status in TaskStatus.allCases {
+                    var query = TaskQuery(status: status, limit: 500)
+                    repeat {
+                        let page = try store.list(query)
+                        if let task = page.items.first(where: { $0.title == title }) { return ["id": task.id, "status": task.status.rawValue] }
+                        query.cursor = page.nextCursor
+                    } while query.cursor != nil
+                }
+                return nil
+            }
+            guard let found else { throw E2EOpError(code: "not_found", message: "no task titled \(title)") }
+            return try JSONValue(encoding: found)
+        }
+        do { try bridge.start() } catch { FileHandle.standardError.write(Data("E2E bridge failed to start: \(error)\n".utf8)); return }
+        server = bridge
+    }
+}
+#endif
+
+extension Notification.Name {
+    static let e2eNavigate = Notification.Name("lekon.e2e.navigate")
+    static let e2eClarifySet = Notification.Name("lekon.e2e.clarify.set")
+}

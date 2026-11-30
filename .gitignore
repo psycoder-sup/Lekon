@@ -1,0 +1,33 @@
+.build/
+.DS_Store
+build/
+*.sqlite*
+.claude/worktrees/
+.worktrees/
+.orca/worktrees/
+__pycache__/
+.e2e-artifacts/
+
+# Signing and release credentials never belong in this repository. The release signer
+# (LEKON_RELEASE_SIGNER) and its credentials live outside it; see docs/RELEASING.md.
+*.p8
+*.p12
+*.pfx
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+*.pem
+*.key
+.env
+.env.*
+*notar*.log
+release-signer*
+*-signer.sh
+
+# The maintainer's private review gate (local-review skill and hooks); not part of the public repository.
+.agents/
+# Written by the local-review skill; read by .agents/hooks/review-status-check.py.
+.local-code-review-status.csv

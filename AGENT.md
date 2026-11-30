@@ -1,0 +1,163 @@
+# AGENT.md
+
+Guidance for coding agents (and humans) working in this repository.
+
+> **Status:** the first local MVP uses a shared Swift package, native Mac app, and stdio MCP helper. See README.md for local setup and current limits.
+
+## Project overview
+
+**Lekon** — a GTD todo app for macOS whose AI surface is an MCP server, so the
+user drives it with the assistant they already pay for. Capture lands in an
+inbox; clarifying happens in the user's own Claude (or by hand); the Mac
+answers "what do I do today".
+
+The constraint to understand before changing anything: **the MCP tool contract
+is the product, not an integration.** The user's own assistant drives Lekon
+through the MCP tools, and Lekon owns the store and the tools.
+
+Lekon also suggests clarifications by itself, under decision 0010. It calls a
+model only through the user's own signed-in `claude` binary, run with no tools
+and no MCP server, so the only output is one JSON proposal. Lekon validates and
+stores that proposal, and nothing leaves `inbox` until the user accepts it
+(decision 0005). Lekon never reads, stores, or forwards a vendor credential.
+
+Design is settled before code. Read in this order:
+[`docs/MVP.md`](docs/MVP.md) (what is in and out),
+[`docs/MCP_CONTRACT.md`](docs/MCP_CONTRACT.md) (the tool surface),
+[`docs/DECISIONS.md`](docs/DECISIONS.md) (why, and what not to reverse).
+
+## Stack
+
+Swift 6.4.2 and Xcode 27.2, Swift Package Manager, SwiftUI and AppKit, GRDB 7.11.1, official MCP Swift SDK 0.12.1, and swift-log 1.16.2 (declared for the MCP transport wrapper). The package deployment target is macOS 14. Python 3 runs the black-box MCP smoke script.
+
+## Setup
+
+```bash
+swift package --scratch-path /tmp/lekon-build resolve
+```
+
+## Commands
+
+The feedback loop. Run these before claiming a change works.
+
+| Purpose | Command |
+| --- | --- |
+| Install | `swift package --scratch-path /tmp/lekon-build resolve` |
+| Build | `swift build --scratch-path /tmp/lekon-build` |
+| Test (all) | `swift test --scratch-path /tmp/lekon-build` |
+| Test (single case) | `swift test --scratch-path /tmp/lekon-build --filter captureRetryUsesOriginalInputAndPreservesSource` |
+| MCP subprocess check | `python3 scripts/mcp_smoke.py /tmp/lekon-build/debug/LekonMCP` |
+| Agent runner tests | `swift test --scratch-path /tmp/lekon-build --filter ProposalEngine` (runs against `Tests/Fixtures/fake-agent`) |
+| Agent probe, seed | `/tmp/lekon-build/debug/LekonAgentProbe seed --db /tmp/probe/db.sqlite --project "Q4 Planning" --context phone --task "call dentist about cleaning next week"` |
+| Agent probe, one proposal | `/tmp/lekon-build/debug/LekonAgentProbe propose --db /tmp/probe/db.sqlite --task <id>` prints `availability`, `result_s`, `stored_s`, and the stored body |
+| Agent probe, bar suggestion | `/tmp/lekon-build/debug/LekonAgentProbe suggest --db /tmp/probe/db.sqlite --draft "buy milk"` |
+| Agent probe, benchmarks | `LekonAgentProbe bench --runs 10` (warm and cold, interleaved) and `LekonAgentProbe bench --backlog 10 --max-workers 3` (each uses a fresh temp database unless `--db` is given). Add `--linger <s>` to print the pool snapshot each second before stop. |
+| Lint and format | No formatter or linter is configured. Match surrounding Swift. |
+| Type check | Included in `swift build --scratch-path /tmp/lekon-build` |
+| Run locally | `./scripts/build-app.sh` then `open build/Lekon.app` |
+| MCP bundle launcher check | `python3 scripts/mcpb_smoke.py /tmp/lekon-build/debug/LekonMCP` (add `--bundle <file>` to test a packed bundle) |
+| Release rehearsal | `./scripts/release.sh --dry-run` (release build, ad hoc signing unless `LEKON_RELEASE_SIGNER` is set, disk image, verification; no Sparkle signature or upload). See `docs/RELEASING.md`. |
+| Install alpha | `./scripts/install-alpha.sh` (release build to `/Applications/(alpha) Lekon.app`; `NO_LAUNCH=1` skips relaunch) |
+| E2E up | `bash e2e/harness.sh up --force` (launches through `open -g`, so the app is never activated; prints `READY ... SOCK=<path>`; set `LEKON_DATABASE_PATH` to pick the database, default is a temp file) |
+| E2E run | `node ~/.claude/plugins/cache/macos-e2e-kit/macos-e2e-kit/0.2.0/node/runner.mjs --dir Tests/e2e --sock <SOCK>` (the runner defaults to lowercase `tests/e2e`; add `--filter <name>` for one file) |
+| E2E down | `bash e2e/harness.sh down` |
+| Local review | `/local-review [claude\|codex]` in Claude Code (`$local-review` in Codex) before `gh pr create`, where the maintainer's private gate is installed; see "Review gate" below |
+
+E2E tests must never send key events or `type` to the main window. The kit's `AXPerform.keyWindow()` calls `NSApp.activate(ignoringOtherApps: true)` when no window is key, which brings the test app to the front and takes the user's focus. Only the capture bar, a panel that takes key focus, may be typed into. Drive everything else with `perform` and the debug ops `lekon.navigate {destination}`, `lekon.clarify.set {field, value}`, `lekon.capture.show`, `lekon.task.find {title}`, `lekon.inbox.titles` and `lekon.glance.toggle` (opens or closes the Glance panel without a click on the notch). `LEKON_E2E_BRIDGE` (anything but empty or `0`) links the bridge and is refused for release builds.
+
+An e2e instance (`E2E_INSTANCE` with an isolated `LEKON_DATABASE_PATH`) keeps its settings in the `app.lekon.mac.e2e.<instance>` defaults suite and its agent working folder in `agent-e2e-<instance>`. Known limitation: SwiftUI's split-view position autosave and the frames of windows created after launch (Settings, the capture bar) still use the standard defaults domain, because SwiftUI gives no supported switch for them.
+
+Prefer the narrowest command while iterating (single test), then run the full
+suite before handing work back.
+
+## Repository layout
+
+- `Sources/LekonCore` owns domain types, date parsing, SQLite schema, transactions, and the typed `LekonStore` facade.
+- `Sources/LekonMCP` adapts the twelve tools and two resources to the official stdio SDK.
+- `Sources/LekonApp` owns native navigation, forms, refresh, global capture, the Today chip (a notch extension or a floating panel), and the Glance panel (`GlancePanel.swift`), which a click on the notch's sun slides in from the right edge of the notch's screen.
+- `Sources/LekonAgent` runs the user's agent binary. `AgentBinary` finds the binary and checks its version. `AgentManifest.json` holds the CLI flags, the model alias, the minimum version, the system prompt, and the worker-pool limits. `ProposalRequest` builds the prompt and the JSON schema. `ChildProcess` spawns each agent in its own process group with an allowlisted environment. `ClaudeCodeSession` drives one `claude` stream-json process for one request. `ProposalEngine` owns the worker pool, the queue, the reserved quick-capture worker, and the write through `LekonStore.saveProposal`.
+- `Sources/LekonAgentProbe` is a command-line probe that runs the engine end to end against a temporary database.
+- `Tests/LekonCoreTests` verifies domain behavior through the public facade.
+- `Tests/LekonAgentTests` verifies the engine against the fake agent.
+- `Tests/Fixtures/fake-agent` is a Python stand-in for `claude` that replays stream-json. `FAKE_AGENT_SCENARIO` picks the behavior, such as `ok`, `slow`, `not_signed_in`, `oauth_expired`, `rate_limited`, or `crash`. The script's docstring lists its other variables. Set `LEKON_AGENT_BINARY` to its path to use it in place of `claude`.
+- `scripts/build-app.sh` assembles the development app with its bundled helper. `CONFIGURATION` and `APP_PATH` override the debug build and `build/Lekon.app` output.
+- `scripts/install-alpha.sh` builds a release bundle, renames it `(alpha) Lekon`, installs it to `/Applications`, and relaunches it.
+- `Resources/AppIcon.svg` is the app icon source. `scripts/make-icon.sh` renders it to `Resources/AppIcon.icns` with `resvg`; the `.icns` is committed, so builds do not need `resvg`. `scripts/build-app.sh` copies it into the bundle.
+- `scripts/release.sh` builds a release: the disk image, distribution signing through the maintainer's private `LEKON_RELEASE_SIGNER` (kept out of this repository), the Sparkle signature, and with `--publish` the GitHub release on `psycoder-sup/Lekon` and the update feed on its `appcast` branch. `scripts/appcast.py` maintains the feed. `VERSION` holds the version.
+- `scripts/mcp_smoke.py` verifies the actual helper through JSON-RPC subprocesses.
+- `mcpb/` is the MCP bundle for Claude Desktop: `manifest.json` and the launcher `server/lekon-mcp`, which finds the installed app (bundle id `app.lekon.mac`) and execs its helper. The bundle never holds a copy of the helper, and the launcher must write nothing to stdout. `scripts/build-mcpb.sh` packs it with the pinned `@anthropic-ai/mcpb` CLI; `scripts/mcpb_smoke.py` tests the launcher. Only `scripts/release.sh` puts it in the app (`Contents/Resources/Lekon.mcpb`), where `ClaudeDesktopExtension` in `Sources/LekonApp/AssistantConnection.swift` opens it in Claude Desktop. The app never writes Claude Desktop's configuration or extension folders.
+- `docs` contains the agreed scope, contract, and decisions.
+- `.claude/settings.json` and `.codex/hooks.json` wire the maintainer's review-gate hooks. The scripts live in `.agents/`, which is gitignored and not part of this repository; without it the hooks do nothing.
+
+## Conventions
+
+- **Match the surrounding code.** Naming, comment density, error handling, and
+  idiom come from the neighbouring file, not from personal preference.
+- **No new dependencies without a reason** stated in the commit message.
+- The app and MCP adapter import public core types. Keep GRDB details inside LekonCore.
+- Every mutation owns one SQLite transaction. Read current fields inside that transaction before applying a patch.
+- Nullable patches distinguish unchanged, set, and clear. Dates and validation belong in the core.
+- MCP wire keys use snake_case. stdout carries protocol only. Send diagnostics to stderr.
+- Tests use Swift Testing and temporary databases. Cover observable behavior, rollback, and shared-process boundaries when changing domain rules.
+
+## Git workflow
+
+- Default branch: `main`. Never commit directly to it; branch first.
+- Branches created by agents use the `claude/<short-slug>` prefix.
+- Commits are small and self-describing; one logical change per commit.
+- Commit messages end with the attribution line required by the session
+  (e.g. `Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>`).
+- Commit or push **only when asked**.
+
+### Review gate
+
+The gate is the maintainer's private tooling in `.agents/` (gitignored); contributors without it skip this step, and the hooks below do nothing. With it, before `gh pr create`, commit, then run the `local-review` skill. It starts a code
+review and a security review in fresh reviewer sessions (Claude or Codex) under
+`REVIEW.md`, and writes `.local-code-review-status.csv` (gitignored) for the reviewed
+commit. A `PreToolUse` hook in `.claude/settings.json` and `.codex/hooks.json` denies
+`gh pr create` until that file says both reviews of `HEAD` passed, or the user accepted
+the open findings. A commit after the review makes the status stale, so review again or
+open the PR right away. A second hook denies a PR body that skips a heading of
+`.github/pull_request_template.md`.
+
+### Worktrees
+
+Agent sessions often run in a git worktree under `.claude/worktrees/<name>/`.
+Inside one:
+
+- Run every command from the worktree directory. Do **not** `cd` to the main
+  checkout.
+- The stash stack is **shared** with the main checkout and every other worktree,
+  and other sessions may push or pop it concurrently. Never use bare
+  `git stash` / `git stash pop`. Set work aside with a temporary WIP commit; if
+  you must stash, use `git stash push -u -m "<unique-tag>"`, capture the SHA from
+  `git stash list --format='%H %gs'`, restore with `git stash apply <sha>`, and
+  drop the entry afterwards.
+- A worktree's commits live on its own branch. They are not in the main
+  checkout until that branch is merged.
+
+## Gotchas
+
+- Both executables use `StoreLocation.defaultDatabaseURL`. `LEKON_DATABASE_PATH` overrides it for isolated development and smoke tests. Otherwise the folder comes from `LekonDataFolder` in the `Info.plist` of the bundle the executable runs in (`EnclosingBundle`), which only `scripts/release.sh` sets. The helper is a bare executable, so never use `Bundle.main` to learn about the app around it.
+- Sparkle is linked into every build, but `Updates` starts it only when `Info.plist` has an https `SUFeedURL` and a real `SUPublicEDKey`. Only `scripts/release.sh` writes those. `scripts/build-app.sh` must keep copying `Sparkle.framework` into `Contents/Frameworks`, or the app fails to launch.
+- SwiftPM downloads Sparkle as a binary artifact. That first download can stop on a keychain prompt for `github.com`; `swift package --scratch-path /tmp/lekon-build --disable-keychain resolve` avoids it.
+- SwiftPM requires network access on first resolve. Use `/tmp/lekon-build` consistently to share dependency and build artifacts.
+- MCP SDK 0.11.0 fails the Swift 6.4 region-isolation check. The official 0.12.1 pin fixes the upstream continuation flags without a language-mode downgrade.
+- MCP SDK 0.12.1 decodes client `capabilities.experimental` as `[String: String]`, so object values (Codex sends one) fail `initialize`. `ExperimentalCapabilityStrippingTransport` drops that field before decoding; delete it once the SDK models nested experimental values (swift-sdk#287, PR #276).
+- `LEKON_AGENT_BINARY` overrides the agent binary lookup. A missing override reports `notInstalled` and never falls back to `claude` on `PATH`.
+- The probe refuses the real database through `DatabaseIsolation.refusesRealDatabase`, which also catches a hard link or a case variant of its path, even before the real store exists. Always pass a temporary `--db`. The probe rejects negative and non-finite numeric options before it starts.
+- `signed_out_patterns` in `AgentManifest.json` lists whole phrases that mean the CLI has no valid login, such as `OAuth session expired`. An error result with `api_error_status` 401, or a phrase in its `result`, its `errors`, or startup stderr, reports `notSignedIn` and requeues the task. A rate-limit rejection is checked first. Keep the phrases auth-specific, because a match stops Suggestions for every task.
+- `claude -p` in stream-json mode emits `system/init` only after the first user message, and an idle process ignores SIGINT for over a second. The session escalates every stop to SIGKILL after one second.
+- The agent's environment is built from an allowlist (`HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `LC_*`, and a `PATH` Lekon builds). `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_*`, and `AWS_*` never reach it, so `claude` signs in only through its own login. The probe also forwards `FAKE_AGENT_*` variables so live lanes can drive the fake agent.
+- A session ends when its process exits, not when its pipes close. Every signal goes to the agent's process group, so helpers it forks die with it.
+- `LekonAgent` reads `AgentManifest.json` from its SwiftPM resource bundle, `Lekon_LekonAgent.bundle`. An app bundle that links `LekonAgent` must copy that bundle.
+- Do not log to helper stdout or silently truncate search, review, or list results.
+- A store refuses a database whose `grdb_migrations` lists an identifier this build does not register (`NewerSchemaError`), at open and again inside every write transaction, because a helper can outlive an app update. The MCP helper still connects and answers every call with that message. Never rename or remove a shipped migration identifier.
+- `build/Lekon.app` is a development bundle. The build script signs ad hoc; distribution signing is the maintainer's private step (see `docs/RELEASING.md`).
+
+## Things to get right
+
+- Report outcomes faithfully. If a test fails, say so and paste the output; if a
+  step was skipped, say which and why.
+- Finish the whole task or state plainly what was left out.
+- Don't widen scope beyond what was asked.

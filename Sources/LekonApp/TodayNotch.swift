@@ -1,0 +1,350 @@
+import SwiftUI
+import AppKit
+import LekonCore
+
+/// Shared between the panel and the SwiftUI view, like TodayChipLayout.
+@MainActor final class TodayNotchLayout: ObservableObject {
+    @Published var expanded = false
+    /// The hardware notch, or a stand-in on screens without one.
+    @Published var notch = CGSize(width: 180, height: 32)
+    /// The Glance panel is open: the notch stays collapsed so the two never show the same list.
+    @Published var glanceOpen = false
+    @Published var sunHovered = false
+    /// The black shape's frame in the hosting view, top-left origin. Drives hover and hit testing.
+    var shapeFrame: CGRect = .zero
+    /// The sun icon's frame, same coordinates. A click there opens the Glance panel.
+    var sunFrame: CGRect = .zero
+
+    /// The sun with some slack around it, clipped to the shape, so the click target isn't a 17 pt square.
+    func sunContains(_ point: CGPoint) -> Bool {
+        shapeContains(point) && sunFrame.insetBy(dx: -8, dy: -8).contains(point)
+    }
+
+    var topRadius: CGFloat { expanded ? 14 : 6 }
+    var bottomRadius: CGFloat { expanded ? 24 : 10 }
+
+    /// Whether a point (hosting view, top-left origin) is on the black shape, not just its frame, so the
+    /// transparent flares and corners pass the mouse through to the menu bar.
+    func shapeContains(_ point: CGPoint) -> Bool {
+        guard shapeFrame.contains(point) else { return false }
+        // The pointer can rest on the shape's top edge, which the path's fill rule leaves outside.
+        let probe = CGPoint(x: point.x, y: max(point.y, shapeFrame.minY + 0.5))
+        return NotchShape(topRadius: topRadius, bottomRadius: bottomRadius).path(in: shapeFrame).contains(probe)
+    }
+}
+
+/// The notch outline: concave flares where it meets the top edge, rounded bottom corners.
+struct NotchShape: Shape {
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topRadius, bottomRadius) }
+        set { topRadius = newValue.first; bottomRadius = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addQuadCurve(to: CGPoint(x: rect.minX + topRadius, y: rect.minY + topRadius), control: CGPoint(x: rect.minX + topRadius, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX + topRadius, y: rect.maxY - bottomRadius))
+        path.addQuadCurve(to: CGPoint(x: rect.minX + topRadius + bottomRadius, y: rect.maxY), control: CGPoint(x: rect.minX + topRadius, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.maxX - topRadius - bottomRadius, y: rect.maxY))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX - topRadius, y: rect.maxY - bottomRadius), control: CGPoint(x: rect.maxX - topRadius, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.maxX - topRadius, y: rect.minY + topRadius))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY), control: CGPoint(x: rect.maxX - topRadius, y: rect.minY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct TodayNotchView: View {
+    /// Least room on each side of the hardware notch for the icon and the counts.
+    static let minimumWing: CGFloat = 34
+    static let collapsedPadding: CGFloat = 8
+    /// Clear space between the hardware notch and the counts.
+    static let notchGap: CGFloat = 6
+    static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+    static let expandedWidth: CGFloat = 420
+    static let maxListHeight: CGFloat = 320
+    static let animation = Animation.spring(response: 0.38, dampingFraction: 0.8)
+    /// The panel never resizes, so window resizing can't fight the expand animation.
+    static func panelSize(notch: CGSize) -> CGSize { CGSize(width: expandedWidth + 60, height: notch.height + maxListHeight + 20) }
+
+    @ObservedObject var model: AppModel
+    @ObservedObject var layout: TodayNotchLayout
+    /// The notch's default press: closes Glance when it's open, otherwise expands or collapses the list.
+    var press: () -> Void
+    var toggleGlance: () -> Void
+
+    /// Today's remaining tasks over all next actions, numbers only: the list itself would not fit beside the notch.
+    static func counts(remaining: Int, nextActions: Int) -> String { "\(remaining)/\(nextActions)" }
+
+    /// Both wings grow together with the counts, so the shape stays centred on the hardware notch and
+    /// the counts never slide behind it.
+    static func wing(for counts: String) -> CGFloat {
+        max(minimumWing, ceil((counts as NSString).size(withAttributes: [.font: countFont]).width) + collapsedPadding + notchGap)
+    }
+
+    private var remaining: Int { model.today?.remaining ?? 0 }
+    private var counts: String { Self.counts(remaining: remaining, nextActions: model.nextActionCount) }
+    private var topRadius: CGFloat { layout.topRadius }
+    private var bottomRadius: CGFloat { layout.bottomRadius }
+
+    var body: some View {
+        let shape = NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
+        VStack(spacing: 0) {
+            header
+            if layout.expanded {
+                TodayTaskList(model: model, maxHeight: Self.maxListHeight)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            }
+        }
+        .frame(width: layout.expanded ? Self.expandedWidth : layout.notch.width + Self.wing(for: counts) * 2)
+        // The flares sit outside the content, so the content stays between the straight sides.
+        .padding(.horizontal, topRadius)
+        .background(Color.black, in: shape)
+        .clipShape(shape)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { layout.shapeFrame = $0 }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
+        .environment(\.colorScheme, .dark)
+    }
+
+    // The middle of the header sits behind the hardware notch, so content stays at the two ends.
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sun.max.fill").foregroundStyle(.orange)
+                .rotationEffect(.degrees(layout.sunHovered ? 30 : 0))
+                .animation(.easeInOut(duration: 0.3), value: layout.sunHovered)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { layout.sunFrame = $0 }
+            if layout.expanded { Text("Today").font(.headline).transition(.opacity) }
+            Spacer(minLength: 0)
+            if layout.expanded {
+                Text("\(remaining)").font(Font(Self.countFont)).contentTransition(.numericText())
+                Text("left").foregroundStyle(.secondary).transition(.opacity)
+            } else {
+                Text(counts).font(Font(Self.countFont)).contentTransition(.numericText()).fixedSize()
+            }
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .padding(.horizontal, layout.expanded ? 14 : Self.collapsedPadding)
+        .frame(height: layout.notch.height)
+        .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
+        // Hover drives the mouse; assistive tech needs its own route to the same action.
+        .accessibilityAction(.default, press)
+        .accessibilityAction(named: layout.glanceOpen ? "Close the Glance panel" : "Open the Glance panel", toggleGlance)
+        .accessibilityLabel("Today, \(remaining) remaining, \(model.nextActionCount) next actions").accessibilityHint(layout.expanded ? "Collapse" : "Expand")
+    }
+}
+
+private final class TodayNotchHostingView: NSHostingView<TodayNotchView> {
+    // The panel never becomes key, so the first click must reach the complete buttons.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class TodayNotchPanel: NSPanel {
+    /// Takes a mouse-down (hosting view, top-left origin) before SwiftUI does; true when handled.
+    var mouseDown: (CGPoint) -> Bool = { _ in false }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, let content = contentView,
+           mouseDown(CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)) { return }
+        super.sendEvent(event)
+    }
+}
+
+/// The Today count drawn as an extension of the notch, always on top. Hovering it expands the list;
+/// clicking the sun opens the Glance panel.
+@MainActor
+final class TodayNotchController {
+    private let model: AppModel
+    let layout = TodayNotchLayout()
+    let glance: GlanceController
+    private var panel: TodayNotchPanel?
+    private var timer: Timer?
+    private var mouseMonitors: [Any] = []
+    private var screenObserver: NSObjectProtocol?
+    private var collapse: Task<Void, Never>?
+
+    init(model: AppModel, presentsGlance: Bool = true) {
+        self.model = model
+        glance = GlanceController(model: model, presents: presentsGlance)
+        glance.openChanged = { [weak self] open in self?.glanceChanged(open) }
+        glance.ownsClick = { [weak self] window in window === self?.panel }
+    }
+
+    func setVisible(_ visible: Bool) { visible ? show() : hide() }
+
+    func show() {
+        if panel == nil {
+            let created = TodayNotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            // Above the menu bar, which the notch sits in.
+            created.level = .init(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+            created.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            created.hidesOnDeactivate = false
+            created.isReleasedWhenClosed = false
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = false
+            created.acceptsMouseMovedEvents = true
+            created.ignoresMouseEvents = true
+            created.mouseDown = { [weak self] point in self?.mouseDown(at: point) ?? false }
+            let view = TodayNotchHostingView(rootView: TodayNotchView(model: model, layout: layout, press: { [weak self] in self?.press() }, toggleGlance: { [weak self] in self?.toggleGlance() }))
+            view.sizingOptions = []
+            created.contentView = view
+            panel = created
+            screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.place() }
+            }
+        }
+        place()
+        model.refreshToday()
+        panel?.orderFrontRegardless()
+        installMouseMonitors()
+        if timer == nil {
+            // Same polling as the floating chip: catches the MCP helper's writes and the midnight rollover.
+            timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.model.refreshToday()
+                    if self?.glance.isOpen == true { self?.glance.refresh() }
+                }
+            }
+        }
+    }
+
+    func hide() {
+        glance.close()
+        timer?.invalidate(); timer = nil
+        mouseMonitors.forEach(NSEvent.removeMonitor); mouseMonitors = []
+        collapse?.cancel(); collapse = nil
+        layout.expanded = false
+        panel?.orderOut(nil)
+    }
+
+    /// Display chosen in the menu, by its hardware UUID. Empty means automatic.
+    static let displayKey = "todayNotchDisplayUUID"
+
+    /// The chosen display when it's connected; otherwise the notched screen, then the main screen.
+    private var screen: NSScreen? {
+        let chosen = InstanceScope.current.defaults.string(forKey: Self.displayKey) ?? ""
+        return NSScreen.screens.first { !chosen.isEmpty && $0.displayUUID == chosen }
+            ?? NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main
+    }
+
+    /// Move to the display chosen in the menu.
+    func displayChanged() { place() }
+
+    /// Centre the panel on the top edge of the chosen screen.
+    private func place() {
+        guard let panel, let screen else { return }
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            layout.notch = CGSize(width: screen.frame.width - left.width - right.width, height: screen.safeAreaInsets.top)
+        } else {
+            let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
+            layout.notch = CGSize(width: 180, height: menuBar > 0 ? menuBar : 24)
+        }
+        let size = TodayNotchView.panelSize(notch: layout.notch)
+        panel.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height), display: true)
+        glance.reanchor(on: ScreenGeometry(screen))
+    }
+
+    /// Open the Glance panel on the notch's screen, or close it.
+    func toggleGlance() { glance.toggle(on: panel?.screen ?? screen) }
+
+    private func glanceChanged(_ open: Bool) {
+        layout.glanceOpen = open
+        collapse?.cancel(); collapse = nil
+        if open, layout.expanded { withAnimation(TodayNotchView.animation) { layout.expanded = false } }
+    }
+
+    /// While Glance is open any click on the notch closes it; otherwise only the sun opens it, and the
+    /// rest of the notch keeps its buttons.
+    private func mouseDown(at point: CGPoint) -> Bool {
+        if layout.glanceOpen, layout.shapeContains(point) { toggleGlance(); return true }
+        if layout.sunContains(point) { toggleGlance(); return true }
+        return false
+    }
+
+    /// The default accessibility action, the same as a click on the notch.
+    func press() { layout.glanceOpen ? toggleGlance() : toggle() }
+
+    /// The quick list never expands while Glance is open; collapsing is always allowed.
+    private func toggle() {
+        if layout.glanceOpen && !layout.expanded { return }
+        collapse?.cancel(); collapse = nil
+        if !layout.expanded { model.refreshToday() }
+        withAnimation(TodayNotchView.animation) { layout.expanded.toggle() }
+    }
+
+    // The panel is mostly transparent; outside the notch it ignores the mouse so clicks reach the menu bar.
+    private func installMouseMonitors() {
+        guard mouseMonitors.isEmpty else { return }
+        let update: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.mouseMoved() } }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: update) { mouseMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { update($0); return $0 }) { mouseMonitors.append(local) }
+        mouseMoved()
+    }
+
+    /// Expand as soon as the pointer reaches the notch; collapse shortly after it leaves, so a pointer
+    /// grazing the edge on the way to a task doesn't snap the list shut.
+    private func mouseMoved() {
+        guard let panel, let content = panel.contentView else { return }
+        let mouse = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let point = CGPoint(x: mouse.x, y: content.bounds.height - mouse.y)
+        let inside = layout.shapeContains(point)
+        if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
+        let onSun = !layout.glanceOpen && layout.sunContains(point)
+        if layout.sunHovered != onSun { layout.sunHovered = onSun }
+        // Glance shows today's list already, so hovering doesn't expand the notch while it's open.
+        if layout.glanceOpen { return }
+        if inside {
+            collapse?.cancel(); collapse = nil
+            if !layout.expanded { toggle() }
+        } else if layout.expanded, collapse == nil {
+            collapse = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard let self, !Task.isCancelled else { return }
+                self.collapse = nil
+                if self.layout.expanded { self.toggle() }
+            }
+        }
+    }
+}
+
+/// Connected displays for the notch's display menu, refreshed when displays are plugged in or out.
+@MainActor final class DisplayList: ObservableObject {
+    struct Display: Identifiable, Equatable { let id: String; let label: String }
+    @Published private(set) var displays: [Display] = []
+    private var observer: NSObjectProtocol?
+
+    init() {
+        refresh()
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    /// Identical monitors share a name, so repeats get a number to tell them apart in the menu.
+    private func refresh() {
+        let screens = NSScreen.screens.filter { $0.displayUUID != nil }
+        var seen: [String: Int] = [:]
+        displays = screens.map { screen in
+            let name = screen.localizedName
+            let total = screens.filter { $0.localizedName == name }.count
+            seen[name, default: 0] += 1
+            return Display(id: screen.displayUUID!, label: total > 1 ? "\(name) (\(seen[name]!))" : name)
+        }
+    }
+}
+
+extension NSScreen {
+    /// Stable across launches and reconnects, unlike the display ID, and unique across identical models.
+    var displayUUID: String? {
+        guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+              let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+}

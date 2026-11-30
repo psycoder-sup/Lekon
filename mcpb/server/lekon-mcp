@@ -1,0 +1,82 @@
+#!/bin/sh
+# Starts the MCP helper of the installed Lekon app.
+#
+# The bundle holds no copy of the helper on purpose. Claude Desktop keeps its own copy of a
+# bundle's files, and that copy would not follow the app's updates. This script finds the app
+# and hands over to its helper, so the helper is always the one the app shipped with.
+#
+# Nothing may reach stdout before the exec: stdout carries JSON-RPC. Messages go to stderr.
+#
+# A helper found by the search runs only if its code signature satisfies the requirement below:
+# signed through Apple's Developer ID program as Lekon's helper and, in a released bundle, by
+# Lekon's team. scripts/build-mcpb.sh writes the team id from LEKON_TEAM_ID into the bundle's copy;
+# the source keeps a placeholder, and without a team id any Developer ID signer passes.
+#
+# Environment:
+#   LEKON_APP               use this Lekon.app and skip the search and the signature check
+#   LEKON_BUNDLE_ID         bundle id to search for (default: app.lekon.mac). For tests.
+#   LEKON_CODE_REQUIREMENT  code requirement the helper must satisfy instead. For tests.
+
+bundle_id="${LEKON_BUNDLE_ID:-app.lekon.mac}"
+team_id="@LEKON_TEAM_ID@"
+requirement='anchor apple generic and identifier "app.lekon.mac.mcp" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+case "$team_id" in
+    @*@) ;;
+    *) requirement="$requirement and certificate leaf[subject.OU] = \"$team_id\"" ;;
+esac
+requirement="${LEKON_CODE_REQUIREMENT:-$requirement}"
+download="https://github.com/psycoder-sup/Lekon/releases/latest"
+helper_path="Contents/Helpers/LekonMCP"
+
+has_helper() { [ -n "$1" ] && [ -x "$1/$helper_path" ]; }
+
+# /Applications/Lekon.app can be another app with the same name, so a fixed path counts only
+# when its bundle id matches.
+has_bundle_id() {
+    [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null)" = "$bundle_id" ]
+}
+
+# The helper must be validly signed and meet the requirement; codesign prints nothing to stdout.
+is_trusted() {
+    /usr/bin/codesign --verify --strict -R="$requirement" "$1/$helper_path" >/dev/null 2>&1
+}
+
+# Launch Services knows where the app is even after the user moved it. This asks without
+# starting the app.
+launch_services_app() {
+    LEKON_BUNDLE_ID="$bundle_id" /usr/bin/osascript -l JavaScript -e '
+        ObjC.import("AppKit");
+        ObjC.import("stdlib");
+        var url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier($.getenv("LEKON_BUNDLE_ID"));
+        url.isNil() ? "" : url.path.js;
+    ' 2>/dev/null
+}
+
+if [ -n "${LEKON_APP:-}" ]; then
+    if ! has_helper "$LEKON_APP"; then
+        echo "Lekon: LEKON_APP is set to '$LEKON_APP', which has no helper at $helper_path." >&2
+        exit 1
+    fi
+    exec "$LEKON_APP/$helper_path" "$@"
+fi
+
+# The usual install locations first, then wherever Launch Services says the app is.
+rejected=""
+for app in "/Applications/Lekon.app" "$HOME/Applications/Lekon.app" "$(launch_services_app)"; do
+    if has_helper "$app" && has_bundle_id "$app"; then
+        if is_trusted "$app"; then
+            exec "$app/$helper_path" "$@"
+        fi
+        rejected="$app"
+    fi
+done
+
+if [ -n "$rejected" ]; then
+    echo "Lekon: $rejected is not signed by Lekon's developer, so its assistant helper was not started." >&2
+    echo "Lekon: download Lekon from $download, replace that copy, then restart this assistant." >&2
+    exit 1
+fi
+
+echo "Lekon: the Lekon app is not installed, so its assistant helper cannot start." >&2
+echo "Lekon: download Lekon from $download, drag it to Applications, open it once, then restart this assistant." >&2
+exit 1

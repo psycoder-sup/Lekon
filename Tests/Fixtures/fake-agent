@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Stand-in for the claude CLI in stream-json mode.
+
+FAKE_AGENT_SCENARIO picks the behavior:
+  ok             answer after FAKE_AGENT_DELAY seconds
+  malformed      answer with text that is not JSON
+  slow           wait 60 s before answering
+  not_signed_in  answer with the CLI's "Not logged in" error
+  rate_limited   reject with a rate_limit_event and a 429 result
+  crash          exit 3 after reading the request
+  exit_at_spawn  print FAKE_AGENT_STDERR to stderr and exit 1 before reading anything
+  no_read        never read stdin
+  close_pipes    read the request, close stdout and stderr, and stay alive
+  flood          answer with one line of FAKE_AGENT_FLOOD_BYTES bytes
+  grandchild     start a `sleep 30` helper that inherits stdout, then answer
+  oauth_expired  answer with the CLI's expired-login error
+  error          answer with the result event in FAKE_AGENT_RESULT
+FAKE_AGENT_DELAY is the think time in seconds before an ok answer.
+FAKE_AGENT_OUTPUT replaces the ok structured output with this JSON.
+FAKE_AGENT_STATE names a marker file. With it, rate_limited and crash misbehave once, then answer ok.
+FAKE_AGENT_RETRY_SECONDS is the rate-limit delay the fake states, relative to now.
+FAKE_AGENT_IGNORE_SIGNALS=1 ignores SIGINT and SIGTERM.
+FAKE_AGENT_VERSION and FAKE_AGENT_VERSION_DELAY shape the --version reply.
+FAKE_AGENT_LOG receives one JSON line per spawn, helper, request start, request end, and stated retry time.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+if "--version" in sys.argv:
+    time.sleep(float(os.environ.get("FAKE_AGENT_VERSION_DELAY", "0")))
+    print(os.environ.get("FAKE_AGENT_VERSION", "2.1.400") + " (Claude Code)")
+    sys.exit(0)
+
+pid = os.getpid()
+if os.environ.get("FAKE_AGENT_IGNORE_SIGNALS") == "1":
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+def note(event, **fields):
+    path = os.environ.get("FAKE_AGENT_LOG")
+    if path:
+        with open(path, "a") as log:
+            log.write(json.dumps({"event": event, "pid": pid, "time": time.time(), **fields}) + "\n")
+
+
+def emit(event):
+    sys.stdout.write(json.dumps(event) + "\n")
+    sys.stdout.flush()
+
+
+def result(**fields):
+    emit({"type": "result", "subtype": "success", "is_error": False, **fields})
+
+
+note("spawn", arguments=sys.argv[1:], cwd=os.getcwd(), environment=sorted(os.environ.keys()))
+scenario = os.environ.get("FAKE_AGENT_SCENARIO", "ok")
+marker = os.environ.get("FAKE_AGENT_STATE")
+if scenario in ("rate_limited", "crash") and marker:
+    if os.path.exists(marker):
+        scenario = "ok"
+    else:
+        open(marker, "w").close()
+
+if scenario == "exit_at_spawn":
+    sys.stderr.write(os.environ.get("FAKE_AGENT_STDERR", "boom") + "\n")
+    sys.exit(1)
+if scenario == "no_read":
+    time.sleep(60)
+    sys.exit(0)
+
+try:
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    content = json.loads(line)["message"]["content"]
+    payload = json.loads(content[content.index("{"):])
+    title = payload["item"]["title"]
+    note("start", title=title)
+    emit({"type": "system", "subtype": "init", "model": "fake-haiku", "tools": ["StructuredOutput"], "mcp_servers": []})
+
+    if scenario == "crash":
+        sys.exit(3)
+    if scenario == "close_pipes":
+        os.close(1)
+        os.close(2)
+        time.sleep(60)
+        sys.exit(0)
+    if scenario == "grandchild":
+        helper = subprocess.Popen(["sleep", "30"])
+        note("helper", helper=helper.pid)
+    if scenario == "not_signed_in":
+        result(is_error=True, result="Not logged in · Please run /login")
+    elif scenario == "error":
+        emit(json.loads(os.environ["FAKE_AGENT_RESULT"]))
+    elif scenario == "oauth_expired":
+        result(is_error=True, result="Failed to authenticate: OAuth session expired and could not be refreshed", terminal_reason="api_error")
+    elif scenario == "rate_limited":
+        retry_at = int(time.time()) + int(os.environ.get("FAKE_AGENT_RETRY_SECONDS", "1"))
+        note("retry_at", at=retry_at)
+        emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": retry_at, "rateLimitType": "five_hour"}})
+        result(is_error=True, result="API Error: 429 rate limited", api_error_status=429)
+    elif scenario == "malformed":
+        result(result="this is not json")
+    elif scenario == "flood":
+        sys.stdout.write("x" * int(os.environ.get("FAKE_AGENT_FLOOD_BYTES", str(2 * 1024 * 1024))) + "\n")
+        sys.stdout.flush()
+        time.sleep(60)
+    else:
+        time.sleep(60 if scenario == "slow" else float(os.environ.get("FAKE_AGENT_DELAY", "0.1")))
+        output = os.environ.get("FAKE_AGENT_OUTPUT")
+        structured = json.loads(output) if output else {"kind": "clarify", "title": "Do: " + title, "disposition": "next_action", "new_contexts": ["phone"], "due": "2026-11-20", "estimate_minutes": 15}
+        note("end", title=title)
+        result(result=json.dumps(structured), structured_output=structured)
+
+    for _ in sys.stdin:
+        pass
+    if scenario == "grandchild":
+        time.sleep(60)
+except KeyboardInterrupt:
+    sys.exit(130)

@@ -1,0 +1,234 @@
+import Foundation
+import Testing
+@testable import LekonCore
+
+private let zone = TimeZone(identifier: "Asia/Seoul")!
+private func instant(_ value: String) -> Date { ISO8601DateFormatter().date(from:value)! }
+private func fresh(now: Date = instant("2026-10-30T03:00:00Z"), origin: String = "tests") throws -> LekonStore {
+    try .open(databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite"),origin:origin,now:{now},timeZone:zone)
+}
+@Test func captureRetryUsesOriginalInputAndPreservesSource() throws {
+    let store = try fresh()
+    let task = try store.capture(Capture(title:"cake",notes:"original",clientReference:"retry"))
+    _ = try store.clarify(task.id,as:Clarification(title:"Call bakery",disposition:.nextAction))
+    let retry = try store.capture(Capture(title:"cake",notes:"original",clientReference:"retry"))
+    #expect(retry.id == task.id); #expect(retry.title == "Call bakery"); #expect(retry.source == "tests")
+    #expect(throws:LekonError.self) { try store.capture(Capture(title:"other",clientReference:"retry")) }
+}
+@Test func countMatchesTheListedTasksOfOneStatus() throws {
+    let store = try fresh()
+    #expect(try store.count(status:.nextAction) == 0)
+    for title in ["one","two","three"] { _ = try store.clarify(try store.capture(Capture(title:title)).id,as:Clarification(disposition:.nextAction)) }
+    let done = try store.list(TaskQuery(status:.nextAction)).items[0]
+    _ = try store.complete(done.id); _ = try store.capture(Capture(title:"unclarified"))
+    #expect(try store.count(status:.nextAction) == 2); #expect(try store.count(status:.nextAction) == store.list(TaskQuery(status:.nextAction)).items.count)
+    #expect(try store.count(status:.inbox) == 1); #expect(try store.count(status:.done) == 1)
+}
+@Test func clarificationIsAtomicAndUpdatePreservesAbsentFields() throws {
+    let store = try fresh(), task = try store.capture(Capture(title:"Mom"))
+    #expect(throws:LekonError.self) { try store.clarify(task.id,as:Clarification(disposition:.nextAction,project:.create("Birthday"),tags:["unknown"])) }
+    #expect(try store.projects().isEmpty); #expect(try store.show(task.id).task.status == .inbox)
+    #expect(throws:LekonError.self) { try store.update(task.id,with:TaskPatch(title:"Skip clarify")) }
+    _ = try store.clarify(task.id,as:Clarification(disposition:.nextAction,due:"tomorrow 9am",estimateMinutes:20))
+    var patch = TaskPatch(title:"Call Mom"); patch.notes = .set("Keep this"); patch.due = .clear
+    let edited = try store.update(task.id,with:patch)
+    #expect(edited.due == nil); #expect(edited.estimateMinutes == 20); #expect(edited.notes == "Keep this")
+    var invalid = TaskPatch(status:.scheduled); invalid.due = .clear
+    #expect(throws:LekonError.self) { try store.update(task.id,with:invalid) }
+    #expect(try store.show(task.id).task.status == .nextAction)
+}
+@Test func todayIsDisjointAndCommitmentsExpireWithoutMutation() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite")
+    let stamp = instant("2026-10-30T03:00:00Z")
+    let store = try LekonStore.open(databaseURL:url,origin:"tests",now:{stamp},timeZone:zone)
+    let task = try store.capture(Capture(title:"Do it"))
+    _ = try store.clarify(task.id,as:Clarification(disposition:.nextAction,due:"today"))
+    _ = try store.commitToday(task.id); _ = try store.commitToday(task.id)
+    var today = try store.today()
+    #expect(today.must.count == 1); #expect(today.committed.isEmpty); #expect(today.available.isEmpty); #expect(today.committedTotal == 1)
+    let done = try store.complete(task.id); let again = try store.complete(task.id)
+    #expect(done == again)
+    today = try store.today(); #expect(today.committedDone == 1); #expect(today.committed.count == 1)
+    let tomorrow = try LekonStore.open(databaseURL:url,now:{stamp.addingTimeInterval(86400)},timeZone:zone)
+    #expect(try tomorrow.today().committedTotal == 0)
+    #expect(try tomorrow.show(task.id).commitments.count == 1)
+}
+@Test func keysetCursorExcludesLaterCapturesAndBindsFilters() throws {
+    let store = try fresh()
+    for n in 0..<5 { _ = try store.capture(Capture(title:"Task \(n)")) }
+    let first = try store.list(TaskQuery(limit:2))
+    #expect(first.items.count == 2); #expect(first.nextCursor != nil)
+    _ = try store.capture(Capture(title:"Later"))
+    let second = try store.list(TaskQuery(limit:2,cursor:first.nextCursor))
+    let third = try store.list(TaskQuery(limit:2,cursor:second.nextCursor))
+    #expect(third.items.count == 1); #expect(third.nextCursor == nil)
+    #expect(Set((first.items + second.items + third.items).map(\.id)).count == 5)
+    #expect(throws:LekonError.self) { try store.list(TaskQuery(status:.nextAction,limit:2,cursor:first.nextCursor)) }
+}
+@Test func searchIsLiteralAndContextsAreResolved() throws {
+    let store = try fresh(), context = try store.saveContext(label:"@home")
+    let task = try store.capture(Capture(title:"100% _done",notes:"literal"))
+    _ = try store.clarify(task.id,as:Clarification(disposition:.nextAction,tags:["@home"]))
+    #expect(try store.search("%").count == 1); #expect(try store.search("missing").isEmpty)
+    #expect(try store.list(TaskQuery(tag:context.id)).items.count == 1)
+    #expect(try store.today(availableContexts:[context.id]).available.count == 1)
+    #expect(try store.today(availableContexts:["other"]).available.isEmpty)
+}
+@Test func waitingAgeSurvivesUnrelatedEditAndReviewDoesNotMarkReviewed() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite")
+    let stamp = instant("2026-09-01T03:00:00Z")
+    let early = try LekonStore.open(databaseURL:url,now:{stamp},timeZone:zone)
+    let task = try early.capture(Capture(title:"Invoice"))
+    _ = try early.clarify(task.id,as:Clarification(disposition:.waitingFor("Sam")))
+    let laterStamp = instant("2026-10-30T03:00:00Z")
+    let later = try LekonStore.open(databaseURL:url,now:{laterStamp},timeZone:zone)
+    _ = try later.update(task.id,with:TaskPatch(title:"Invoice followup"))
+    #expect(try later.review().staleWaiting.count == 1)
+    #expect(try later.review().staleWaiting.count == 1)
+}
+@Test func datesUseLocalCalendarAndRejectAmbiguity() throws {
+    let dates = DateResolver(timeZone:zone), now = instant("2026-10-30T03:00:00Z")
+    #expect(try dates.resolve("tomorrow",now:now).day == "2026-10-31")
+    #expect(try dates.resolve("next fri",now:now).day == "2026-11-06")
+    #expect(try dates.resolve("tomorrow 9am",now:now).instant == instant("2026-10-31T00:00:00Z"))
+    #expect(throws:LekonError.self) { try dates.resolve("2026-02-30",now:now) }
+    #expect(throws:LekonError.self) { try dates.resolve("11/3",now:now) }
+    let dst = DateResolver(timeZone:TimeZone(identifier:"America/New_York")!)
+    #expect(throws:LekonError.self) { try dst.resolve("tomorrow 2:30am",now:instant("2026-03-07T12:00:00Z")) }
+}
+@Test func dueWaitingBelongsToMustAndTimestampFilterUsesInstant() throws {
+    let store = try fresh(), task = try store.capture(Capture(title:"Follow up"))
+    _ = try store.clarify(task.id,as:Clarification(disposition:.waitingFor("Sam"),due:"today 9am"))
+    #expect(try store.today().must.map(\.id) == [task.id])
+    #expect(try store.list(TaskQuery(dueBefore:"2026-10-30T10:00:00+09:00")).items.count == 1)
+    #expect(try store.list(TaskQuery(dueBefore:"2026-10-30T08:00:00+09:00")).items.isEmpty)
+}
+@Test func changingWaitingPersonResetsWaitingAge() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite")
+    let earlyStamp = instant("2026-09-01T03:00:00Z"), laterStamp = instant("2026-10-30T03:00:00Z")
+    let early = try LekonStore.open(databaseURL:url,now:{earlyStamp},timeZone:zone)
+    let task = try early.capture(Capture(title:"Invoice"))
+    _ = try early.clarify(task.id,as:Clarification(disposition:.waitingFor("Sam")))
+    let later = try LekonStore.open(databaseURL:url,now:{laterStamp},timeZone:zone)
+    var patch = TaskPatch(); patch.waitingOn = .set("Alex")
+    #expect(try later.update(task.id,with:patch).waitingSince == laterStamp)
+    #expect(try later.review().staleWaiting.isEmpty)
+}
+@Test func independentStoresPreserveOtherFieldsAndNamespaceCaptureKeys() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite")
+    let a = try LekonStore.open(databaseURL:url,origin:"a"), b = try LekonStore.open(databaseURL:url,origin:"b")
+    let first = try a.capture(Capture(title:"Original",clientReference:"key"))
+    let second = try b.capture(Capture(title:"Original",clientReference:"key"))
+    #expect(first.id != second.id)
+    _ = try a.clarify(first.id,as:Clarification(disposition:.nextAction,duplicates:.allow))
+    var notes = TaskPatch(); notes.notes = .set("MCP wrote this")
+    _ = try b.update(first.id,with:notes)
+    _ = try a.update(first.id,with:TaskPatch(title:"App wrote this"))
+    let read = try b.show(first.id).task
+    #expect(read.title == "App wrote this"); #expect(read.notes == "MCP wrote this"); #expect(read.source == "a")
+}
+@Test func reopeningClearsTodaysCompletionButPreservesEarlierHistory() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite")
+    let dayOne = instant("2026-10-29T03:00:00Z"), dayTwo = instant("2026-10-30T03:00:00Z")
+    let yesterday = try LekonStore.open(databaseURL:url,now:{dayOne},timeZone:zone)
+    let task = try yesterday.capture(Capture(title:"Repeat manually"))
+    _ = try yesterday.clarify(task.id,as:Clarification(disposition:.nextAction))
+    _ = try yesterday.commitToday(task.id); _ = try yesterday.complete(task.id)
+    let today = try LekonStore.open(databaseURL:url,now:{dayTwo},timeZone:zone)
+    _ = try today.update(task.id,with:TaskPatch(status:.nextAction))
+    _ = try today.commitToday(task.id); _ = try today.complete(task.id)
+    #expect(try today.today().committedDone == 1)
+    _ = try today.update(task.id,with:TaskPatch(status:.nextAction))
+    #expect(try today.today().committedDone == 0)
+    let history = try today.show(task.id).commitments
+    #expect(history[0].completedAt != nil); #expect(history[1].completedAt == nil)
+}
+@Test func timestampGrammarRequiresOffsetAndValidDate() throws {
+    let dates = DateResolver(timeZone:zone), now = instant("2026-10-30T03:00:00Z")
+    #expect(try dates.resolve(" 2026-11-03T09:00:00+09:00 ",now:now).instant == instant("2026-11-03T00:00:00Z"))
+    #expect(throws:LekonError.self) { try dates.resolve("2026-11-03T09:00:00",now:now) }
+    #expect(throws:LekonError.self) { try dates.resolve("2026-02-30T09:00:00Z",now:now) }
+}
+@Test func resultsCarryTheCurrentProjectTitle() throws {
+    let store = try fresh(), other = try store.saveProject(title:"Garden")
+    let task = try store.capture(Capture(title:"Plant bulbs"))
+    let clarified = try store.clarify(task.id,as:Clarification(disposition:.nextAction,project:.create("Spring")))
+    #expect(clarified.projectTitle == "Spring")
+    #expect(try store.search("bulbs").map(\.projectTitle) == ["Spring"])
+    var patch = TaskPatch(); patch.project = .set(.existing(other.id))
+    #expect(try store.update(task.id,with:patch).projectTitle == "Garden")
+    #expect(try store.list().items.map(\.projectTitle) == ["Garden"])
+    patch.project = .clear
+    #expect(try store.update(task.id,with:patch).projectTitle == nil)
+}
+@Test func clarifySetsPreservesAndClearsNotes() throws {
+    let store = try fresh()
+    let kept = try store.capture(Capture(title:"Book flights",notes:"captured"))
+    #expect(try store.clarify(kept.id,as:Clarification(disposition:.nextAction)).notes == "captured")
+    let replaced = try store.capture(Capture(title:"Renew passport",notes:"captured"))
+    #expect(try store.clarify(replaced.id,as:Clarification(disposition:.nextAction,notes:.set("photo first"))).notes == "photo first")
+    let cleared = try store.capture(Capture(title:"Call dentist",notes:"captured"))
+    #expect(try store.clarify(cleared.id,as:Clarification(disposition:.nextAction,notes:.clear)).notes == nil)
+}
+@Test func mergeKeepsNotesAndIsNotACompletion() throws {
+    let store = try fresh()
+    let kept = try store.capture(Capture(title:"Draft talk",notes:"outline done"))
+    let duplicate = try store.capture(Capture(title:"Draft the talk",notes:"start at slide 6"))
+    for task in [kept,duplicate] { _ = try store.clarify(task.id,as:Clarification(disposition:.nextAction,duplicates:.allow)); _ = try store.commitToday(task.id) }
+    let result = try store.merge(duplicate.id,into:kept.id)
+    #expect(result.task.notes == "outline done\n\nMerged from: Draft the talk\nstart at slide 6")
+    #expect(result.merged.status == .dropped); #expect(result.merged.mergedInto == kept.id)
+    #expect(result.merged.completedAt == nil); #expect(result.merged.droppedAt != nil)
+    #expect(try store.show(duplicate.id).task == result.merged)
+    let today = try store.today()
+    #expect(today.committedTotal == 1); #expect(today.committedDone == 0)
+    #expect(today.committed.map(\.id) == [kept.id])
+    #expect(try store.review().commitmentStats.completed == 0)
+    #expect(throws:LekonError.self) { try store.merge(kept.id,into:kept.id) }
+    #expect(throws:LekonError.self) { try store.merge(kept.id,into:duplicate.id) }
+    #expect(try store.update(duplicate.id,with:TaskPatch(status:.nextAction)).mergedInto == nil)
+}
+@Test func mergeWithSameTitleCarriesOnlyNotes() throws {
+    let store = try fresh()
+    let kept = try store.capture(Capture(title:"Pay rent"))
+    let duplicate = try store.capture(Capture(title:"Pay rent",notes:"landlord changed account"))
+    #expect(try store.merge(duplicate.id,into:kept.id).task.notes == "landlord changed account")
+    let bare = try store.capture(Capture(title:"Pay rent"))
+    #expect(try store.merge(bare.id,into:kept.id).task.notes == "landlord changed account")
+}
+@Test func clarifyRefusesLikelyDuplicatesUntilConfirmedDistinct() throws {
+    let store = try fresh()
+    for (existing,incoming) in [("Draft the talk","Draft talk"),("1부 수정·검수","1부 6장부터 수정·검수")] {
+        let original = try store.capture(Capture(title:existing))
+        _ = try store.clarify(original.id,as:Clarification(disposition:.nextAction,due:"2026-11-05"))
+        let scrap = try store.capture(Capture(title:incoming,notes:"from chat"))
+        let attempt = Clarification(disposition:.nextAction,notes:.set("changed"),project:.create("Talk"))
+        let refusal = try #require(throws:LekonError.self) { try store.clarify(scrap.id,as:attempt) }
+        #expect(refusal.message.contains(original.id)); #expect(refusal.message.contains(scrap.id))
+        #expect(refusal.message.contains("confirm_distinct")); #expect(refusal.message.contains("merge"))
+        let untouched = try store.show(scrap.id).task
+        #expect(untouched.status == .inbox); #expect(untouched.notes == "from chat"); #expect(try store.projects().isEmpty)
+        var confirmed = attempt; confirmed.duplicates = .allow
+        #expect(try store.clarify(scrap.id,as:confirmed).status == .nextAction)
+        try store.projects().forEach { try store.archiveProject($0.id) }
+    }
+}
+@Test func onlyActiveSimilarTasksAreDuplicateCandidates() throws {
+    let store = try fresh()
+    let done = try store.capture(Capture(title:"Renew passport")), dropped = try store.capture(Capture(title:"Renew the passport"))
+    for task in [done,dropped] { _ = try store.clarify(task.id,as:Clarification(disposition:.nextAction,duplicates:.allow)) }
+    _ = try store.complete(done.id); _ = try store.update(dropped.id,with:TaskPatch(status:.dropped))
+    let again = try store.capture(Capture(title:"Renew passport"))
+    #expect(try store.clarify(again.id,as:Clarification(disposition:.nextAction)).status == .nextAction)
+    let unrelated = try store.capture(Capture(title:"Book flights"))
+    #expect(try store.clarify(unrelated.id,as:Clarification(disposition:.nextAction)).status == .nextAction)
+    _ = try store.capture(Capture(title:"Call Mom"))
+    let sibling = try store.capture(Capture(title:"call mom!"))
+    #expect(throws:LekonError.self) { try store.clarify(sibling.id,as:Clarification(disposition:.nextAction)) }
+}
+@Test func titleSimilaritySeparatesDuplicatesFromNeighbours() {
+    let duplicates = [("1부 6장부터 수정·검수","1부 수정·검수"),("ZEP 발표 대본: 1부 6장부터 수정·검수","발표 대본 수정·검수"),("치과 예약","치과 예약하기"),("Draft talk","Draft the talk"),("Call bakery about cake","call the bakery re: cake"),("Renew passport","Passport renewal")]
+    let distinct = [("Call bakery","Call Mom"),("Call Mom","Call Dad"),("ZEP 발표 대본 수정","ZEP 발표 덱 만들기"),("치과 예약","미용실 예약"),("발표 연습","발표 자료 만들기"),("Pay rent","Pay taxes")]
+    for (a,b) in duplicates { #expect(TitleSimilarity.score(a,b) > TitleSimilarity.duplicateThreshold, "\(a) | \(b)") }
+    for (a,b) in distinct { #expect(TitleSimilarity.score(a,b) <= TitleSimilarity.duplicateThreshold, "\(a) | \(b)") }
+}

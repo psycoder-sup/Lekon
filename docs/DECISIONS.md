@@ -1,0 +1,292 @@
+# Decision records
+
+One entry per direction change — a choice a future session should not silently
+reverse. Add a record only when direction changes; routine progress needs none.
+When one supersedes another, say so in both.
+
+Records 0001 to 0009 were decided 2026-10-25 to 2026-10-30, during the design
+conversation that preceded any code. Record 0010 was decided 2026-11-12.
+
+---
+
+## 0001 — Rebuild from scratch; no prior source is carried over
+
+**Status:** Accepted
+
+An earlier Lekon existed and was reset deliberately. Nothing from it — code,
+docs, or decision history — is inherited. Decisions here were re-derived from
+requirements, and any resemblance to the earlier design is because the
+requirements are the same.
+
+---
+
+## 0002 — Native Swift/SwiftUI, Mac first, iOS later
+
+**Status:** Accepted
+
+The GTD engine lives in a Swift package decoupled from SwiftUI views, so the
+logic is portable later without untangling it from the UI.
+
+**Consequence:** no cross-platform reuse today. Windows and Android are not
+designed for.
+
+---
+
+## 0003 — Local-first with a sync hub
+
+**Status:** Accepted
+
+Device SQLite (GRDB) is the source of truth for that device. A hub is the
+meeting point, not the truth. Client-generated UUIDs, tombstones for deletes,
+row-level last-write-wins on `updated_at`, server-assigned delta cursor.
+
+**Consequence:** remote assistants require the hub, so the hub is not optional
+in the long run — only deferred past MVP (0007).
+
+---
+
+## 0004 — Today is a computed view with three bands; commitment is a stamp
+
+**Status:** Accepted
+
+`committed_on` is a date stamp on a task whose status stays `next_action`. It
+expires nightly; unfinished commitments silently return to Next Actions with no
+overdue badge, because the user never promised the world, only themselves.
+
+Today renders as **Must** (appointments, due today, overdue — fills itself with
+no ritual), **Committed** (what the user picked), **Available** (what they can
+pull in).
+
+**Rejected:** a Today *bucket* you drag into. It becomes a second source of
+truth, leftovers accumulate into a guilt pile, and it destroys the data needed
+to notice that a task has been re-committed four days running — which is the
+signal that it is not one action.
+
+**Consequence:** commitments are logged in their own table, not as a single
+overwritten column, so the day-close summary and the re-commitment diagnostic
+are possible.
+
+---
+
+## 0005 — The AI proposes; it never files
+
+**Status:** Accepted
+
+A captured scrap stays in `inbox` with a proposal attached. Status changes only
+when the user accepts. Proposals live in their own table, not as columns on
+`tasks`, so an AI write never collides with a user edit under last-write-wins.
+
+The AI does the mechanical transformation: verb-first rewriting, detecting a
+multi-step outcome and proposing a project plus its first action, inferring
+context, estimating duration, extracting dates.
+
+It may propose any triage outcome: Next Action, Scheduled, Waiting For (with
+the person), Someday, drop, and a Today commitment. It never files one. When it
+cannot tell what something is, it returns a question rather than a guess — one
+plausible-but-wrong item in Next Actions teaches the user to distrust the whole
+list. A wrong triage call is caught when the user accepts, not by a ban on
+proposing it.
+
+**Amended 2026-11-12.** The first version of this record forbade the AI to
+propose a drop, Someday, Waiting For, or Today. The operator removed that ban.
+The rule that the AI proposes and never files is unchanged.
+
+**Consequence:** proposals were deferred out of the MVP with the model layer
+(0007). 0010 brings them back.
+
+---
+
+## 0006 — Bring your own model, with an on-device default
+
+**Status:** Accepted, deferred past MVP
+
+When Lekon does call a model, it is the user's: Apple Foundation Models
+on-device by default (free, offline, zero config), the user's Claude Code
+binary, their ChatGPT plan, their API key, or their local Ollama.
+
+Credentials live in the Keychain and never in SQLite — the store syncs, so a key
+in a table is a key on a server.
+
+Provider auth is a **manifest shipped as config**, never a compiled-in path:
+Anthropic's rules moved six times between January and October 2026.
+
+**On Claude specifically:** third-party developers may not offer Claude.ai
+login, route requests through Free/Pro/Max credentials, or collect, store or
+intermediate Claude credentials, unless Anthropic agrees otherwise. The
+permitted route is driving the **unmodified Claude Code binary** the user
+already signed into — the binary must not be modified, its auth methods must not
+be disabled, usage must not be resold or intermediated, and the Claude name may
+not appear in a feature name or logo. Verified against Anthropic's legal and
+compliance page on 2026-10-26.
+
+**Consequence:** whatever the provider, output is validated before becoming a
+proposal, and anything failing validation degrades to a question. A weak model
+makes Lekon slower, never less trustworthy.
+
+---
+
+## 0007 — The MVP is stdio MCP only
+
+**Status:** Accepted. The "no in-app model calls" clause is superseded by
+[0010](#0010--lekon-calls-a-model-only-through-the-users-own-agent-binary).
+
+MVP is the Mac app, the local SQLite store, and a stdio MCP server. No hub, no
+sync, no iOS, no remote MCP, no CLI.
+
+Clarifying happens in the user's own assistant, which pays for its own
+inference. Lekon provides the store and the tools.
+
+**Why:** it tests the thesis — *is processing a GTD inbox through your own
+assistant good enough to keep doing?* — without building a server, and with zero
+exposure to vendor AI policy. If the answer is no, the model layer would have
+been wasted work.
+
+**Consequence:** ChatGPT and Grok, which were in the original requirements,
+cannot connect until the hub ships. They only accept remote HTTPS MCP servers.
+
+---
+
+## 0008 — A remote MCP server and an encrypted hub are mutually exclusive
+
+**Status:** Open
+
+The hub must read task text to answer `list` and `show`, so tasks sit in
+Postgres in plaintext. The alternative is a sync-only hub with remote
+assistants relayed into the Mac, which restores privacy and reintroduces the
+asleep-Mac problem. Not decided; not needed until the hub is built.
+
+---
+
+## 0009 — The MCP server is built before the Mac app
+
+**Status:** Accepted
+
+The first milestone is a vertical slice with no UI: the SQLite store and the
+stdio MCP server, verified by connecting Claude Code and running the real loop.
+The Mac app starts only after that passes. Build order is in
+[MVP.md](MVP.md#build-order).
+
+**Why:** 0007 says the MVP exists to answer whether processing a GTD inbox
+through your own assistant is good enough to keep doing. A UI with no MCP server
+cannot answer that question at all. An MCP server with no UI can, because
+capture, clarify and list cover the whole loop.
+
+**Rejected:** starting with the Mac app shell. It is the most visible order and
+the slowest to learn from. Also rejected: a schema-and-engine milestone with no
+server, which ends in unit tests that prove the types compile and nothing about
+the product.
+
+**Consequence:** for the length of milestone 1 there is nothing to look at. The
+only demo is a transcript of Claude Code driving the store.
+
+---
+
+## 0010 — Lekon calls a model only through the user's own agent binary
+
+**Status:** Accepted. Supersedes the "no in-app model calls" clause of 0007.
+
+**Decided 2026-11-12.** Lekon proposes a clarification for each new inbox item.
+It gets the proposal by running the user's own, unmodified `claude` or `codex`
+binary, and nothing else.
+
+**Amended 2026-11-15.** The quick capture bar no longer suggests while the user
+types. Each suggestion took a model round trip of several seconds after a typing
+pause, so the user usually pressed Return before it arrived, and the bar exists
+to be fast. A quick capture now lands in the Inbox, where auto clarify proposes
+for it like any other inbox item.
+
+- The binary runs with no tools and no MCP server. Its only output is one JSON
+  object. Lekon validates that object and stores it as a proposal. The agent
+  never writes to the store.
+- The user signs in through the vendor's own flow, in the vendor's own binary.
+  Lekon has no login button and starts no login.
+- Lekon never reads, stores, or forwards credentials or session tokens. It does
+  not read the vendor's credential files or keychain entries and does not set
+  token environment variables.
+- Lekon does not modify the binary or remove any of its sign-in methods, and it
+  does not pay for, resell, or intermediate usage. Each user's own plan or key
+  pays.
+- The rule from 0005 holds: a proposal files nothing until the user accepts it.
+  Output that fails validation degrades to a question, per 0006.
+- The vendor manifest holds flags, models, and minimum versions, per 0006, so a
+  policy change is a manifest edit.
+
+**Why.** 0007 deferred model calls because of vendor-policy exposure. For Claude
+that premise changed. Anthropic's legal page now has a section on running Claude
+Code inside a product, and a passage on end users signing in to the unmodified
+binary. Both are quoted below. Lekon's reading is that the carve-out for an end
+user signing in to the unmodified Claude Code binary with their own subscription
+covers an app that drives a binary the user installed and signed in to. That is
+a reading. The page's own examples are hosted platforms, and it does not
+mention desktop apps. The design above follows the page's conditions.
+
+**What Anthropic says.** Quoted from
+<https://code.claude.com/docs/en/legal-and-compliance>, fetched 2026-11-12.
+Section "Can customers offer Claude Code in their products?":
+
+> Unless we've mutually agreed otherwise, preinstalling or running Claude Code
+> in your products or services (e.g. in hosted sandboxes or other agent
+> infrastructure) requires agreeing to our Commercial Terms of Service and
+> complying with the conditions below:
+>
+> * **The Claude Code binary must not be modified.** Claude Code must be
+>   installed and run as published by Anthropic, and customers may not remove,
+>   disable, or restrict any authentication method built into it (including
+>   methods that permit signing in with a Claude account or the user's own API
+>   key).
+> * **Customers may not pay for, resell, or intermediate Claude usage on their
+>   end users' behalf.** Each end user must authenticate with their own
+>   Anthropic API key, Claude subscription plan credentials, or 3P inference
+>   provider credential (Amazon Bedrock, Google Cloud's Agent Platform,
+>   Microsoft Foundry). That usage is billed directly to the end user under
+>   their own agreement with Anthropic or, for third-party inference providers,
+>   with the applicable provider.
+
+Section "Authentication and credential use", same page and date:
+
+> Developers building products or services that interact with Claude's
+> capabilities, including those using the Agent SDK, should use API key
+> authentication through Claude Console or a supported cloud provider.
+> Anthropic does not permit third-party developers to offer Claude.ai login into
+> their own applications, or to route requests through Free, Pro, Max, or Ultra
+> plan credentials on behalf of their users. Moreover, developers may not
+> collect, store, or intermediate Claude.ai credentials or session tokens —
+> sign-in to a Claude account must complete through Anthropic's own flow.
+
+> Nor does it prevent an end user from signing in to the unmodified Claude Code
+> binary with their own Claude subscription, including where a platform hosts
+> Claude Code as described under *Can customers offer Claude Code in their
+> products?* above.
+
+On names, the page says: "You can accurately say, in plain text, that your
+product has Claude Code preinstalled or that it runs Claude Code. But you can't
+use the Claude Code or Anthropic names or logos as part of your own product,
+feature, or company name, in your own logo, or in a way that suggests Anthropic
+built, endorses, or is partnered with your product." Lekon's feature is called
+Suggestions.
+
+**What this record does not claim.**
+
+- The page tells developers building products to "use API key authentication
+  through Claude Console or a supported cloud provider." The subscription route
+  above rests on the carve-out and on the reading described under "Why". The page
+  does not state it for apps like Lekon.
+- The page requires agreeing to the Commercial Terms of Service for this use.
+  Whoever ships Lekon must do that before a release that includes Suggestions.
+  This record does not say it has been done.
+- The page says Anthropic "reserves the right to take measures to enforce these
+  restrictions and may do so without prior notice." The page has no change
+  history, so the fetch date above is the only date it gives us. Decision 0006
+  records that Anthropic's rules moved six times between January and October
+  2026. Re-read the page before each release.
+- The same page says "Advertised usage limits for Pro, Max, and Ultra plans
+  assume ordinary, individual usage of Claude Code and the Agent SDK." Settings
+  copy tells the user that the vendor's terms and the user's own plan apply.
+- The page says nothing about Codex. OpenAI's wording on third-party use of
+  `codex` is not written down in a source we could fetch. The Codex backend
+  records the current wording before it is coded.
+
+**Consequence:** `docs/MVP.md` moves `LekonAI` and Proposals out of the deferred
+table. `REVIEW.md` failure mode 6 now guards the new rule. The proposal store is
+in `LekonCore`: proposals live in their own table, and accepting one is a single
+transaction that files the task and marks the proposal accepted.

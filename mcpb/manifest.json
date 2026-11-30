@@ -1,0 +1,42 @@
+{
+  "manifest_version": "0.3",
+  "name": "lekon",
+  "display_name": "Lekon",
+  "version": "0.0.0",
+  "description": "Capture, clarify and review your Lekon tasks from your assistant. Install the Lekon app first.",
+  "long_description": "Connects your assistant to Lekon, a native macOS GTD app. The assistant can capture scraps into your Inbox, clarify them into actions, and read Today and the weekly review.\n\nThis extension needs the Lekon app. It contains no server of its own: it starts the helper inside the installed app, so it always matches the app's version. Install Lekon first from the download page.",
+  "author": {
+    "name": "Sanguk Park",
+    "url": "https://github.com/psycoder-sup/Lekon"
+  },
+  "homepage": "https://github.com/psycoder-sup/Lekon",
+  "documentation": "https://github.com/psycoder-sup/Lekon/releases/latest",
+  "support": "https://github.com/psycoder-sup/Lekon/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/lekon-mcp",
+    "mcp_config": {
+      "command": "/bin/sh",
+      "args": ["${__dirname}/server/lekon-mcp"]
+    }
+  },
+  "tools": [
+    { "name": "capture", "description": "Capture a scrap into the Inbox." },
+    { "name": "clarify", "description": "Turn an Inbox item into an action: status, project, tags, due date." },
+    { "name": "update", "description": "Edit a task that has already been clarified." },
+    { "name": "merge", "description": "Fold a duplicate task into the one the user keeps." },
+    { "name": "complete", "description": "Mark a task done." },
+    { "name": "commit_today", "description": "Commit a task to Today." },
+    { "name": "uncommit_today", "description": "Withdraw a task from Today." },
+    { "name": "today", "description": "Today's Must, Committed and Available tasks." },
+    { "name": "list", "description": "List tasks by status, project, tag or due date." },
+    { "name": "show", "description": "Show one task with every field and its commitment history." },
+    { "name": "search", "description": "Search task titles and notes." },
+    { "name": "review", "description": "The weekly review: stalled projects, old waiting-for and someday items, commitment stats." }
+  ],
+  "keywords": ["gtd", "tasks", "todo", "productivity", "macos"],
+  "compatibility": {
+    "platforms": ["darwin"]
+  }
+}
