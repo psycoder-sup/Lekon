@@ -4,7 +4,7 @@ Lekon needs a Mac with Apple silicon and macOS 14 or later.
 
 ## Install
 
-1. Download the latest `Lekon-<version>.dmg` from the [releases page](https://github.com/psycoder-sup/Lekon/releases/latest).
+1. Download [Lekon.dmg](https://github.com/psycoder-sup/Lekon/releases/latest/download/Lekon.dmg), the latest release. Every version, with its notes, is on the [releases page](https://github.com/psycoder-sup/Lekon/releases).
 2. Open the disk image and drag **Lekon** onto **Applications**.
 3. Eject the disk image, then open Lekon from Applications.
 

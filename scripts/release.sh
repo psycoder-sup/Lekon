@@ -7,8 +7,8 @@
 #                                  signature or upload, and the signer (if any) is told not to
 #                                  submit anything to Apple. Needs no credentials.
 #   scripts/release.sh --publish   the full release, then create the GitHub release with the
-#                                  disk image and the MCP bundle and add the disk image to the
-#                                  update feed
+#                                  disk image (as Lekon-<version>.dmg and as Lekon.dmg) and the
+#                                  MCP bundle and add the disk image to the update feed
 #
 # Distribution signing is not in this repository. A real release needs LEKON_RELEASE_SIGNER,
 # an executable kept outside the repository that signs with a Developer ID and gets Apple's
@@ -92,6 +92,10 @@ BUILD_NUMBER="${LEKON_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M%S)}"
 grep -qE '^[0-9]+$' <<<"$BUILD_NUMBER" || die "the build number must be digits only, found '$BUILD_NUMBER'."
 DMG="$OUT/Lekon-$VERSION.dmg"
 MCPB="$OUT/Lekon-$VERSION.mcpb"
+# The same disk image under a name that does not change, so releases/latest/download/Lekon.dmg
+# always serves the newest release. The feed keeps the versioned name.
+LATEST_DMG="$OUT/Lekon.dmg"
+LATEST_URL="https://github.com/$RELEASES_REPO/releases/latest/download/Lekon.dmg"
 DOWNLOAD_URL="https://github.com/$RELEASES_REPO/releases/download/v$VERSION/Lekon-$VERSION.dmg"
 printf 'Lekon %s (build %s)\n' "$VERSION" "$BUILD_NUMBER"
 
@@ -328,7 +332,10 @@ if [ -z "$tag_commit" ]; then
     tag_commit="$(remote_tag_commit)"
 fi
 [ "$tag_commit" = "$COMMIT" ] || die "tag v$VERSION in $RELEASES_REPO names $tag_commit, not the built commit $COMMIT."
-gh release create "v$VERSION" "$DMG" "$MCPB" --repo "$RELEASES_REPO" --verify-tag --title "Lekon $VERSION" "${notes_arguments[@]}"
+# gh uploads a file under its own name (a '#label' only sets the display label), so the stable name needs a copy.
+cp "$DMG" "$LATEST_DMG"
+cmp -s "$DMG" "$LATEST_DMG" || die "the copy $LATEST_DMG differs from $DMG."
+gh release create "v$VERSION" "$DMG" "$LATEST_DMG" "$MCPB" --repo "$RELEASES_REPO" --verify-tag --title "Lekon $VERSION" "${notes_arguments[@]}"
 push_feed "$RELEASES_REPO" "$FEED_BRANCH" "$APPCAST_PATH"
 [ -z "$LEGACY_FEED_REPO" ] || push_feed "$LEGACY_FEED_REPO" "$LEGACY_FEED_BRANCH" "$LEGACY_APPCAST_PATH"
-printf '\nPublished Lekon %s\nDownload: %s\nMCP bundle: %s\nFeed: %s\n' "$VERSION" "$DOWNLOAD_URL" "${DOWNLOAD_URL%.dmg}.mcpb" "$FEED_URL"
+printf '\nPublished Lekon %s\nDownload: %s\nLatest download: %s\nMCP bundle: %s\nFeed: %s\n' "$VERSION" "$DOWNLOAD_URL" "$LATEST_URL" "${DOWNLOAD_URL%.dmg}.mcpb" "$FEED_URL"
