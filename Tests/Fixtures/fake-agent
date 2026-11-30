@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand-in for the claude CLI in stream-json mode.
+"""Stand-in for the claude CLI in stream-json mode, and for `codex exec --json -` when the first argument is exec.
 
 FAKE_AGENT_SCENARIO picks the behavior:
   ok             answer after FAKE_AGENT_DELAY seconds
@@ -22,6 +22,7 @@ FAKE_AGENT_RETRY_SECONDS is the rate-limit delay the fake states, relative to no
 FAKE_AGENT_IGNORE_SIGNALS=1 ignores SIGINT and SIGTERM.
 FAKE_AGENT_VERSION and FAKE_AGENT_VERSION_DELAY shape the --version reply.
 FAKE_AGENT_LOG receives one JSON line per spawn, helper, request start, request end, and stated retry time.
+The codex mode supports ok, slow, malformed, not_signed_in, rate_limited, and error, which replays FAKE_AGENT_RESULT as one event.
 """
 import json
 import os
@@ -72,6 +73,42 @@ if scenario == "exit_at_spawn":
 if scenario == "no_read":
     time.sleep(60)
     sys.exit(0)
+
+
+def codex_exec():
+    text = sys.stdin.read()
+    if not text:
+        sys.exit(0)
+    title = json.loads(text[text.index("{"):])["item"]["title"]
+    note("start", title=title)
+    emit({"type": "thread.started", "thread_id": "fake-thread"})
+    emit({"type": "turn.started"})
+    if scenario == "not_signed_in":
+        emit({"type": "error", "message": "Reconnecting... 1/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header)"})
+        time.sleep(60)
+    elif scenario == "rate_limited":
+        emit({"type": "error", "message": "Reconnecting... 1/5 (unexpected status 429 Too Many Requests: usage limit reached)"})
+        time.sleep(60)
+    elif scenario == "error":
+        emit(json.loads(os.environ["FAKE_AGENT_RESULT"]))
+    elif scenario == "malformed":
+        emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "this is not json"}})
+        emit({"type": "turn.completed", "usage": {}})
+    else:
+        time.sleep(60 if scenario == "slow" else float(os.environ.get("FAKE_AGENT_DELAY", "0.1")))
+        output = os.environ.get("FAKE_AGENT_OUTPUT")
+        structured = json.loads(output) if output else {"v": 1, "kind": "clarify", "question": None, "title": "Do: " + title, "disposition": "next_action", "today": None, "person": None, "reason": None, "project_id": None, "new_project": None, "context_ids": None, "new_contexts": ["phone"], "due": "2026-11-20", "estimate_minutes": 15, "note": None}
+        note("end", title=title)
+        emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": json.dumps(structured)}})
+        emit({"type": "turn.completed", "usage": {}})
+    sys.exit(0)
+
+
+if sys.argv[1:2] == ["exec"]:
+    try:
+        codex_exec()
+    except KeyboardInterrupt:
+        sys.exit(130)
 
 try:
     line = sys.stdin.readline()

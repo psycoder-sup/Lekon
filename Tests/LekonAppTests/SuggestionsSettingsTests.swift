@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import LekonAgent
 import LekonCore
@@ -21,17 +22,31 @@ private func defaults() -> UserDefaults {
         let store = defaults()
         store.set("claude_code", forKey: SuggestionsPreferences.choiceKey)
         #expect(SuggestionsPreferences.load(from: store).choice == .off)
-        store.set(true, forKey: SuggestionsPreferences.noticeKey)
+        store.set(true, forKey: SuggestionsPreferences.noticeKey(.claudeCode))
         #expect(SuggestionsPreferences.load(from: store).choice == .claudeCode)
     }
 
-    @Test func codexAndUnknownChoicesReadAsOff() {
+    @Test func codexNeedsItsOwnNoticeAndUnknownChoicesReadAsOff() {
         let store = defaults()
-        store.set(true, forKey: SuggestionsPreferences.noticeKey)
+        store.set(true, forKey: SuggestionsPreferences.noticeKey(.claudeCode))
         store.set("codex", forKey: SuggestionsPreferences.choiceKey)
         #expect(SuggestionsPreferences.load(from: store).choice == .off)
+        store.set(true, forKey: SuggestionsPreferences.noticeKey(.codex))
+        #expect(SuggestionsPreferences.load(from: store).choice == .codex)
         store.set("something_else", forKey: SuggestionsPreferences.choiceKey)
         #expect(SuggestionsPreferences.load(from: store).choice == .off)
+    }
+
+    @Test func codexReadsItsOwnModelAndPath() {
+        let store = defaults()
+        store.set(true, forKey: SuggestionsPreferences.noticeKey(.codex))
+        store.set("codex", forKey: SuggestionsPreferences.choiceKey)
+        store.set("opus", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        store.set("/tmp/claude", forKey: SuggestionsPreferences.pathKey(.claudeCode))
+        #expect(SuggestionsPreferences.load(from: store) == SuggestionsPreferences(choice: .codex, pathOverride: nil, maxWorkers: 3, model: nil))
+        store.set("gpt-6.2-sol", forKey: SuggestionsPreferences.modelKey(.codex))
+        store.set("/tmp/codex", forKey: SuggestionsPreferences.pathKey(.codex))
+        #expect(SuggestionsPreferences.load(from: store) == SuggestionsPreferences(choice: .codex, pathOverride: URL(fileURLWithPath: "/tmp/codex"), maxWorkers: 3, model: "gpt-6.2-sol"))
     }
 
     @Test func workerCapStaysInRange() {
@@ -43,11 +58,38 @@ private func defaults() -> UserDefaults {
         #expect(SuggestionsPreferences.workerRange == 1...5)
     }
 
+    @Test func eachAgentKeepsItsOwnModelAndUnknownIdsReadAsDefault() {
+        let store = defaults()
+        store.set(true, forKey: SuggestionsPreferences.noticeKey(.claudeCode))
+        store.set("claude_code", forKey: SuggestionsPreferences.choiceKey)
+        #expect(SuggestionsPreferences.load(from: store).model == nil)
+        store.set("opus", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        #expect(SuggestionsPreferences.load(from: store).model == "opus")
+        store.set("gpt-5", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        #expect(SuggestionsPreferences.load(from: store).model == nil)
+        store.set("opus", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        store.set("claude_code", forKey: SuggestionsPreferences.choiceKey)
+        store.set(false, forKey: SuggestionsPreferences.noticeKey(.claudeCode))
+        #expect(SuggestionsPreferences.load(from: store).model == nil)
+    }
+
+    @Test func thePickerShowsDefaultForAnUnknownStoredModel() {
+        for (choice, known) in [(SuggestionsChoice.claudeCode, "opus"), (.codex, "gpt-6.2-sol")] {
+            var stored = "gpt-5"
+            let selection = SuggestionsPreferences.modelSelection(Binding(get: { stored }, set: { stored = $0 }), for: choice)
+            #expect(selection.wrappedValue == "")
+            #expect(choice.models.contains { $0.id == selection.wrappedValue })
+            selection.wrappedValue = known
+            #expect(stored == known)
+            #expect(selection.wrappedValue == known)
+        }
+    }
+
     @Test func blankPathIsNoOverride() {
         let store = defaults()
-        store.set("  ", forKey: SuggestionsPreferences.pathKey)
+        store.set("  ", forKey: SuggestionsPreferences.pathKey(.claudeCode))
         #expect(SuggestionsPreferences.load(from: store).pathOverride == nil)
-        store.set(" /tmp/claude ", forKey: SuggestionsPreferences.pathKey)
+        store.set(" /tmp/claude ", forKey: SuggestionsPreferences.pathKey(.claudeCode))
         #expect(SuggestionsPreferences.load(from: store).pathOverride == URL(fileURLWithPath: "/tmp/claude"))
     }
 
@@ -57,10 +99,11 @@ private func defaults() -> UserDefaults {
         #expect(!SuggestionsPreferences.needsNotice(choosing: .off, noticeAccepted: false))
     }
 
-    @Test func codexIsNotSelectableAndSaysComingSoon() {
-        #expect(!SuggestionsChoice.codex.isSelectable)
-        #expect(SuggestionsChoice.codex.note == "Coming soon")
-        #expect(SuggestionsChoice.claudeCode.isSelectable)
+    @Test func eachAgentOffersDefaultFirstAndNoAstraModel() {
+        #expect(SuggestionsChoice.claudeCode.models.map(\.label) == ["Default (Haiku)", "Sonnet", "Opus", "Fable"])
+        #expect(SuggestionsChoice.codex.models.map(\.label) == ["Default (GPT-6-Luna)", "GPT-6.2-Sol", "GPT-6.1-Sol"])
+        #expect(SuggestionsChoice.off.models.isEmpty)
+        #expect(!SuggestionsChoice.allCases.flatMap(\.models).contains { $0.id.contains("astra") })
     }
 
     @Test func noticeNamesTheVendorAndEverythingSent() {
@@ -134,16 +177,17 @@ private func defaults() -> UserDefaults {
     }
 
     @Test func rateLimitAndUnavailableErrorsBecomeMessages() {
-        let limited = SuggestionsTestState.failure(.rateLimited(until: Date()), minimumVersion: "2.1.321")
+        let limited = SuggestionsTestState.failure(.rateLimited(until: Date()), choice: .claudeCode, minimumVersion: "2.1.321")
         if case .failed(let text) = limited { #expect(text.contains("limit")) } else { Issue.record("expected failed") }
-        #expect(SuggestionsTestState.failure(.superseded, minimumVersion: "2.1.321") == .idle)
-        #expect(SuggestionsTestState.failure(.unavailable(.notSignedIn), minimumVersion: "2.1.321") == .failed("Run claude in Terminal and sign in, then press Test."))
+        #expect(SuggestionsTestState.failure(.superseded, choice: .claudeCode, minimumVersion: "2.1.321") == .idle)
+        #expect(SuggestionsTestState.failure(.unavailable(.notSignedIn), choice: .claudeCode, minimumVersion: "2.1.321") == .failed("Run claude in Terminal and sign in, then press Test."))
+        #expect(SuggestionsTestState.failure(.unavailable(.notSignedIn), choice: .codex, minimumVersion: "0.172.0") == .failed("Run codex in Terminal and sign in, then press Test."))
     }
 }
 
 private let fakeAgent = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/fake-agent")
 
-private struct SpawnLine: Decodable { var event: String; var pid: Int32 }
+private struct SpawnLine: Decodable { var event: String; var pid: Int32; var arguments: [String]? }
 
 @MainActor
 private struct Rig {
@@ -160,18 +204,26 @@ private struct Rig {
         self.store = store
         self.log = log
         runtime = SuggestionsRuntime(store: { store }, configuration: { preferences in
-            var configuration = ProposalEngine.Configuration(binaryOverride: binary, workingDirectory: directory.appendingPathComponent("agent"))
+            var configuration = SuggestionsRuntime.defaultConfiguration(preferences)
+            configuration.binaryOverride = binary
+            configuration.workingDirectory = directory.appendingPathComponent("agent")
             configuration.environment.merge(["FAKE_AGENT_SCENARIO": scenario, "FAKE_AGENT_LOG": log.path, "FAKE_AGENT_STATE": directory.appendingPathComponent("marker").path]) { $1 }
             configuration.environment.merge(extraEnvironment) { $1 }
-            configuration.maxWorkers = preferences.maxWorkers
             return configuration
         })
     }
 
-    func alivePids() -> Set<Int32> {
+    private func spawns() -> [SpawnLine] {
         guard let text = try? String(contentsOf: log, encoding: .utf8) else { return [] }
-        let pids = text.split(separator: "\n").compactMap { try? JSONDecoder().decode(SpawnLine.self, from: Data($0.utf8)) }.filter { $0.event == "spawn" }.map(\.pid)
-        return Set(pids.filter { kill($0, 0) == 0 })
+        return text.split(separator: "\n").compactMap { try? JSONDecoder().decode(SpawnLine.self, from: Data($0.utf8)) }.filter { $0.event == "spawn" }
+    }
+
+    func alivePids() -> Set<Int32> { Set(spawns().map(\.pid).filter { kill($0, 0) == 0 }) }
+
+    func spawnedArguments() -> [[String]] { spawns().compactMap(\.arguments) }
+
+    func spawnedModels() -> [String] {
+        spawns().compactMap { line in line.arguments.flatMap { arguments in arguments.firstIndex { $0 == "--model" || $0 == "-m" }.map { arguments[$0 + 1] } } }
     }
 }
 
@@ -192,6 +244,33 @@ private func on(_ workers: Int = 3) -> SuggestionsPreferences { SuggestionsPrefe
         await rig.runtime.apply(on())
         #expect(rig.runtime.availability == .ready(fakeAgent, version: "2.1.400"))
         #expect(await eventually(.seconds(3)) { !rig.alivePids().isEmpty })
+        await rig.runtime.apply(SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: 3))
+    }
+
+    @Test func theModelChosenInSettingsIsTheModelTheAgentRunsWith() async throws {
+        let rig = try Rig()
+        let settings = defaults()
+        settings.set(true, forKey: SuggestionsPreferences.noticeKey(.claudeCode))
+        settings.set(SuggestionsChoice.claudeCode.rawValue, forKey: SuggestionsPreferences.choiceKey)
+        settings.set("sonnet", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        await rig.runtime.apply(.load(from: settings))
+        #expect(await eventually(.seconds(3)) { rig.spawnedModels() == ["sonnet"] })
+        settings.set("", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        await rig.runtime.apply(.load(from: settings))
+        #expect(await eventually(.seconds(3)) { rig.spawnedModels() == ["sonnet", "haiku"] })
+        await rig.runtime.apply(SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: 3))
+    }
+
+    @Test func theCodexModelChosenInSettingsIsTheModelCodexRunsWith() async throws {
+        let rig = try Rig()
+        let settings = defaults()
+        settings.set(true, forKey: SuggestionsPreferences.noticeKey(.codex))
+        settings.set(SuggestionsChoice.codex.rawValue, forKey: SuggestionsPreferences.choiceKey)
+        settings.set("gpt-6.2-sol", forKey: SuggestionsPreferences.modelKey(.codex))
+        settings.set("sonnet", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        await rig.runtime.apply(.load(from: settings))
+        #expect(await eventually(.seconds(3)) { rig.spawnedModels() == ["gpt-6.2-sol"] })
+        #expect(rig.spawnedArguments().first?.first == "exec")
         await rig.runtime.apply(SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: 3))
     }
 

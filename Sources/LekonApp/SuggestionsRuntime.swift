@@ -29,12 +29,14 @@ final class SuggestionsRuntime: ObservableObject {
 
     nonisolated static func defaultConfiguration(_ preferences: SuggestionsPreferences) -> ProposalEngine.Configuration {
         var configuration = ProposalEngine.Configuration(binaryOverride: preferences.pathOverride ?? AgentBinary.environmentOverride)
+        if let kind = preferences.choice.kind { configuration.kind = kind }
         if let directory = InstanceScope.current.agentDirectory { configuration.workingDirectory = directory }
         configuration.maxWorkers = preferences.maxWorkers
+        configuration.model = preferences.model
         return configuration
     }
 
-    var minimumVersion: String { AgentManifest.bundled.backend(.claudeCode)?.minimumVersion ?? "" }
+    var minimumVersion: String { preferences.choice.backend?.minimumVersion ?? "" }
 
     /// Stops the previous engine before starting the next, so Off ends the spare process and a changed path never leaves two agents running.
     func apply(_ requested: SuggestionsPreferences) async {
@@ -130,7 +132,7 @@ final class SuggestionsRuntime: ObservableObject {
             case .question(let question): outcome = .asked(question: question, seconds: seconds)
             }
         } catch let error as ProposalEngine.SuggestError {
-            outcome = .failure(error, minimumVersion: minimumVersion)
+            outcome = .failure(error, choice: preferences.choice, minimumVersion: minimumVersion)
         } catch {
             outcome = .failed(error.localizedDescription)
         }

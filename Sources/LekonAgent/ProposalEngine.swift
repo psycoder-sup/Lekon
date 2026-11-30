@@ -4,6 +4,8 @@ import LekonCore
 public actor ProposalEngine {
     public struct Configuration: Sendable {
         public var kind: AgentKind = .claudeCode
+        /// The model the agent runs with. Nil keeps the manifest backend's default.
+        public var model: String?
         public var manifest: AgentManifest
         public var binaryOverride: URL?
         public var workingDirectory: URL
@@ -53,13 +55,18 @@ public actor ProposalEngine {
 
     static let stopGrace: Duration = .milliseconds(400)
 
+    /// Beside the agent folder rather than in it, so the folder the agent runs in stays empty.
+    static func schemaFile(for workingDirectory: URL) -> URL {
+        workingDirectory.deletingLastPathComponent().appendingPathComponent(workingDirectory.lastPathComponent + ".schema.json")
+    }
+
     public static var defaultWorkingDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Lekon/agent", isDirectory: true)
     }
 
     private struct WorkerID: Hashable { var value: Int }
     private struct Worker {
-        var session: ClaudeCodeSession
+        var session: AgentSession
         var retiring = false
     }
 
@@ -80,7 +87,7 @@ public actor ProposalEngine {
     private var rateLimitAttempts: [String: Int] = [:]
     private var pausedUntil: Date?
     private var timers: [Task<Void, Never>] = []
-    private var bar: ClaudeCodeSession?
+    private var bar: AgentSession?
     private var barBusy = false
     private var barIdleTimer: Task<Void, Never>?
     private var barGeneration = 0
@@ -117,7 +124,14 @@ public actor ProposalEngine {
                 let manager = FileManager.default
                 try manager.createDirectory(at: configuration.workingDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configuration.workingDirectory.path)
-                launch = AgentLaunch(executable: url, arguments: backend.arguments(schema: ProposalRequest.schema), workingDirectory: configuration.workingDirectory, environment: environment, signedOutPatterns: backend.signedOutPatterns)
+                var schemaFile: URL?
+                if backend.arguments.contains("{strict_schema_file}") {
+                    let file = Self.schemaFile(for: configuration.workingDirectory)
+                    try Data(ProposalRequest.strictSchema.utf8).write(to: file, options: .atomic)
+                    schemaFile = file
+                }
+                let arguments = backend.arguments(schema: ProposalRequest.schema, strictSchemaFile: schemaFile, systemPrompt: configuration.manifest.systemPrompt, model: configuration.model)
+                launch = AgentLaunch(executable: url, arguments: arguments, workingDirectory: configuration.workingDirectory, environment: environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire)
             } catch {
                 setAvailability(.notInstalled)
                 return .notInstalled
@@ -211,7 +225,7 @@ public actor ProposalEngine {
         let id = WorkerID(value: nextWorker)
         nextWorker += 1
         do {
-            let session = try ClaudeCodeSession.launch(launch) { [weak self] exit in await self?.workerExited(id, exit) }
+            let session = try AgentSession.launch(launch) { [weak self] exit in await self?.workerExited(id, exit) }
             owned.add(session)
             workers[id] = Worker(session: session)
             return id
@@ -258,7 +272,7 @@ public actor ProposalEngine {
         Task { await serve(taskId, on: id, session: session) }
     }
 
-    private func serve(_ taskId: String, on id: WorkerID, session: ClaudeCodeSession) async {
+    private func serve(_ taskId: String, on id: WorkerID, session: AgentSession) async {
         let dispatched = Date()
         let task: LekonTask, request: ProposalRequest
         do {
@@ -282,7 +296,7 @@ public actor ProposalEngine {
         let result = await session.run(request.message, timeout: configuration.requestTimeout)
         let answered = Date()
         finish(taskId, on: id)
-        let model = result.model ?? configuration.manifest.backend(configuration.kind)?.model ?? ""
+        let model = result.model ?? configuration.model ?? configuration.manifest.backend(configuration.kind)?.model ?? ""
         let timing = Timing(enqueued: enqueuedAt[taskId] ?? dispatched, workerSpawned: session.spawnedAt, dispatched: dispatched, answered: answered, stored: answered)
         switch result.outcome {
         case .answered(let data):
@@ -317,7 +331,7 @@ public actor ProposalEngine {
     private func rateLimited(_ task: LekonTask, resetsAt: Date?, model: String, timing: Timing) {
         let attempt = rateLimitAttempts[task.id, default: 0] + 1
         guard attempt <= configuration.rateLimitRetries else {
-            save(.question("Claude Code's usage limit was reached. What should this item become?"), for: task, model: model, timing: timing)
+            save(.question("\(configuration.kind.productName)'s usage limit was reached. What should this item become?"), for: task, model: model, timing: timing)
             return
         }
         rateLimitAttempts[task.id] = attempt
@@ -368,8 +382,8 @@ public actor ProposalEngine {
     }
 
     @discardableResult
-    private func spawnBar() -> ClaudeCodeSession? {
-        guard let launch, let session = try? ClaudeCodeSession.launch(launch, onExit: { [weak self] _ in await self?.barExited() }) else { return nil }
+    private func spawnBar() -> AgentSession? {
+        guard let launch, let session = try? AgentSession.launch(launch, onExit: { [weak self] _ in await self?.barExited() }) else { return nil }
         owned.add(session)
         bar = session
         barBusy = false
@@ -382,7 +396,7 @@ public actor ProposalEngine {
         return session
     }
 
-    private func retireIdleBar(_ session: ClaudeCodeSession) async {
+    private func retireIdleBar(_ session: AgentSession) async {
         guard bar === session, !barBusy else { return }
         await release(session)
     }
@@ -394,7 +408,7 @@ public actor ProposalEngine {
         barIdleTimer?.cancel()
     }
 
-    private func release(_ session: ClaudeCodeSession) async {
+    private func release(_ session: AgentSession) async {
         await session.terminate()
         guard bar === session else { return }
         bar = nil
@@ -453,7 +467,7 @@ public actor ProposalEngine {
         guard generation == barGeneration else { throw SuggestError.superseded }
     }
 
-    private func barFinished(_ session: ClaudeCodeSession, generation: Int) {
+    private func barFinished(_ session: AgentSession, generation: Int) {
         guard bar === session || bar == nil else { return }
         bar = nil
         barBusy = false
@@ -467,11 +481,11 @@ private extension Duration {
 
 private final class OwnedProcesses: @unchecked Sendable {
     private let lock = NSLock()
-    private var sessions: [ObjectIdentifier: ClaudeCodeSession] = [:]
+    private var sessions: [ObjectIdentifier: AgentSession] = [:]
     private var lookups: [Int: Task<AgentAvailability, Never>] = [:]
     private var killed = false
 
-    func add(_ session: ClaudeCodeSession) {
+    func add(_ session: AgentSession) {
         let doomed = lock.withLock { () -> Bool in
             sessions = sessions.filter { !$0.value.hasExited }
             sessions[ObjectIdentifier(session)] = session
@@ -499,7 +513,7 @@ private final class OwnedProcesses: @unchecked Sendable {
     }
 
     func killAll() {
-        let (live, tasks) = lock.withLock { () -> ([ClaudeCodeSession], [Task<AgentAvailability, Never>]) in
+        let (live, tasks) = lock.withLock { () -> ([AgentSession], [Task<AgentAvailability, Never>]) in
             killed = true
             return (Array(sessions.values), Array(lookups.values))
         }

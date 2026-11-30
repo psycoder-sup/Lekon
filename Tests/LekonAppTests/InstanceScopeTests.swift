@@ -32,7 +32,7 @@ private let suiteRoot = FileManager.default.temporaryDirectory.appendingPathComp
     @Test func preferencesReadFromTheScopedDefaults() {
         let instance = "scope-\(UUID().uuidString.prefix(8))"
         let scope = InstanceScope.resolve(environment: ["E2E_INSTANCE": instance, "LEKON_DATABASE_PATH": "/tmp/x.sqlite"], suiteRoot: suiteRoot)
-        scope.defaults.set(true, forKey: SuggestionsPreferences.noticeKey)
+        scope.defaults.set(true, forKey: SuggestionsPreferences.noticeKey(.claudeCode))
         scope.defaults.set("claude_code", forKey: SuggestionsPreferences.choiceKey)
         #expect(SuggestionsPreferences.load(from: scope.defaults).choice == .claudeCode)
     }

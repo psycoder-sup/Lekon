@@ -2,6 +2,15 @@ import Darwin
 import Foundation
 import LekonCore
 
+extension AgentKind {
+    public var productName: String {
+        switch self {
+        case .claudeCode: "Claude Code"
+        case .codex: "Codex"
+        }
+    }
+}
+
 public enum AgentAvailability: Equatable, Sendable {
     case ready(URL, version: String)
     case notInstalled
@@ -13,21 +22,29 @@ public enum AgentAvailability: Equatable, Sendable {
 public struct AgentManifest: Decodable, Sendable {
     public struct Backend: Decodable, Sendable {
         public var executable: String
+        public var wire: AgentWire
         public var minimumVersion: String
         public var model: String
         public var signedOutPatterns: [String]
         public var arguments: [String]
-        public var systemPrompt: String
 
-        public func arguments(schema: String) -> [String] {
+        /// A nil model keeps the manifest's default. `{strict_schema_file}` is for a CLI that reads `ProposalRequest.strictSchema` from a path, and `{system_prompt_toml}` for one that takes the prompt as a `-c key=value` TOML string.
+        public func arguments(schema: String, strictSchemaFile: URL? = nil, systemPrompt: String, model chosen: String? = nil) -> [String] {
             arguments.map { argument in
                 switch argument {
-                case "{model}": model
+                case "{model}": chosen ?? model
                 case "{schema}": schema
+                case "{strict_schema_file}": strictSchemaFile?.path ?? ""
                 case "{system_prompt}": systemPrompt
-                default: argument
+                default: argument.replacingOccurrences(of: "{system_prompt_toml}", with: Self.tomlString(systemPrompt))
                 }
             }
+        }
+
+        /// A JSON string literal without escaped slashes is also a TOML basic string.
+        static func tomlString(_ value: String) -> String {
+            let data = (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data("\"\"".utf8)
+            return String(decoding: data, as: UTF8.self)
         }
     }
     public struct Pool: Decodable, Sendable {
@@ -38,6 +55,7 @@ public struct AgentManifest: Decodable, Sendable {
         public var idleExitSeconds: Double
     }
     public var backends: [String: Backend]
+    public var systemPrompt: String
     public var pool: Pool
 
     public func backend(_ kind: AgentKind) -> Backend? { backends[kind.rawValue] }

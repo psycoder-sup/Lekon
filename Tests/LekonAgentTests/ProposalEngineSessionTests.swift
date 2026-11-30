@@ -6,12 +6,12 @@ import LekonCore
 
 private let fakeAgent = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/fake-agent")
 
-private func launch(_ scenario: String) throws -> ClaudeCodeSession {
+private func launch(_ scenario: String) throws -> AgentSession {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-session-tests-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     var environment = AgentEnvironment.child(from: ProcessInfo.processInfo.environment)
     environment["FAKE_AGENT_SCENARIO"] = scenario
-    return try ClaudeCodeSession.launch(AgentLaunch(executable: fakeAgent, arguments: [], workingDirectory: directory, environment: environment)) { _ in }
+    return try AgentSession.launch(AgentLaunch(executable: fakeAgent, arguments: [], workingDirectory: directory, environment: environment)) { _ in }
 }
 
 private func request(_ title: String) -> String {

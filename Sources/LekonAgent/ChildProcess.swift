@@ -4,7 +4,7 @@ import Foundation
 public enum AgentEnvironment {
     static let searchPath = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"]
     private static let passedThrough: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"]
-    private static let deniedPrefixes = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_", "AWS_"]
+    private static let deniedPrefixes = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_", "OPENAI_", "AWS_"]
 
     public static func child(from parent: [String: String]) -> [String: String] {
         var environment = parent.filter { passedThrough.contains($0.key) || $0.key.hasPrefix("LC_") }

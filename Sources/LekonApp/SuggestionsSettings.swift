@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import LekonAgent
 import LekonCore
 
@@ -17,10 +18,13 @@ enum SuggestionsChoice: String, CaseIterable, Identifiable, Sendable {
 
     var kind: AgentKind? {
         switch self {
-        case .off, .codex: nil
+        case .off: nil
         case .claudeCode: .claudeCode
+        case .codex: .codex
         }
     }
+
+    var backend: AgentManifest.Backend? { kind.flatMap(AgentManifest.bundled.backend) }
 
     var vendor: String? {
         switch self {
@@ -30,19 +34,63 @@ enum SuggestionsChoice: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var isSelectable: Bool { self != .codex }
-    var note: String? { self == .codex ? "Coming soon" : nil }
+    /// The models offered for this agent, after Default. Astra models stay off the list.
+    private var modelIds: [String] {
+        switch self {
+        case .off: []
+        case .claudeCode: ["sonnet", "opus", "fable"]
+        case .codex: ["gpt-6.2-sol", "gpt-6.1-sol"]
+        }
+    }
+
+    /// An empty id runs the manifest's default model.
+    var models: [ModelOption] {
+        guard let backend else { return [] }
+        return [ModelOption(id: "", label: "Default (\(ModelOption.displayName(backend.model)))")] + modelIds.map { ModelOption(id: $0, label: ModelOption.displayName($0)) }
+    }
+}
+
+struct ModelOption: Identifiable, Hashable, Sendable {
+    var id: String
+    var label: String
+
+    /// "haiku" reads Haiku and "gpt-6-luna" reads GPT-6-Luna.
+    static func displayName(_ id: String) -> String {
+        id.split(separator: "-").map { $0 == "gpt" ? "GPT" : $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: "-")
+    }
 }
 
 struct SuggestionsPreferences: Equatable, Sendable {
     static let choiceKey = "suggestionsChoice"
-    static let pathKey = "suggestionsBinaryPath"
     static let maxWorkersKey = "suggestionsMaxWorkers"
-    static let noticeKey = "suggestionsNoticeAccepted"
+    /// The notice names the vendor, so agreeing to it for one agent never turns on another. Claude Code keeps the key it had before Codex existed.
+    static func noticeKey(_ choice: SuggestionsChoice) -> String { choice == .codex ? "suggestionsNoticeAccepted.codex" : "suggestionsNoticeAccepted" }
 
     var choice: SuggestionsChoice
     var pathOverride: URL?
     var maxWorkers: Int
+    /// Nil runs the agent's default model.
+    var model: String? = nil
+
+    /// Each agent keeps its own model, so switching agents never carries a model id to a CLI that does not know it.
+    static func modelKey(_ choice: SuggestionsChoice) -> String { "suggestionsModel.\(choice.rawValue)" }
+
+    /// Each agent keeps its own program path. Claude Code keeps the key it had before Codex existed.
+    static func pathKey(_ choice: SuggestionsChoice) -> String { choice == .codex ? "suggestionsBinaryPath.codex" : "suggestionsBinaryPath" }
+
+    /// A stored id that is not on the agent's list runs the default, so it reads as nil.
+    static func knownModel(_ stored: String, for choice: SuggestionsChoice) -> String? {
+        !stored.isEmpty && choice.models.contains { $0.id == stored } ? stored : nil
+    }
+
+    static func model(for choice: SuggestionsChoice, in defaults: UserDefaults) -> String? {
+        knownModel(defaults.string(forKey: modelKey(choice)) ?? "", for: choice)
+    }
+
+    /// The Picker shows the model that actually runs, so an unknown stored id selects Default.
+    static func modelSelection(_ stored: Binding<String>, for choice: SuggestionsChoice) -> Binding<String> {
+        Binding(get: { knownModel(stored.wrappedValue, for: choice) ?? "" }, set: { stored.wrappedValue = $0 })
+    }
 
     static var workerRange: ClosedRange<Int> {
         let pool = AgentManifest.bundled.pool
@@ -56,10 +104,10 @@ struct SuggestionsPreferences: Equatable, Sendable {
     /// A stored choice without a confirmed notice reads as Off, so no agent starts before the user has agreed.
     static func load(from defaults: UserDefaults = InstanceScope.current.defaults) -> SuggestionsPreferences {
         let stored = defaults.string(forKey: choiceKey).flatMap(SuggestionsChoice.init(rawValue:)) ?? .off
-        let choice = stored.isSelectable && defaults.bool(forKey: noticeKey) ? stored : .off
-        let path = (defaults.string(forKey: pathKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let choice = defaults.bool(forKey: noticeKey(stored)) ? stored : .off
+        let path = (defaults.string(forKey: pathKey(choice)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let workers = defaults.object(forKey: maxWorkersKey) == nil ? defaultWorkers : clampWorkers(defaults.integer(forKey: maxWorkersKey))
-        return SuggestionsPreferences(choice: choice, pathOverride: path.isEmpty ? nil : URL(fileURLWithPath: path), maxWorkers: workers)
+        return SuggestionsPreferences(choice: choice, pathOverride: path.isEmpty ? nil : URL(fileURLWithPath: path), maxWorkers: workers, model: model(for: choice, in: defaults))
     }
 
     static func workersNote(_ workers: Int) -> String {
@@ -93,7 +141,7 @@ struct AvailabilityDisplay: Equatable {
         case .notInstalled:
             return AvailabilityDisplay(tone: .problem, headline: "Not installed", detail: "Lekon could not find \(choice.label). Install it, or choose its location.", path: nil, version: nil, offersChoose: true)
         case .notSignedIn:
-            return AvailabilityDisplay(tone: .warning, headline: "Not signed in", detail: "Run claude in Terminal and sign in, then press Test.", path: nil, version: nil, offersChoose: true)
+            return AvailabilityDisplay(tone: .warning, headline: "Not signed in", detail: "Run \(choice.backend?.executable ?? "the agent") in Terminal and sign in, then press Test.", path: nil, version: nil, offersChoose: true)
         case .unsupportedVersion(let version):
             return AvailabilityDisplay(tone: .warning, headline: "Unsupported version", detail: "Version \(version) is older than the minimum, \(minimumVersion). Update \(choice.label), then press Test.", path: nil, version: version, offersChoose: true)
         case .failed(let tail):
@@ -122,11 +170,11 @@ enum SuggestionsTestState: Equatable {
 
     static func format(_ seconds: Double) -> String { String(format: "%.1f s", seconds) }
 
-    static func failure(_ error: ProposalEngine.SuggestError, minimumVersion: String) -> SuggestionsTestState {
+    static func failure(_ error: ProposalEngine.SuggestError, choice: SuggestionsChoice, minimumVersion: String) -> SuggestionsTestState {
         switch error {
         case .superseded: .idle
         case .unavailable(let availability):
-            .failed(AvailabilityDisplay.make(choice: .claudeCode, availability: availability, minimumVersion: minimumVersion).detail ?? "The agent is not available.")
+            .failed(AvailabilityDisplay.make(choice: choice, availability: availability, minimumVersion: minimumVersion).detail ?? "The agent is not available.")
         case .rateLimited(let until):
             .failed("Your plan's limit is reached. Try again after \(until.formatted(date: .omitted, time: .shortened)).")
         }
