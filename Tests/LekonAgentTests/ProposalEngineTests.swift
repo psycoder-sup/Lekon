@@ -756,6 +756,20 @@ private func isClarify(_ body: ProposalBody?) -> Bool { if case .clarify = body 
         #expect((properties["disposition"]?["enum"] as? [Any])?.contains { $0 is NSNull } == true)
     }
 
+    @Test func claudeRunsWithAutoMemoryOff() async throws {
+        let backend = try #require(AgentManifest.bundled.backend(.claudeCode))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-claude-env-\(UUID().uuidString)/agent")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #expect(try backend.launch(workingDirectory: directory, systemPrompt: "prompt", environment: [:]).environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1")
+        let harness = try Harness()
+        let task = try harness.capture("call dentist")[0]
+        await harness.engine.start()
+        await harness.engine.enqueue(task.id)
+        _ = try await harness.stored(1)
+        await harness.engine.stop()
+        #expect(harness.lines("spawn").first?.environment?.contains("CLAUDE_CODE_DISABLE_AUTO_MEMORY") == true)
+    }
+
     @Test func codexRunsInItsOwnHomeWithTheUsersSignInAndNeverTouchesTheUsersCodexFolder() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-codex-home-\(UUID().uuidString)")
         let userCodex = home.appendingPathComponent(".codex")

@@ -67,6 +67,26 @@ private struct Folders {
         #expect(names == ["auth.json", "state_5.sqlite"])
     }
 
+    @Test func staleInstructionsInTheWorkingDirectoryAreRemoved() throws {
+        let folders = Folders()
+        try FileManager.default.createDirectory(at: folders.agent, withIntermediateDirectories: true)
+        for name in ["AGENTS.md", "AGENTS.override.md"] {
+            try Data("STALE".utf8).write(to: folders.agent.appendingPathComponent(name))
+        }
+        _ = try folders.launch()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folders.agent.path).isEmpty)
+    }
+
+    @Test func aSymlinkedWorkingDirectoryIsRefusedAndItsTargetIsUntouched() throws {
+        let folders = Folders()
+        let elsewhere = folders.root.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try Data("KEEP".utf8).write(to: elsewhere.appendingPathComponent("AGENTS.md"))
+        try FileManager.default.createSymbolicLink(at: folders.agent, withDestinationURL: elsewhere)
+        #expect(throws: (any Error).self) { try folders.launch() }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path) == ["AGENTS.md"])
+    }
+
     @Test func aSymlinkedOwnedHomeIsRefusedAndItsTargetIsUntouched() throws {
         let folders = Folders()
         let elsewhere = folders.root.appendingPathComponent("elsewhere")
