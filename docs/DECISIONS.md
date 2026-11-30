@@ -214,10 +214,14 @@ for it like any other inbox item.
   model, and no flag or config key turns that off. Lekon runs Codex with
   `CODEX_HOME` set to its own folder beside the agent folder, so Codex keeps
   its state there and never loads the user's global instructions or config.
-  That folder holds one symlink, `auth.json`, to the user's own
-  `~/.codex/auth.json`, so Codex still signs in as the user and refreshes the
-  user's own login. Lekon creates the link and never opens the file. It never
-  writes to the user's Codex or Claude folders.
+  That folder outlives one run, so before every launch Lekon removes
+  `AGENTS.md` and `AGENTS.override.md` from it, and it refuses the folder when
+  it is a symlink. It holds one symlink, `auth.json`, to the user's own
+  `~/.codex/auth.json`, so Codex still signs in as the user. Lekon creates the
+  link and never opens the file. When the login needs a refresh, Codex writes
+  the new tokens through that link into `~/.codex/auth.json` and takes
+  `~/.codex/auth.json.lock`, as it does in any run; the owner accepted this on
+  2026-12-01. Lekon itself never adds to the user's global instruction files.
 
 **Why.** 0007 deferred model calls because of vendor-policy exposure. For Claude
 that premise changed. Anthropic's legal page now has a section on running Claude

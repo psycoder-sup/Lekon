@@ -122,8 +122,9 @@ public actor ProposalEngine {
                 let line = try backend.launch(workingDirectory: configuration.workingDirectory, systemPrompt: configuration.manifest.systemPrompt, model: configuration.model, environment: environment)
                 launch = AgentLaunch(executable: url, arguments: line.arguments, workingDirectory: configuration.workingDirectory, environment: line.environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire)
             } catch {
-                setAvailability(.notInstalled)
-                return .notInstalled
+                let failure = AgentAvailability.failed("Lekon could not prepare the agent folder: \(error.localizedDescription)")
+                setAvailability(failure)
+                return failure
             }
         }
         setAvailability(found)

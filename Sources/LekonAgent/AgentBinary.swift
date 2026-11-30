@@ -31,11 +31,12 @@ public struct AgentManifest: Decodable, Sendable {
         public var modelCatalogEntry: JSONValue?
         public var home: Home?
 
-        /// Codex loads the user's global AGENTS.md from its state folder, and no flag turns that off. Lekon gives the CLI its own state folder, named by `variable`, so it never sees the user's global instructions or config there. Each `linked` file in it is a symlink to the user's copy in `$variable`, or else in `userDefault` under HOME, so the user's own sign-in still applies.
+        /// Codex loads the user's global AGENTS.md from its state folder, and no flag turns that off. Lekon gives the CLI its own state folder, named by `variable`, so it never sees the user's global instructions or config there. Each `linked` file in it is a symlink to the user's copy in `$variable`, or else in `userDefault` under HOME, so the user's own sign-in still applies. Each `cleared` file is an instruction file the CLI would read from that folder; the folder outlives one run, so Lekon removes them before every launch.
         public struct Home: Decodable, Sendable {
             public var variable: String
             public var userDefault: String
             public var linked: [String]
+            public var cleared: [String]
         }
 
         /// A nil model keeps the manifest's default. `{strict_schema_file}` is for a CLI that reads `ProposalRequest.strictSchema` from a path, and `{model_catalog_toml}` for one that reads `modelCatalog` from a path given as a `-c key=value` TOML string.
@@ -65,10 +66,23 @@ public struct AgentManifest: Decodable, Sendable {
                 let user = environment[home.variable].map { URL(fileURLWithPath: $0, isDirectory: true) }
                     ?? URL(fileURLWithPath: environment["HOME"] ?? NSHomeDirectory(), isDirectory: true).appendingPathComponent(home.userDefault, isDirectory: true)
                 try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                guard try manager.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType == .typeDirectory else { throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: folder.path]) }
+                for name in home.cleared {
+                    let path = folder.appendingPathComponent(name).path
+                    try? manager.removeItem(atPath: path)
+                    if (try? manager.attributesOfItem(atPath: path)) != nil { throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: path]) }
+                }
                 for name in home.linked {
-                    let link = folder.appendingPathComponent(name)
-                    try? manager.removeItem(at: link)
-                    try manager.createSymbolicLink(at: link, withDestinationURL: user.appendingPathComponent(name))
+                    let link = folder.appendingPathComponent(name).path
+                    let target = user.appendingPathComponent(name).path
+                    guard (try? manager.destinationOfSymbolicLink(atPath: link)) != target else { continue }
+                    let temporary = folder.appendingPathComponent(".\(name).\(UUID().uuidString)").path
+                    try manager.createSymbolicLink(atPath: temporary, withDestinationPath: target)
+                    guard rename(temporary, link) == 0 else {
+                        let code = errno
+                        unlink(temporary)
+                        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+                    }
                 }
                 environment[home.variable] = folder.path
             }
