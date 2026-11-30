@@ -17,6 +17,42 @@ import Testing
             == "claude mcp add --scope user --transport stdio lekon -- '/Users/o'\\''neil/Lekon.app/Contents/Helpers/LekonMCP'")
     }
 
+    @Test func theCodexCommandQuotesThePathTheSameWay() {
+        #expect(AssistantConnection(helperPath: "/Applications/(alpha) Lekon.app/Contents/Helpers/LekonMCP").codexCommand
+            == "codex mcp add lekon -- '/Applications/(alpha) Lekon.app/Contents/Helpers/LekonMCP'")
+        #expect(AssistantConnection(helperPath: "/Users/o'neil/Lekon.app/Contents/Helpers/LekonMCP").codexCommand
+            == "codex mcp add lekon -- '/Users/o'\\''neil/Lekon.app/Contents/Helpers/LekonMCP'")
+    }
+
+    /// The shape `codex mcp get lekon --json` prints, as of codex-cli 0.172.0.
+    private func codexEntry(command: String, enabled: Bool) -> Data {
+        Data(#"{"name":"lekon","enabled":\#(enabled),"disabled_reason":null,"transport":{"type":"stdio","command":"\#(command)","args":[],"env":null,"env_vars":[],"cwd":null},"enabled_tools":null}"#.utf8)
+    }
+
+    @Test func codexIsConnectedOnlyWhenItStartsThisHelperAndHasItOn() {
+        let helper = "/Applications/Lekon.app/Contents/Helpers/LekonMCP"
+        #expect(CodexConnection.status(entry: codexEntry(command: helper, enabled: true), helperPath: helper) == .connected)
+        #expect(CodexConnection.status(entry: codexEntry(command: helper, enabled: false), helperPath: helper) == .disabled)
+        #expect(CodexConnection.status(entry: codexEntry(command: "/Users/me/build/Lekon.app/Contents/Helpers/LekonMCP", enabled: true), helperPath: helper)
+            == .otherCopy("/Users/me/build/Lekon.app/Contents/Helpers/LekonMCP"))
+    }
+
+    @Test func aHelperSpelledThroughASymlinkIsStillThisCopy() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-codex-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let helper = folder.appendingPathComponent("LekonMCP")
+        try Data().write(to: helper)
+        let linked = folder.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: folder)
+        #expect(CodexConnection.status(entry: codexEntry(command: linked.path + "//LekonMCP", enabled: true), helperPath: helper.path) == .connected)
+    }
+
+    @Test func anEntryCodexCannotDescribeReadsAsNotConnected() {
+        let helper = "/Applications/Lekon.app/Contents/Helpers/LekonMCP"
+        #expect(CodexConnection.status(entry: Data("Error: No MCP server named 'lekon' found.".utf8), helperPath: helper) == .notConnected)
+        #expect(CodexConnection.status(entry: Data(#"{"name":"lekon","transport":{"type":"streamable_http","url":"http://x"}}"#.utf8), helperPath: helper) == .notConnected)
+    }
+
     @Test func aCopyOnTheDiskImageOrTranslocatedIsNotInstalled() {
         #expect(AssistantConnection(helperPath: "/Applications/Lekon.app/Contents/Helpers/LekonMCP").isInstalled)
         #expect(!AssistantConnection(helperPath: "/Volumes/Lekon/Lekon.app/Contents/Helpers/LekonMCP", onReadOnlyVolume: true).isInstalled)
