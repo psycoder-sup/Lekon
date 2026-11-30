@@ -46,7 +46,6 @@ struct LekonApplication: App {
     @State private var todayNotch: TodayNotchController?
     @AppStorage("showTodayChip", store: InstanceScope.current.defaults) private var showTodayChip = true
     @AppStorage("todayChipStyle", store: InstanceScope.current.defaults) private var todayChipStyle = "notch"
-    @AppStorage(TodayNotchController.displayKey, store: InstanceScope.current.defaults) private var todayNotchDisplay = ""
     @StateObject private var displays = DisplayList()
     @StateObject private var updates = Updates()
     @Environment(\.openWindow) private var openWindow
@@ -79,11 +78,11 @@ struct LekonApplication: App {
                     appDelegate.shutdown = { await model.suggestions.shutdown() }
                     appDelegate.killAll = { model.suggestions.killAllNow() }
                     #if DEBUG && canImport(E2EBridgeCore) && canImport(E2EBridgeAX)
-                    E2EHost.start(model: model, capture: captureController, notch: todayNotch)
+                    E2EHost.start(model: model, capture: captureController, notch: todayNotch, settings: { openSettings() })
                     #endif
                 }
         }
-        Settings { SuggestionsSettingsView(runtime: model.suggestions) }
+        Settings { SuggestionsSettingsView(runtime: model.suggestions, displays: displays) }
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updates.check() }
@@ -106,15 +105,8 @@ struct LekonApplication: App {
                     Text("Notch").tag("notch")
                     Text("Floating").tag("floating")
                 }
-                Picker("Notch Display", selection: Binding(get: { todayNotchDisplay }, set: { todayNotchDisplay = $0; todayNotch?.displayChanged() })) {
-                    Text("Automatic").tag("")
-                    ForEach(displays.displays) { Text($0.label).tag($0.id) }
-                    // Keep a disconnected choice visible so the menu still shows what's saved.
-                    if !todayNotchDisplay.isEmpty && !displays.displays.contains(where: { $0.id == todayNotchDisplay }) {
-                        Text("Saved display (disconnected)").tag(todayNotchDisplay)
-                    }
-                }
-                .disabled(todayChipStyle != "notch")
+                NotchDisplayPicker(title: "Notch Display", displays: displays)
+                    .disabled(todayChipStyle != "notch")
             }
         }
     }
@@ -413,7 +405,7 @@ func dueInput(_ due: Due?) -> String {
 enum E2EHost {
     private static var server: E2EBridgeServer?
 
-    static func start(model: AppModel, capture: CaptureController?, notch: TodayNotchController?) {
+    static func start(model: AppModel, capture: CaptureController?, notch: TodayNotchController?, settings: @escaping @MainActor () -> Void) {
         guard server == nil else { return }
         if let refusal = model.e2eRefusal {
             FileHandle.standardError.write(Data("E2E bridge not started: \(refusal)\n".utf8))
@@ -456,6 +448,11 @@ enum E2EHost {
                 return notch?.glance.isOpen ?? false
             }
             return .object(["open": .bool(open)])
+        }
+        // Opens Settings without activating the app; the Glance and menu routes both bring Lekon forward.
+        bridge.registry.register("lekon.settings.show") { _ in
+            await MainActor.run { settings() }
+            return .object([:])
         }
         bridge.registry.register("lekon.inbox.titles") { _ in
             let titles = try await MainActor.run { () throws -> [String] in

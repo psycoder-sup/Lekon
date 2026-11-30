@@ -5,6 +5,7 @@ struct AssistantSettingsView: View {
     var claudeDesktop: ClaudeDesktopExtension? = ClaudeDesktopExtension.bundled()
     @State private var copied: String?
     @State private var connectOutcome: ClaudeDesktopExtension.Outcome?
+    @State private var codex: CodexConnection?
 
     var body: some View {
         Form {
@@ -32,6 +33,16 @@ struct AssistantSettingsView: View {
                         Text(connection.claudeCommand).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         copyButton("Copy Command", text: connection.claudeCommand, identifier: "assistant.copy.command")
                     }
+                    Section("Codex") {
+                        codexStatus
+                        Text(connection.codexCommand).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        HStack {
+                            Button("Check Again") { Task { codex = await CodexConnection.check(helperPath: connection.helperPath) } }
+                                .accessibilityIdentifier("assistant.codex.check")
+                            copyButton("Copy Command", text: connection.codexCommand, identifier: "assistant.copy.codex")
+                        }
+                    }
+                    .task { codex = await CodexConnection.check(helperPath: connection.helperPath) }
                     Section(claudeDesktop == nil ? "Claude Desktop and other MCP clients" : "Other MCP clients") {
                         Text(connection.configuration).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         copyButton("Copy MCP Config", text: connection.configuration, identifier: "assistant.copy.config")
@@ -64,6 +75,36 @@ struct AssistantSettingsView: View {
         case .failed(let reason):
             Text("Claude Desktop could not open the Lekon extension: \(reason)")
                 .accessibilityIdentifier("assistant.connect.failed")
+        }
+    }
+
+    @ViewBuilder private var codexStatus: some View {
+        LabeledContent("Status") {
+            Text(codexHeadline).foregroundStyle(codex == .connected ? Color.green : Color.secondary)
+                .accessibilityIdentifier("assistant.codex.status")
+        }
+        switch codex {
+        case .none, .connected:
+            EmptyView()
+        case .notInstalled:
+            Link("Get Codex", destination: CodexConnection.download)
+        case .notConnected:
+            Text("Run this command in Terminal, then start a new Codex session.").foregroundStyle(.secondary)
+        case .disabled:
+            Text("Codex has Lekon turned off. Run this command to turn it back on.").foregroundStyle(.secondary)
+        case .otherCopy(let path):
+            Text("Codex starts a different Lekon helper: \(path). Run this command to point it at this copy.").foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+
+    private var codexHeadline: String {
+        switch codex {
+        case .none: "Checking…"
+        case .notInstalled: "Codex is not installed"
+        case .notConnected: "Not connected"
+        case .connected: "Connected"
+        case .disabled: "Turned off in Codex"
+        case .otherCopy: "Connected to another copy of Lekon"
         }
     }
 

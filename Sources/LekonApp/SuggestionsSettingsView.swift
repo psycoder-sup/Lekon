@@ -4,6 +4,8 @@ import LekonAgent
 
 struct SuggestionsSettingsView: View {
     @ObservedObject var runtime: SuggestionsRuntime
+    @ObservedObject var displays: DisplayList
+    @AppStorage("todayChipStyle", store: InstanceScope.current.defaults) private var todayChipStyle = "notch"
     @AppStorage(SuggestionsPreferences.choiceKey, store: InstanceScope.current.defaults) private var choiceRaw = SuggestionsChoice.off.rawValue
     @AppStorage(SuggestionsPreferences.pathKey(.claudeCode), store: InstanceScope.current.defaults) private var claudePath = ""
     @AppStorage(SuggestionsPreferences.pathKey(.codex), store: InstanceScope.current.defaults) private var codexPath = ""
@@ -60,6 +62,18 @@ struct SuggestionsSettingsView: View {
             .tabItem { Label("Suggestions", systemImage: "wand.and.stars") }
             AssistantSettingsView(connection: .bundled())
                 .tabItem { Label("Assistant", systemImage: "bubble.left.and.text.bubble.right") }
+            Form {
+                Section {
+                    NotchDisplayPicker(title: "Display", displays: displays)
+                        .disabled(todayChipStyle != "notch")
+                        .accessibilityIdentifier("display.notch")
+                    Text(todayChipStyle == "notch"
+                        ? "The Today notch and the Glance panel appear on this display. Automatic picks the display with a camera notch, then the main display."
+                        : "The floating Today chip stays where you drag it. Choose File > Today Chip Style > Notch to pick a display.").foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("Display", systemImage: "display") }
         }
         .frame(width: 520, height: 520)
         .onChange(of: choiceRaw) { _, _ in reapply() }

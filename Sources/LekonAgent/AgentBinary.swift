@@ -84,14 +84,23 @@ public enum AgentBinary {
         let candidate: URL?
         if let override {
             candidate = FileManager.default.isExecutableFile(atPath: override.path) ? override : nil
-        } else if let fixed = searchFixedLocations(backend.executable) {
-            candidate = fixed
         } else {
-            candidate = await searchLoginShell(backend.executable, environment: environment)
+            candidate = await find(backend.executable, environment: environment)
         }
         guard let candidate else { return .notInstalled }
         guard let output = await run(candidate, ["--version"], environment: environment), let version = parseVersion(output) else { return .notInstalled }
         return isAtLeast(version, backend.minimumVersion) ? .ready(candidate, version: version) : .unsupportedVersion(version)
+    }
+
+    /// The common install folders first, then the user's login shell, which a GUI app's own `PATH` lacks.
+    public static func find(_ name: String, environment: [String: String] = AgentEnvironment.child(from: ProcessInfo.processInfo.environment)) async -> URL? {
+        if let fixed = searchFixedLocations(name) { return fixed }
+        return await searchLoginShell(name, environment: AgentEnvironment.withoutSecrets(environment))
+    }
+
+    /// Standard output of a run that exits 0 within ten seconds, else nil. Output past 64 KB is dropped.
+    public static func output(of executable: URL, _ arguments: [String], environment: [String: String] = AgentEnvironment.child(from: ProcessInfo.processInfo.environment)) async -> String? {
+        await run(executable, arguments, environment: AgentEnvironment.withoutSecrets(environment))
     }
 
     private static func searchFixedLocations(_ name: String) -> URL? {
