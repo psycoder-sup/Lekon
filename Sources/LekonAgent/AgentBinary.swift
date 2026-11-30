@@ -29,6 +29,14 @@ public struct AgentManifest: Decodable, Sendable {
         public var arguments: [String]
         /// Codex takes each model's tools from its model catalog, which its `--disable` flags do not fully reach. `{model_catalog_toml}` points it at a catalog of one entry, this one, for the chosen model.
         public var modelCatalogEntry: JSONValue?
+        public var home: Home?
+
+        /// Codex loads the user's global AGENTS.md from its state folder, and no flag turns that off. Lekon gives the CLI its own state folder, named by `variable`, so it never sees the user's global instructions or config there. Each `linked` file in it is a symlink to the user's copy in `$variable`, or else in `userDefault` under HOME, so the user's own sign-in still applies.
+        public struct Home: Decodable, Sendable {
+            public var variable: String
+            public var userDefault: String
+            public var linked: [String]
+        }
 
         /// A nil model keeps the manifest's default. `{strict_schema_file}` is for a CLI that reads `ProposalRequest.strictSchema` from a path, and `{model_catalog_toml}` for one that reads `modelCatalog` from a path given as a `-c key=value` TOML string.
         public func arguments(schema: String, strictSchemaFile: URL? = nil, modelCatalogFile: URL? = nil, systemPrompt: String, model chosen: String? = nil) -> [String] {
@@ -43,14 +51,28 @@ public struct AgentManifest: Decodable, Sendable {
             }
         }
 
-        /// The arguments for an agent that runs in `workingDirectory`, after writing the files they name beside that folder, so the folder the agent runs in stays empty.
-        public func launchArguments(workingDirectory: URL, systemPrompt: String, model chosen: String? = nil) throws -> [String] {
+        /// The arguments and environment for an agent that runs in `workingDirectory`, after writing the files and folder they name beside that folder, so the folder the agent runs in stays empty.
+        public func launch(workingDirectory: URL, systemPrompt: String, model chosen: String? = nil, environment: [String: String]) throws -> (arguments: [String], environment: [String: String]) {
             func beside(_ suffix: String) -> URL { workingDirectory.deletingLastPathComponent().appendingPathComponent(workingDirectory.lastPathComponent + suffix) }
             let schemaFile = arguments.contains("{strict_schema_file}") ? beside(".schema.json") : nil
             let catalogFile = arguments.contains { $0.contains("{model_catalog_toml}") } ? beside(".models.json") : nil
             if let schemaFile { try Data(ProposalRequest.strictSchema.utf8).write(to: schemaFile, options: .atomic) }
             if let catalogFile { try modelCatalog(model: chosen ?? model, systemPrompt: systemPrompt).write(to: catalogFile, options: .atomic) }
-            return arguments(schema: ProposalRequest.schema, strictSchemaFile: schemaFile, modelCatalogFile: catalogFile, systemPrompt: systemPrompt, model: chosen)
+            var environment = environment
+            if let home {
+                let manager = FileManager.default
+                let folder = beside(".home")
+                let user = environment[home.variable].map { URL(fileURLWithPath: $0, isDirectory: true) }
+                    ?? URL(fileURLWithPath: environment["HOME"] ?? NSHomeDirectory(), isDirectory: true).appendingPathComponent(home.userDefault, isDirectory: true)
+                try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                for name in home.linked {
+                    let link = folder.appendingPathComponent(name)
+                    try? manager.removeItem(at: link)
+                    try manager.createSymbolicLink(at: link, withDestinationURL: user.appendingPathComponent(name))
+                }
+                environment[home.variable] = folder.path
+            }
+            return (arguments(schema: ProposalRequest.schema, strictSchemaFile: schemaFile, modelCatalogFile: catalogFile, systemPrompt: systemPrompt, model: chosen), environment)
         }
 
         /// A Codex model catalog holding only `model`, built from `modelCatalogEntry`.

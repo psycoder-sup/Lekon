@@ -210,6 +210,14 @@ for it like any other inbox item.
   Output that fails validation degrades to a question, per 0006.
 - The vendor manifest holds flags, models, and minimum versions, per 0006, so a
   policy change is a manifest edit.
+- Codex 0.172 always sends the user's global `$CODEX_HOME/AGENTS.md` to the
+  model, and no flag or config key turns that off. Lekon runs Codex with
+  `CODEX_HOME` set to its own folder beside the agent folder, so Codex keeps
+  its state there and never loads the user's global instructions or config.
+  That folder holds one symlink, `auth.json`, to the user's own
+  `~/.codex/auth.json`, so Codex still signs in as the user and refreshes the
+  user's own login. Lekon creates the link and never opens the file. It never
+  writes to the user's Codex or Claude folders.
 
 **Why.** 0007 deferred model calls because of vendor-policy exposure. For Claude
 that premise changed. Anthropic's legal page now has a section on running Claude

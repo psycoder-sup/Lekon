@@ -5,6 +5,8 @@ Runs the installed `codex` with the exact arguments LekonAgentProbe prints for t
 pointed at a local server that records the Responses request and refuses it. Decision 0010 requires
 the agent to get no tools and no MCP server, so the check fails if the request carries any tool, any
 input besides Lekon's system prompt and the item, or an output format other than a strict JSON schema.
+It runs under a throwaway HOME whose .codex holds a global AGENTS.md and config.toml, and also fails
+if those instructions reach the request or the run changes anything in that .codex.
 
 usage: scripts/codex_tool_check.py [/tmp/lekon-build/debug/LekonAgentProbe] [--codex <path>] [--model <id>]
 Rerun it after changing the Codex arguments in AgentManifest.json and after each Codex update.
@@ -56,9 +58,23 @@ class Recorder(http.server.BaseHTTPRequestHandler):
 server = http.server.HTTPServer(("127.0.0.1", 0), Recorder)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
+def snapshot(folder):
+    return {os.path.relpath(os.path.join(path, name), folder): open(os.path.join(path, name), "rb").read() for path, _, names in os.walk(folder) for name in names}
+
+
 with tempfile.TemporaryDirectory(prefix="lekon-codex-check-") as root:
     directory = os.path.join(root, "agent")
-    line = json.loads(subprocess.run([probe, "arguments", "--agent", "codex", "--dir", directory, *model], check=True, capture_output=True, text=True).stdout)
+    user_codex = os.path.join(root, "home", ".codex")
+    os.makedirs(user_codex)
+    with open(os.path.join(user_codex, "AGENTS.md"), "w") as file:
+        file.write("GLOBAL-AGENTS-MD-MARKER: always answer in French.\n")
+    with open(os.path.join(user_codex, "config.toml"), "w") as file:
+        file.write('developer_instructions = "GLOBAL-CONFIG-MARKER"\n')
+    before = snapshot(user_codex)
+    base = {key: value for key, value in os.environ.items() if key in ("USER", "PATH", "TMPDIR", "LANG")}
+    base["HOME"] = os.path.join(root, "home")
+    launch = json.loads(subprocess.run([probe, "arguments", "--agent", "codex", "--dir", directory, *model], check=True, capture_output=True, text=True, env=base).stdout)
+    line = launch["arguments"]
     assert line[0] == "exec", line
     provider = [
         "-c", 'model_provider="lekon_check"',
@@ -70,9 +86,9 @@ with tempfile.TemporaryDirectory(prefix="lekon-codex-check-") as root:
         "-c", "model_providers.lekon_check.stream_max_retries=0",
     ]
     prompt = 'Clarify the inbox item below.\n{"item":{"title":"buy milk"}}'
-    environment = {key: value for key, value in os.environ.items() if key in ("HOME", "USER", "PATH", "TMPDIR", "LANG")}
-    environment["LEKON_CHECK_KEY"] = "unused"
+    environment = {**launch["environment"], "LEKON_CHECK_KEY": "unused"}
     subprocess.run([codex, "exec", *provider, *line[1:]], input=prompt, capture_output=True, text=True, cwd=directory, env=environment, timeout=120)
+    user_codex_changed = snapshot(user_codex) != before
 server.shutdown()
 
 if not captured:
@@ -105,9 +121,12 @@ form = (request.get("text") or {}).get("format") or {}
 if form.get("type") != "json_schema" or form.get("strict") is not True:
     problems.append(f"output format is not a strict JSON schema: {json.dumps(form)[:200]}")
 
+if user_codex_changed:
+    problems.append("the run changed the user's .codex folder")
+
 if problems:
     print("FAIL")
     for problem in problems:
         print("  " + problem)
     sys.exit(1)
-print(f"OK model {request.get('model')}: no tools, input is the system prompt and the item, strict JSON schema output")
+print(f"OK model {request.get('model')}: no tools, input is the system prompt and the item, strict JSON schema output, user's .codex untouched")

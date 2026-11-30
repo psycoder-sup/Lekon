@@ -119,8 +119,8 @@ public actor ProposalEngine {
                 let manager = FileManager.default
                 try manager.createDirectory(at: configuration.workingDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configuration.workingDirectory.path)
-                let arguments = try backend.launchArguments(workingDirectory: configuration.workingDirectory, systemPrompt: configuration.manifest.systemPrompt, model: configuration.model)
-                launch = AgentLaunch(executable: url, arguments: arguments, workingDirectory: configuration.workingDirectory, environment: environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire)
+                let line = try backend.launch(workingDirectory: configuration.workingDirectory, systemPrompt: configuration.manifest.systemPrompt, model: configuration.model, environment: environment)
+                launch = AgentLaunch(executable: url, arguments: line.arguments, workingDirectory: configuration.workingDirectory, environment: line.environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire)
             } catch {
                 setAvailability(.notInstalled)
                 return .notInstalled

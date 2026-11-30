@@ -11,7 +11,7 @@ usage:
   LekonAgentProbe suggest --db <path> --draft <text> [--cold] [--warm-seconds <s>]
   LekonAgentProbe bench [--db <path>] --runs <n>
   LekonAgentProbe bench [--db <path>] --backlog <n> [--max-workers <n>] [--warm-seconds <s>] [--linger <s>]
-  LekonAgentProbe arguments --agent <claude_code|codex> --dir <agent folder> [--model <id>]
+  LekonAgentProbe arguments --agent <claude_code|codex> --dir <agent folder> [--model <id>]   (prints {"arguments", "environment"})
 """
 
 struct Options {
@@ -246,8 +246,9 @@ do {
         guard let kind = AgentKind(rawValue: options.required("--agent")), let backend = AgentManifest.bundled.backend(kind) else { fail("--agent needs claude_code or codex.") }
         let directory = URL(fileURLWithPath: options.required("--dir"), isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let line = try backend.launchArguments(workingDirectory: directory, systemPrompt: AgentManifest.bundled.systemPrompt, model: options.one("--model"))
-        print(String(decoding: try JSONSerialization.data(withJSONObject: line, options: [.withoutEscapingSlashes]), as: UTF8.self))
+        let environment = AgentEnvironment.withoutSecrets(AgentEnvironment.child(from: ProcessInfo.processInfo.environment))
+        let line = try backend.launch(workingDirectory: directory, systemPrompt: AgentManifest.bundled.systemPrompt, model: options.one("--model"), environment: environment)
+        print(String(decoding: try JSONSerialization.data(withJSONObject: ["arguments": line.arguments, "environment": line.environment], options: [.withoutEscapingSlashes, .sortedKeys]), as: UTF8.self))
     default: fail(usage)
     }
 } catch {
