@@ -11,6 +11,7 @@ usage:
   LekonAgentProbe suggest --db <path> --draft <text> [--cold] [--warm-seconds <s>]
   LekonAgentProbe bench [--db <path>] --runs <n>
   LekonAgentProbe bench [--db <path>] --backlog <n> [--max-workers <n>] [--warm-seconds <s>] [--linger <s>]
+  LekonAgentProbe arguments --agent <claude_code|codex> --dir <agent folder> [--model <id>]
 """
 
 struct Options {
@@ -241,6 +242,12 @@ do {
     case "propose": try await propose(options)
     case "suggest": try await suggest(options)
     case "bench": try await bench(options)
+    case "arguments":
+        guard let kind = AgentKind(rawValue: options.required("--agent")), let backend = AgentManifest.bundled.backend(kind) else { fail("--agent needs claude_code or codex.") }
+        let directory = URL(fileURLWithPath: options.required("--dir"), isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let line = try backend.launchArguments(workingDirectory: directory, systemPrompt: AgentManifest.bundled.systemPrompt, model: options.one("--model"))
+        print(String(decoding: try JSONSerialization.data(withJSONObject: line, options: [.withoutEscapingSlashes]), as: UTF8.self))
     default: fail(usage)
     }
 } catch {

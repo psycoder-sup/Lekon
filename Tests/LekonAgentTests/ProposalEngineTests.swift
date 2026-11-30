@@ -708,7 +708,7 @@ private func isClarify(_ body: ProposalBody?) -> Bool { if case .clarify = body 
         #expect(try await eventually(.milliseconds(200)) { harness.alivePids().isEmpty })
     }
 
-    @Test func codexRunsToolFreeWithTheChosenModelAndTheSchemaFile() async throws {
+    @Test func codexRunsToolFreeWithTheChosenModelTheSchemaFileAndAOneModelCatalog() async throws {
         let harness = try Harness(kind: .codex, model: "gpt-6.2-sol")
         let task = try harness.capture("call dentist")[0]
         await harness.engine.start()
@@ -731,8 +731,16 @@ private func isClarify(_ body: ProposalBody?) -> Bool { if case .clarify = body 
         }
         let schemaPath = try #require(value(after: "--output-schema"))
         #expect(try String(contentsOfFile: schemaPath, encoding: .utf8) == ProposalRequest.strictSchema)
-        let instructions = try #require(arguments.first { $0.hasPrefix("developer_instructions=") }).dropFirst("developer_instructions=".count)
-        #expect(try JSONDecoder().decode(String.self, from: Data(instructions.utf8)) == AgentManifest.bundled.systemPrompt)
+        #expect(arguments.contains("tools.experimental_request_user_input.enabled=false"))
+        let catalogPath = try #require(arguments.first { $0.hasPrefix("model_catalog_json=") }).dropFirst("model_catalog_json=".count)
+        let catalog = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: JSONDecoder().decode(String.self, from: Data(catalogPath.utf8))))) as? [String: Any])
+        let models = try #require(catalog["models"] as? [[String: Any]])
+        #expect(models.count == 1)
+        #expect(models.first?["slug"] as? String == "gpt-6.2-sol")
+        #expect(models.first?["tool_mode"] as? String == "direct")
+        #expect(models.first?["shell_type"] as? String == "disabled")
+        #expect((models.first?["experimental_supported_tools"] as? [Any])?.isEmpty == true)
+        #expect(models.first?["base_instructions"] as? String == AgentManifest.bundled.systemPrompt)
         #expect(try FileManager.default.contentsOfDirectory(atPath: harness.workingDirectory.path).isEmpty)
     }
 

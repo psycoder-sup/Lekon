@@ -27,18 +27,41 @@ public struct AgentManifest: Decodable, Sendable {
         public var model: String
         public var signedOutPatterns: [String]
         public var arguments: [String]
+        /// Codex takes each model's tools from its model catalog, which its `--disable` flags do not fully reach. `{model_catalog_toml}` points it at a catalog of one entry, this one, for the chosen model.
+        public var modelCatalogEntry: JSONValue?
 
-        /// A nil model keeps the manifest's default. `{strict_schema_file}` is for a CLI that reads `ProposalRequest.strictSchema` from a path, and `{system_prompt_toml}` for one that takes the prompt as a `-c key=value` TOML string.
-        public func arguments(schema: String, strictSchemaFile: URL? = nil, systemPrompt: String, model chosen: String? = nil) -> [String] {
+        /// A nil model keeps the manifest's default. `{strict_schema_file}` is for a CLI that reads `ProposalRequest.strictSchema` from a path, and `{model_catalog_toml}` for one that reads `modelCatalog` from a path given as a `-c key=value` TOML string.
+        public func arguments(schema: String, strictSchemaFile: URL? = nil, modelCatalogFile: URL? = nil, systemPrompt: String, model chosen: String? = nil) -> [String] {
             arguments.map { argument in
                 switch argument {
                 case "{model}": chosen ?? model
                 case "{schema}": schema
                 case "{strict_schema_file}": strictSchemaFile?.path ?? ""
                 case "{system_prompt}": systemPrompt
-                default: argument.replacingOccurrences(of: "{system_prompt_toml}", with: Self.tomlString(systemPrompt))
+                default: argument.replacingOccurrences(of: "{model_catalog_toml}", with: Self.tomlString(modelCatalogFile?.path ?? ""))
                 }
             }
+        }
+
+        /// The arguments for an agent that runs in `workingDirectory`, after writing the files they name beside that folder, so the folder the agent runs in stays empty.
+        public func launchArguments(workingDirectory: URL, systemPrompt: String, model chosen: String? = nil) throws -> [String] {
+            func beside(_ suffix: String) -> URL { workingDirectory.deletingLastPathComponent().appendingPathComponent(workingDirectory.lastPathComponent + suffix) }
+            let schemaFile = arguments.contains("{strict_schema_file}") ? beside(".schema.json") : nil
+            let catalogFile = arguments.contains { $0.contains("{model_catalog_toml}") } ? beside(".models.json") : nil
+            if let schemaFile { try Data(ProposalRequest.strictSchema.utf8).write(to: schemaFile, options: .atomic) }
+            if let catalogFile { try modelCatalog(model: chosen ?? model, systemPrompt: systemPrompt).write(to: catalogFile, options: .atomic) }
+            return arguments(schema: ProposalRequest.schema, strictSchemaFile: schemaFile, modelCatalogFile: catalogFile, systemPrompt: systemPrompt, model: chosen)
+        }
+
+        /// A Codex model catalog holding only `model`, built from `modelCatalogEntry`.
+        public func modelCatalog(model: String, systemPrompt: String) throws -> Data {
+            guard case .object(var fields) = modelCatalogEntry else { throw CocoaError(.coderValueNotFound) }
+            fields["slug"] = .string(model)
+            fields["display_name"] = .string(model)
+            fields["base_instructions"] = .string(systemPrompt)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return try encoder.encode(JSONValue.object(["models": .array([.object(fields)])]))
         }
 
         /// A JSON string literal without escaped slashes is also a TOML basic string.
@@ -160,6 +183,33 @@ public enum AgentBinary {
             return String(decoding: data, as: UTF8.self)
         } onCancel: {
             child.signalGroup(SIGKILL)
+        }
+    }
+}
+
+/// Any JSON value, for manifest fields Lekon hands to a vendor CLI without modelling them.
+public indirect enum JSONValue: Codable, Equatable, Sendable {
+    case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null }
+        else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(String.self) { self = .string(value) }
+        else if let value = try? container.decode([JSONValue].self) { self = .array(value) }
+        else { self = .object(try container.decode([String: JSONValue].self)) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .number(let value): value.rounded() == value && abs(value) < 1e15 ? try container.encode(Int64(value)) : try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
         }
     }
 }
