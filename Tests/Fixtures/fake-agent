@@ -58,7 +58,7 @@ def result(**fields):
     emit({"type": "result", "subtype": "success", "is_error": False, **fields})
 
 
-note("spawn", arguments=sys.argv[1:], cwd=os.getcwd(), environment=sorted(os.environ.keys()))
+note("spawn", arguments=sys.argv[1:], cwd=os.getcwd(), environment=sorted(os.environ.keys()), codexHome=os.environ.get("CODEX_HOME"))
 scenario = os.environ.get("FAKE_AGENT_SCENARIO", "ok")
 marker = os.environ.get("FAKE_AGENT_STATE")
 if scenario in ("rate_limited", "crash") and marker:

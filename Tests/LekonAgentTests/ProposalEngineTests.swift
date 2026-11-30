@@ -15,6 +15,7 @@ private struct LogLine: Decodable {
     var cwd: String?
     var at: Double?
     var environment: [String]?
+    var codexHome: String?
     var helper: Int32?
 }
 
@@ -753,6 +754,31 @@ private func isClarify(_ body: ProposalBody?) -> Bool { if case .clarify = body 
         #expect(properties["kind"]?["type"] as? String == "string")
         #expect(properties["note"]?["type"] as? [String] == ["string", "null"])
         #expect((properties["disposition"]?["enum"] as? [Any])?.contains { $0 is NSNull } == true)
+    }
+
+    @Test func codexRunsInItsOwnHomeWithTheUsersSignInAndNeverTouchesTheUsersCodexFolder() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-codex-home-\(UUID().uuidString)")
+        let userCodex = home.appendingPathComponent(".codex")
+        try FileManager.default.createDirectory(at: userCodex, withIntermediateDirectories: true)
+        for (name, text) in ["AGENTS.md": "Always answer in French.", "config.toml": "model = \"other\"", "auth.json": "{}"] {
+            try Data(text.utf8).write(to: userCodex.appendingPathComponent(name))
+        }
+        func snapshot() throws -> [String: Data] {
+            try Dictionary(uniqueKeysWithValues: FileManager.default.contentsOfDirectory(atPath: userCodex.path).map { ($0, try Data(contentsOf: userCodex.appendingPathComponent($0))) })
+        }
+        let before = try snapshot()
+        let harness = try Harness(environment: ["HOME": home.path], kind: .codex)
+        let task = try harness.capture("call dentist")[0]
+        await harness.engine.start()
+        await harness.engine.enqueue(task.id)
+        _ = try await harness.stored(1)
+        await harness.engine.stop()
+        let codexHome = try #require(harness.lines("spawn").first?.codexHome)
+        #expect(!codexHome.hasPrefix(userCodex.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: codexHome) == ["auth.json"])
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: codexHome + "/auth.json") == userCodex.appendingPathComponent("auth.json").path)
+        #expect(try snapshot() == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: harness.workingDirectory.path).isEmpty)
     }
 
     @Test func codexWithoutAChosenModelRunsTheManifestDefault() async throws {
