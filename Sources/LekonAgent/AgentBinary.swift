@@ -19,10 +19,11 @@ public struct AgentManifest: Decodable, Sendable {
         public var arguments: [String]
         public var systemPrompt: String
 
-        public func arguments(schema: String) -> [String] {
+        /// A nil model keeps the manifest's default.
+        public func arguments(schema: String, model chosen: String? = nil) -> [String] {
             arguments.map { argument in
                 switch argument {
-                case "{model}": model
+                case "{model}": chosen ?? model
                 case "{schema}": schema
                 case "{system_prompt}": systemPrompt
                 default: argument

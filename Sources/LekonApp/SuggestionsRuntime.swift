@@ -31,6 +31,7 @@ final class SuggestionsRuntime: ObservableObject {
         var configuration = ProposalEngine.Configuration(binaryOverride: preferences.pathOverride ?? AgentBinary.environmentOverride)
         if let directory = InstanceScope.current.agentDirectory { configuration.workingDirectory = directory }
         configuration.maxWorkers = preferences.maxWorkers
+        configuration.model = preferences.model
         return configuration
     }
 

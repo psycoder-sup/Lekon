@@ -43,6 +43,21 @@ private func defaults() -> UserDefaults {
         #expect(SuggestionsPreferences.workerRange == 1...5)
     }
 
+    @Test func eachAgentKeepsItsOwnModelAndUnknownIdsReadAsDefault() {
+        let store = defaults()
+        store.set(true, forKey: SuggestionsPreferences.noticeKey)
+        store.set("claude_code", forKey: SuggestionsPreferences.choiceKey)
+        #expect(SuggestionsPreferences.load(from: store).model == nil)
+        store.set("opus", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        #expect(SuggestionsPreferences.load(from: store).model == "opus")
+        store.set("gpt-5", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        #expect(SuggestionsPreferences.load(from: store).model == nil)
+        store.set("opus", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        store.set("claude_code", forKey: SuggestionsPreferences.choiceKey)
+        store.set(false, forKey: SuggestionsPreferences.noticeKey)
+        #expect(SuggestionsPreferences.load(from: store).model == nil)
+    }
+
     @Test func blankPathIsNoOverride() {
         let store = defaults()
         store.set("  ", forKey: SuggestionsPreferences.pathKey)
@@ -143,7 +158,7 @@ private func defaults() -> UserDefaults {
 
 private let fakeAgent = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/fake-agent")
 
-private struct SpawnLine: Decodable { var event: String; var pid: Int32 }
+private struct SpawnLine: Decodable { var event: String; var pid: Int32; var arguments: [String]? }
 
 @MainActor
 private struct Rig {
@@ -160,18 +175,24 @@ private struct Rig {
         self.store = store
         self.log = log
         runtime = SuggestionsRuntime(store: { store }, configuration: { preferences in
-            var configuration = ProposalEngine.Configuration(binaryOverride: binary, workingDirectory: directory.appendingPathComponent("agent"))
+            var configuration = SuggestionsRuntime.defaultConfiguration(preferences)
+            configuration.binaryOverride = binary
+            configuration.workingDirectory = directory.appendingPathComponent("agent")
             configuration.environment.merge(["FAKE_AGENT_SCENARIO": scenario, "FAKE_AGENT_LOG": log.path, "FAKE_AGENT_STATE": directory.appendingPathComponent("marker").path]) { $1 }
             configuration.environment.merge(extraEnvironment) { $1 }
-            configuration.maxWorkers = preferences.maxWorkers
             return configuration
         })
     }
 
-    func alivePids() -> Set<Int32> {
+    private func spawns() -> [SpawnLine] {
         guard let text = try? String(contentsOf: log, encoding: .utf8) else { return [] }
-        let pids = text.split(separator: "\n").compactMap { try? JSONDecoder().decode(SpawnLine.self, from: Data($0.utf8)) }.filter { $0.event == "spawn" }.map(\.pid)
-        return Set(pids.filter { kill($0, 0) == 0 })
+        return text.split(separator: "\n").compactMap { try? JSONDecoder().decode(SpawnLine.self, from: Data($0.utf8)) }.filter { $0.event == "spawn" }
+    }
+
+    func alivePids() -> Set<Int32> { Set(spawns().map(\.pid).filter { kill($0, 0) == 0 }) }
+
+    func spawnedModels() -> [String] {
+        spawns().compactMap { line in line.arguments.flatMap { arguments in arguments.firstIndex(of: "--model").map { arguments[$0 + 1] } } }
     }
 }
 
@@ -192,6 +213,20 @@ private func on(_ workers: Int = 3) -> SuggestionsPreferences { SuggestionsPrefe
         await rig.runtime.apply(on())
         #expect(rig.runtime.availability == .ready(fakeAgent, version: "2.1.400"))
         #expect(await eventually(.seconds(3)) { !rig.alivePids().isEmpty })
+        await rig.runtime.apply(SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: 3))
+    }
+
+    @Test func theModelChosenInSettingsIsTheModelTheAgentRunsWith() async throws {
+        let rig = try Rig()
+        let settings = defaults()
+        settings.set(true, forKey: SuggestionsPreferences.noticeKey)
+        settings.set(SuggestionsChoice.claudeCode.rawValue, forKey: SuggestionsPreferences.choiceKey)
+        settings.set("sonnet", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        await rig.runtime.apply(.load(from: settings))
+        #expect(await eventually(.seconds(3)) { rig.spawnedModels() == ["sonnet"] })
+        settings.set("", forKey: SuggestionsPreferences.modelKey(.claudeCode))
+        await rig.runtime.apply(.load(from: settings))
+        #expect(await eventually(.seconds(3)) { rig.spawnedModels() == ["sonnet", "haiku"] })
         await rig.runtime.apply(SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: 3))
     }
 

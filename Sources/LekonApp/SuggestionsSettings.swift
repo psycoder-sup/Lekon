@@ -32,6 +32,24 @@ enum SuggestionsChoice: String, CaseIterable, Identifiable, Sendable {
 
     var isSelectable: Bool { self != .codex }
     var note: String? { self == .codex ? "Coming soon" : nil }
+
+    /// The models offered for this agent. An empty id runs the manifest's default.
+    var models: [ModelOption] {
+        switch self {
+        case .off, .codex: []
+        case .claudeCode: [
+            ModelOption(id: "", label: "Default (\(AgentManifest.bundled.backend(.claudeCode)?.model.capitalized ?? "CLI"))"),
+            ModelOption(id: "sonnet", label: "Sonnet"),
+            ModelOption(id: "opus", label: "Opus"),
+            ModelOption(id: "fable", label: "Fable"),
+        ]
+        }
+    }
+}
+
+struct ModelOption: Identifiable, Hashable, Sendable {
+    var id: String
+    var label: String
 }
 
 struct SuggestionsPreferences: Equatable, Sendable {
@@ -43,6 +61,16 @@ struct SuggestionsPreferences: Equatable, Sendable {
     var choice: SuggestionsChoice
     var pathOverride: URL?
     var maxWorkers: Int
+    /// Nil runs the agent's default model.
+    var model: String? = nil
+
+    /// Each agent keeps its own model, so switching agents never carries a model id to a CLI that does not know it.
+    static func modelKey(_ choice: SuggestionsChoice) -> String { "suggestionsModel.\(choice.rawValue)" }
+
+    static func model(for choice: SuggestionsChoice, in defaults: UserDefaults) -> String? {
+        let stored = defaults.string(forKey: modelKey(choice)) ?? ""
+        return choice.models.contains { $0.id == stored } && !stored.isEmpty ? stored : nil
+    }
 
     static var workerRange: ClosedRange<Int> {
         let pool = AgentManifest.bundled.pool
@@ -59,7 +87,7 @@ struct SuggestionsPreferences: Equatable, Sendable {
         let choice = stored.isSelectable && defaults.bool(forKey: noticeKey) ? stored : .off
         let path = (defaults.string(forKey: pathKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let workers = defaults.object(forKey: maxWorkersKey) == nil ? defaultWorkers : clampWorkers(defaults.integer(forKey: maxWorkersKey))
-        return SuggestionsPreferences(choice: choice, pathOverride: path.isEmpty ? nil : URL(fileURLWithPath: path), maxWorkers: workers)
+        return SuggestionsPreferences(choice: choice, pathOverride: path.isEmpty ? nil : URL(fileURLWithPath: path), maxWorkers: workers, model: model(for: choice, in: defaults))
     }
 
     static func workersNote(_ workers: Int) -> String {

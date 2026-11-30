@@ -8,6 +8,7 @@ struct SuggestionsSettingsView: View {
     @AppStorage(SuggestionsPreferences.pathKey, store: InstanceScope.current.defaults) private var pathOverride = ""
     @AppStorage(SuggestionsPreferences.maxWorkersKey, store: InstanceScope.current.defaults) private var maxWorkers = SuggestionsPreferences.defaultWorkers
     @AppStorage(SuggestionsPreferences.noticeKey, store: InstanceScope.current.defaults) private var noticeAccepted = false
+    @AppStorage(SuggestionsPreferences.modelKey(.claudeCode), store: InstanceScope.current.defaults) private var claudeModel = ""
     @State private var pendingChoice: SuggestionsChoice?
 
     private var choice: SuggestionsChoice {
@@ -30,7 +31,13 @@ struct SuggestionsSettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("suggestions.choice")
-                    if choice == .claudeCode { Text("Uses your installed Claude Code.").foregroundStyle(.secondary) }
+                    if choice == .claudeCode {
+                        Text("Uses your installed Claude Code.").foregroundStyle(.secondary)
+                        Picker("Model", selection: $claudeModel) {
+                            ForEach(choice.models) { Text($0.label).tag($0.id) }
+                        }
+                        .accessibilityIdentifier("suggestions.model")
+                    }
                 }
                 if let pending = pendingChoice { notice(for: pending) }
                 if choice.kind != nil { agentSection }
@@ -43,6 +50,7 @@ struct SuggestionsSettingsView: View {
         .frame(width: 520, height: 520)
         .onChange(of: choiceRaw) { _, _ in reapply() }
         .onChange(of: pathOverride) { _, _ in reapply() }
+        .onChange(of: claudeModel) { _, _ in reapply() }
         .onChange(of: maxWorkers) { _, value in
             let clamped = SuggestionsPreferences.clampWorkers(value)
             if clamped != value { maxWorkers = clamped }

@@ -4,6 +4,8 @@ import LekonCore
 public actor ProposalEngine {
     public struct Configuration: Sendable {
         public var kind: AgentKind = .claudeCode
+        /// The model the agent runs with. Nil keeps the manifest backend's default.
+        public var model: String?
         public var manifest: AgentManifest
         public var binaryOverride: URL?
         public var workingDirectory: URL
@@ -117,7 +119,7 @@ public actor ProposalEngine {
                 let manager = FileManager.default
                 try manager.createDirectory(at: configuration.workingDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configuration.workingDirectory.path)
-                launch = AgentLaunch(executable: url, arguments: backend.arguments(schema: ProposalRequest.schema), workingDirectory: configuration.workingDirectory, environment: environment, signedOutPatterns: backend.signedOutPatterns)
+                launch = AgentLaunch(executable: url, arguments: backend.arguments(schema: ProposalRequest.schema, model: configuration.model), workingDirectory: configuration.workingDirectory, environment: environment, signedOutPatterns: backend.signedOutPatterns)
             } catch {
                 setAvailability(.notInstalled)
                 return .notInstalled
@@ -282,7 +284,7 @@ public actor ProposalEngine {
         let result = await session.run(request.message, timeout: configuration.requestTimeout)
         let answered = Date()
         finish(taskId, on: id)
-        let model = result.model ?? configuration.manifest.backend(configuration.kind)?.model ?? ""
+        let model = result.model ?? configuration.model ?? configuration.manifest.backend(configuration.kind)?.model ?? ""
         let timing = Timing(enqueued: enqueuedAt[taskId] ?? dispatched, workerSpawned: session.spawnedAt, dispatched: dispatched, answered: answered, stored: answered)
         switch result.outcome {
         case .answered(let data):
