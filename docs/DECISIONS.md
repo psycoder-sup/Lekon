@@ -210,6 +210,25 @@ for it like any other inbox item.
   Output that fails validation degrades to a question, per 0006.
 - The vendor manifest holds flags, models, and minimum versions, per 0006, so a
   policy change is a manifest edit.
+- Codex 0.172 always sends the user's global `$CODEX_HOME/AGENTS.md` to the
+  model, and no flag or config key turns that off. Lekon runs Codex with
+  `CODEX_HOME` set to its own folder beside the agent folder, so Codex keeps
+  its state there and never loads the user's global instructions or config.
+  That folder and the agent folder Codex runs in outlive one run, and Codex
+  reads `AGENTS.md` from both, so before every launch Lekon removes `AGENTS.md`
+  and `AGENTS.override.md` from them, and it refuses either folder when it is
+  a symlink. It holds one symlink, `auth.json`, to the user's own
+  `~/.codex/auth.json`, so Codex still signs in as the user. Lekon creates the
+  link and never opens the file. When the login needs a refresh, Codex writes
+  the new tokens through that link into `~/.codex/auth.json` and takes
+  `~/.codex/auth.json.lock`, as it does in any run; the owner accepted this on
+  2026-12-01. Lekon itself never adds to the user's global instruction files.
+- Claude Code adds its auto-memory file for the agent folder,
+  `~/.claude/projects/<folder>/memory/MEMORY.md`, to the request as user
+  instructions, even with `--setting-sources ""`. Lekon runs `claude` with
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so it reads no memory.
+  `scripts/claude_memory_check.py` and `scripts/codex_tool_check.py` check
+  that no planted instruction file reaches a request.
 
 **Why.** 0007 deferred model calls because of vendor-policy exposure. For Claude
 that premise changed. Anthropic's legal page now has a section on running Claude
