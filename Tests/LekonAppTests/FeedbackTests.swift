@@ -1,0 +1,100 @@
+import Foundation
+import Testing
+@testable import LekonApp
+
+@Suite struct FeedbackTests {
+    @Test func redactionRemovesCredentialsEmailsAndTheHomeFolderName() {
+        let raw = """
+        open /Users/alice/Library/Lekon/db.sqlite failed
+        token=ghp_abcdefghijklmnopqrstuvwxyz0123 and github_pat_11ABCDEFG0123456789_abcdefghij
+        Authorization: Bearer abc.def-ghi_jkl key sk-ant-api03-abcdefghijklmnop
+        mail alice@example.com, "api_key": "s3cr3t"
+        """
+        let clean = FeedbackRedaction.redact(raw)
+        for leaked in ["alice", "ghp_", "github_pat_", "abc.def-ghi_jkl", "sk-ant", "s3cr3t", "example.com"] {
+            #expect(!clean.contains(leaked), "\(leaked) survived: \(clean)")
+        }
+        #expect(clean.contains("open ~/Library/Lekon/db.sqlite failed"))
+    }
+
+    @Test func theBodyCarriesTheDescriptionContextScreenshotAndLogs() {
+        let report = FeedbackReport(title: "Crash", details: "It crashed.", facts: [.init(name: "Screen", value: "Today | x")], logs: ["first", "second"])
+        let body = report.body(screenshot: "https://example.com/s.png")
+        #expect(body.hasPrefix("It crashed.\n"))
+        #expect(body.contains("| Screen | Today \\| x |"))
+        #expect(body.contains("![Screenshot](https://example.com/s.png)"))
+        #expect(body.contains("Recent logs (2 lines)") && body.contains("first\nsecond"))
+        #expect(!report.body(screenshot: nil).contains("Screenshot"))
+        #expect(FeedbackReport(title: "t", details: "", facts: [], logs: []).body(screenshot: nil).contains("No log entries"))
+    }
+
+    @Test func anOversizedLogKeepsTheNewestLinesUnderGitHubsLimit() {
+        let logs = (0..<5000).map { "line \($0) " + String(repeating: "x", count: 40) }
+        let body = FeedbackReport(title: "t", details: "d", facts: [], logs: logs).body(screenshot: nil)
+        #expect(body.count <= FeedbackReport.bodyLimit)
+        #expect(body.contains("line 4999 "))
+        #expect(!body.contains("line 0 "))
+        #expect(body.contains("older lines left out"))
+    }
+
+    @Test func onlyASignedInGhOffersFeedback() async throws {
+        let folder = try Self.folder()
+        #expect(await GitHubCLI.connected(gh: try Self.script(in: folder, "exit 0")) != nil)
+        #expect(await GitHubCLI.connected(gh: try Self.script(in: folder, "echo 'You are not logged into any GitHub hosts.' >&2; exit 1")) == nil)
+        #expect(await GitHubCLI.connected(gh: folder.appendingPathComponent("missing")) == nil)
+    }
+
+    @Test func anIssueIsFiledOnLekonsRepositoryWithTheBody() async throws {
+        let folder = try Self.folder()
+        let gh = try Self.script(in: folder, """
+        printf '%s\\n' "$@" > "\(folder.path)/args"
+        while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "\(folder.path)/body"; shift; done
+        echo https://github.com/psycoder-sup/Lekon/issues/42
+        """)
+        let url = try await GitHubCLI(gh: gh, git: nil).createIssue(title: "Title here", body: "Body here")
+        #expect(url.absoluteString == "https://github.com/psycoder-sup/Lekon/issues/42")
+        let args = try String(contentsOf: folder.appendingPathComponent("args"), encoding: .utf8).split(separator: "\n").map(String.init)
+        #expect(Array(args.prefix(6)) == ["issue", "create", "--repo", "psycoder-sup/Lekon", "--title", "Title here"])
+        #expect(try String(contentsOf: folder.appendingPathComponent("body"), encoding: .utf8) == "Body here")
+    }
+
+    @Test func aFailedIssueReportsGhsRedactedReason() async throws {
+        let folder = try Self.folder()
+        let gh = try Self.script(in: folder, "echo 'HTTP 403 for /Users/alice token=ghp_abcdefghijklmnopqrstuvwxyz0123' >&2; exit 1")
+        await #expect(throws: CommandFailure(message: "HTTP 403 for ~ token=<redacted>")) {
+            try await GitHubCLI(gh: gh, git: nil).createIssue(title: "t", body: "b")
+        }
+    }
+
+    @Test func aScreenshotIsPushedIntoANewGistAndItsRawAddressReturned() async throws {
+        let folder = try Self.folder()
+        let gist = folder.appendingPathComponent("gist.git")
+        let git = try #require(await GitHubCLI.findGit())
+        #expect(try await GitHubCLI.run(git, ["init", "--quiet", "--bare", gist.path]).status == 0)
+        let gh = try Self.script(in: folder, """
+        case "$1 $2" in
+          "gist create") echo https://gist.github.com/someone/abc123 ;;
+          "api gists/abc123") case "$4" in .git_push_url) echo '\(gist.path)' ;; *) echo https://gist.githubusercontent.com/someone/abc123/raw/sha/screenshot.png ;; esac ;;
+          *) exit 9 ;;
+        esac
+        """)
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3])
+        let url = try await GitHubCLI(gh: gh, git: git).uploadScreenshot(png)
+        #expect(url.absoluteString == "https://gist.githubusercontent.com/someone/abc123/raw/sha/screenshot.png")
+        let pushed = try await GitHubCLI.run(git, ["--git-dir", gist.path, "cat-file", "-s", "HEAD:screenshot.png"])
+        #expect(pushed.status == 0 && pushed.output.trimmingCharacters(in: .whitespacesAndNewlines) == "\(png.count)")
+    }
+
+    private static func folder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-feedback-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    private static func script(in folder: URL, _ body: String) throws -> URL {
+        let url = folder.appendingPathComponent("gh-\(UUID().uuidString)")
+        try Data("#!/bin/sh\n\(body)\n".utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+}
