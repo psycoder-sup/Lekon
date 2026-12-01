@@ -19,6 +19,9 @@ struct MainView: View {
     @State private var editedTask: EditedTask?
     @State private var showCapture = false
     @State private var search = ""
+    @StateObject private var feedback = FeedbackAvailability()
+    /// Holds the `gh` it opened with, so a recheck while the form is open cannot empty it.
+    @State private var feedbackForm: (github: GitHubCLI, snapshot: FeedbackSnapshot)?
     private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -69,9 +72,19 @@ struct MainView: View {
             .toolbar {
                 ToolbarItem { Button { showCapture = true } label: { Label("Capture", systemImage: "plus") }.help("Capture to Inbox (⌘N)") }
                 ToolbarItem { Button { model.reload() } label: { Label("Refresh", systemImage: "arrow.clockwise") } }
+                if let github = feedback.github {
+                    ToolbarItem {
+                        Button { openFeedback(github) } label: { Label("Send Feedback", systemImage: "exclamationmark.bubble") }
+                            .help("Send feedback as a GitHub issue")
+                            .accessibilityIdentifier("toolbar.feedback")
+                    }
+                }
             }
         }
         .sheet(item: $editedTask) { edited in TaskEditor(model: model, task: edited.task, proposal: edited.proposal) }
+        .sheet(isPresented: Binding(get: { feedbackForm != nil }, set: { if !$0 { feedbackForm = nil } })) {
+            if let form = feedbackForm { FeedbackView(github: form.github, snapshot: form.snapshot) { feedbackForm = nil } }
+        }
         .sheet(isPresented: $showCapture) { CaptureView(model: model) { showCapture = false }.padding(24).frame(width: 470) }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: .e2eNavigate)) { note in
@@ -82,7 +95,28 @@ struct MainView: View {
         .onAppear(perform: takeRequestedDestination)
         .onChange(of: model.requestedDestination) { takeRequestedDestination() }
         .onReceive(timer) { _ in if NSApp.isActive { model.reload() } }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.reload() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.reload(); feedback.refresh() }
+        .onAppear { feedback.refresh() }
+    }
+
+    /// The window is captured before the sheet covers it. A click makes it key; the lookup by id covers an e2e instance that never activates.
+    private func openFeedback(_ github: GitHubCLI) {
+        let window = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.hasPrefix(LekonApplication.mainWindowID + "-") == true }
+        feedbackForm = (github, .capture(model: model, screen: screenName, window: window))
+    }
+
+    /// Names the view, never the user's own project or context titles, since the issue is public.
+    private var screenName: String {
+        let view = switch destination ?? .today {
+        case .today: "Today"
+        case .status(let status): "List: \(status.label)"
+        case .search: "Search"
+        case .projects: "Manage projects"
+        case .contexts: "Manage contexts"
+        case .project: "Project"
+        case .context: "Context"
+        }
+        return editedTask == nil ? view : view + ", task editor open"
     }
 
     private func navigate(to name: String) {

@@ -6,7 +6,7 @@ import LekonCore
 final class SuggestionsRuntime: ObservableObject {
     static let sample = "call dentist about cleaning next week"
 
-    @Published private(set) var availability: AgentAvailability?
+    @Published private(set) var availability: AgentAvailability? { didSet { if let availability, availability != oldValue { LekonLog.app.notice("suggestions: \(String(describing: availability), privacy: .public)") } } }
     @Published private(set) var test: SuggestionsTestState = .idle
     @Published private(set) var isRunning = false
 

@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var replied = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        LekonLog.app.notice("Lekon \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown", privacy: .public) launched")
         InstanceScope.recordPid(environment: ProcessInfo.processInfo.environment, scope: InstanceScope.current)
         if let policy = InstanceScope.current.launchActivationPolicy { NSApp.setActivationPolicy(policy) }
     }
@@ -143,10 +144,10 @@ final class AppModel: ObservableObject {
     /// Tasks whose status is next action, the number the sidebar shows. Kept apart from `tasks` so the notch's poll can refresh it without a full reload.
     @Published private(set) var nextActionCount = 0
     @Published var availableContexts: Set<String> = [] { didSet { reload() } }
-    @Published var error: String?
+    @Published var error: String? { didSet { if let error, error != oldValue { LekonLog.app.error("\(error, privacy: .public)") } } }
     @Published var captureTitle = ""
     @Published var captureNotes = ""
-    @Published var captureError: String?
+    @Published var captureError: String? { didSet { if let captureError, captureError != oldValue { LekonLog.app.error("capture: \(captureError, privacy: .public)") } } }
     /// A sidebar destination asked for from outside the main window, such as a Glance tile. MainView takes it and clears it.
     @Published var requestedDestination: String?
     private var store: LekonStore?
