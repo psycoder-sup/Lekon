@@ -127,8 +127,10 @@ struct TodayTaskList: View {
                     Spacer()
                     Text("\(focus.waiting) waiting · \(focus.scheduled) scheduled").font(.caption2).foregroundStyle(.secondary)
                 }.padding(.top, 4)
-                if focus.next.isEmpty {
+                if focus.stalled {
                     Text("No next action").foregroundStyle(ProjectMark.stalledText).padding(.vertical, 2)
+                } else if focus.next.isEmpty {
+                    Text("No other next actions").foregroundStyle(.secondary).padding(.vertical, 2)
                 }
                 rows(focus.next)
                 if focus.moreNext > 0 {

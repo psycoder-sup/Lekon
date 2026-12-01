@@ -8,16 +8,7 @@ struct NotchProjects: Equatable, Sendable {
     var tasks: [LekonTask] = []
 
     nonisolated static func load(_ store: LekonStore) throws -> NotchProjects {
-        var tasks: [LekonTask] = []
-        for status in [TaskStatus.nextAction, .waitingFor, .scheduled] {
-            var query = TaskQuery(status: status, limit: 500)
-            repeat {
-                let page = try store.list(query)
-                tasks.append(contentsOf: page.items)
-                query.cursor = page.nextCursor
-            } while query.cursor != nil
-        }
-        return NotchProjects(projects: try store.projects(), tasks: tasks)
+        NotchProjects(projects: try store.projects(), tasks: try store.tasks(with: [.nextAction, .waitingFor, .scheduled]))
     }
 }
 
@@ -44,6 +35,8 @@ struct NotchFocus: Equatable {
     var today: [LekonTask] = []
     var next: [LekonTask] = []
     var moreNext = 0
+    /// No next action at all, counting ones already in Today; only then is the project stalled.
+    var stalled = false
     var waiting = 0
     var scheduled = 0
 
@@ -57,7 +50,9 @@ struct NotchFocus: Equatable {
         today = ((snapshot?.must ?? []) + (snapshot?.committed ?? [])).filter { $0.project == id }
         // A next action already in Today shows once, under Today.
         let inToday = Set(today.map(\.id))
-        let mine = next.filter { $0.project == id && !inToday.contains($0.id) }
+        let all = next.filter { $0.project == id }
+        stalled = all.isEmpty
+        let mine = all.filter { !inToday.contains($0.id) }
         self.next = Array(mine.prefix(Self.shownNextActions))
         moreNext = max(0, mine.count - Self.shownNextActions)
         waiting = loaded.tasks.count { $0.project == id && $0.status == .waitingFor }
@@ -73,23 +68,23 @@ struct ProjectMark: View {
     enum Shape: CaseIterable { case circle, square, triangle, half, diamond }
 
     /// Every colour reads on the black notch and on the selected chip's parchment.
-    static let colors: [Color] = [0xD2713F, 0x7FA68A, 0xD9A84E, 0x8593C2, 0xB08562].map { Color(hex: $0) }
+    nonisolated static let colors: [Color] = [0xD2713F, 0x7FA68A, 0xD9A84E, 0x8593C2, 0xB08562].map { Color(hex: $0) }
     static let stalledText = Color(hex: 0xE89A6C)
 
     let slot: Int
     var size: CGFloat = 8
 
-    static var slotCount: Int { Shape.allCases.count * colors.count }
+    nonisolated static var slotCount: Int { Shape.allCases.count * colors.count }
 
     /// FNV-1a over the id's UTF-8, because `hashValue` changes every launch.
-    static func slot(for id: String) -> Int {
+    nonisolated static func slot(for id: String) -> Int {
         let hash = id.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
         return Int(hash % UInt64(slotCount))
     }
 
     /// Each id's hashed slot, moved on to the next free one when another open project holds it, so marks in
     /// the switcher never repeat until all 25 are used. The step changes both shape and colour.
-    static func slots(for ids: [String]) -> [String: Int] {
+    nonisolated static func slots(for ids: [String]) -> [String: Int] {
         var taken = Set<Int>(), slots: [String: Int] = [:]
         for id in ids.sorted() {
             var slot = slot(for: id)

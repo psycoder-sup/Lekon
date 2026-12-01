@@ -108,4 +108,57 @@ import LekonCore
         let many = (0..<30).map { "project-\($0)" }
         #expect(Set(ProjectMark.slots(for: many).values).count == ProjectMark.slotCount)
     }
+
+    /// Committing a project's only next action to Today leaves nothing to list under Next actions, but the
+    /// project still has one, so it is not stalled. A project with none at all is.
+    @Test func aNextActionCommittedToTodayDoesNotStallItsProject() throws {
+        let store = try LekonStore.open(databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent("lekon-stall-\(UUID().uuidString)/db.sqlite"), origin: "tests")
+        let ship = try store.clarify(store.capture(Capture(title: "Ship it")).id, as: Clarification(disposition: .nextAction, project: .create("Release")))
+        _ = try store.clarify(store.capture(Capture(title: "File the return")).id, as: Clarification(disposition: .waitingFor("accountant"), project: .create("Taxes")))
+        _ = try store.commitToday(ship.id)
+        let loaded = try NotchProjects.load(store), today = try store.today()
+
+        let release = NotchFocus(loaded, today: today, focus: try #require(ship.project))
+        #expect(release.today.map(\.id) == [ship.id]); #expect(release.next.isEmpty)
+        #expect(!release.stalled)
+        #expect(release.chips.first { $0.project?.title == "Release" }?.stalled == false)
+
+        let taxes = try #require(loaded.projects.first { $0.title == "Taxes" })
+        #expect(NotchFocus(loaded, today: today, focus: taxes.id).stalled)
+    }
+
+    /// The project read runs off the main actor, returns at once, and a refresh asked for while one runs
+    /// reruns once afterwards instead of overlapping.
+    @Test func projectsLoadOffTheMainActorOneAtATime() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-notch-load-\(UUID().uuidString)")
+        let model = AppModel(databaseURL: directory.appendingPathComponent("db.sqlite"), suggestionsConfiguration: { _ in
+            ProposalEngine.Configuration(binaryOverride: URL(fileURLWithPath: "/nonexistent/claude"), workingDirectory: directory.appendingPathComponent("agent"))
+        })
+        _ = try model.database().saveProject(title: "Release")
+        let calls = LoadLog()
+        let controller = TodayNotchController(model: model, presentsGlance: false) { store in
+            calls.record(onMain: Thread.isMainThread)
+            Thread.sleep(forTimeInterval: 0.2)
+            return try NotchProjects.load(store)
+        }
+
+        let started = Date()
+        controller.refreshProjects(); controller.refreshProjects(); controller.refreshProjects()
+        #expect(Date().timeIntervalSince(started) < 0.1)
+        #expect(controller.layout.projects.projects.isEmpty)
+
+        while calls.count < 2 || controller.layout.projects.projects.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(calls.count == 2)
+        #expect(calls.ranOnMain == false)
+        #expect(controller.layout.projects.projects.map(\.title) == ["Release"])
+    }
+}
+
+private final class LoadLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0, main = false
+    func record(onMain: Bool) { lock.withLock { calls += 1; main = main || onMain } }
+    var count: Int { lock.withLock { calls } }
+    var ranOnMain: Bool { lock.withLock { main } }
 }

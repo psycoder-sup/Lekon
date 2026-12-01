@@ -181,9 +181,14 @@ final class TodayNotchController {
     /// The display setting the panel was last placed for, so unrelated defaults writes don't move it.
     private var placedFor: String?
     private var collapse: Task<Void, Never>?
+    private let loadProjects: @Sendable (LekonStore) throws -> NotchProjects
+    /// At most one project read runs; a request during it reruns once it finishes, so the last result is never stale.
+    private var projectsLoad: Task<Void, Never>?
+    private var projectsRequested = false
 
-    init(model: AppModel, presentsGlance: Bool = true) {
+    init(model: AppModel, presentsGlance: Bool = true, loadProjects: @escaping @Sendable (LekonStore) throws -> NotchProjects = NotchProjects.load) {
         self.model = model
+        self.loadProjects = loadProjects
         glance = GlanceController(model: model, presents: presentsGlance)
         glance.openChanged = { [weak self] open in self?.glanceChanged(open) }
         glance.ownsClick = { [weak self] window in window === self?.panel }
@@ -296,8 +301,18 @@ final class TodayNotchController {
         withAnimation(TodayNotchView.animation) { layout.expanded.toggle() }
     }
 
-    private func refreshProjects() {
-        if let loaded = try? NotchProjects.load(model.database()), loaded != layout.projects { layout.projects = loaded }
+    /// Reads off the main actor, so hovering never waits on the database; the notch keeps the last snapshot meanwhile.
+    func refreshProjects() {
+        guard projectsLoad == nil else { projectsRequested = true; return }
+        guard let store = try? model.database() else { return }
+        let load = loadProjects
+        projectsLoad = Task { [weak self] in
+            let loaded = await Task.detached(priority: .userInitiated) { try? load(store) }.value
+            guard let self else { return }
+            self.projectsLoad = nil
+            if let loaded, loaded != self.layout.projects { self.layout.projects = loaded }
+            if self.projectsRequested { self.projectsRequested = false; self.refreshProjects() }
+        }
     }
 
     // The panel is mostly transparent; outside the notch it ignores the mouse so clicks reach the menu bar.
