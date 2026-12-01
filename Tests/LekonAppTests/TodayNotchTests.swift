@@ -55,4 +55,57 @@ import LekonCore
         #expect(model.nextActionCount == model.tasks.count { $0.status == .nextAction })
         #expect(model.nextActionCount == 1)
     }
+
+    /// Chips count each open project's next actions; focus narrows Today and lists the first three next actions.
+    @Test func focusNarrowsTheExpandedNotchToOneProject() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-focus-\(UUID().uuidString)")
+        let store = try LekonStore.open(databaseURL: directory.appendingPathComponent("db.sqlite"), origin: "tests")
+        func file(_ title: String, _ disposition: Disposition, project: ProjectSelection?) throws -> LekonTask {
+            try store.clarify(store.capture(Capture(title: title)).id, as: Clarification(disposition: disposition, project: project, duplicates: .allow))
+        }
+        let release = try file("Cut the release candidate", .nextAction, project: .create("Lekon 0.2"))
+        let lekon = try #require(release.project)
+        for title in ["Write the appcast notes", "Fix notch hover", "Record the demo", "Update the install guide"] {
+            _ = try file(title, .nextAction, project: .existing(lekon))
+        }
+        _ = try file("Hear back from the notary", .waitingFor("Apple"), project: .existing(lekon))
+        _ = try file("File the return", .waitingFor("accountant"), project: .create("Taxes"))
+        _ = try file("Sign the lease", .nextAction, project: nil)
+        _ = try store.commitToday(release.id)
+
+        let loaded = try NotchProjects.load(store), today = try store.today()
+        let all = NotchFocus(loaded, today: today, focus: "")
+        #expect(all.project == nil)
+        #expect(all.chips.map(\.nextActions) == [6, 5, 0])
+        #expect(all.chips.map(\.stalled) == [false, false, true])
+
+        let focused = NotchFocus(loaded, today: today, focus: lekon)
+        #expect(focused.project?.title == "Lekon 0.2")
+        #expect(focused.today.map(\.title) == ["Cut the release candidate"])
+        #expect(focused.remaining == 1)
+        // The committed next action shows under Today only, leaving four: three shown, one more.
+        #expect(!focused.next.contains { $0.id == release.id })
+        #expect(focused.next.count == NotchFocus.shownNextActions)
+        #expect(focused.moreNext == 1)
+        #expect(focused.waiting == 1); #expect(focused.scheduled == 0)
+
+        // A focused project that was archived or deleted falls back to All.
+        #expect(NotchFocus(loaded, today: today, focus: "gone").project == nil)
+    }
+
+    /// The mark comes from the id, so it must not change between launches the way `hashValue` does.
+    @Test func aProjectKeepsItsMarkAcrossLaunches() {
+        #expect(ProjectMark.slot(for: "") == 12)
+        let ids = ["1ec9c64e-778d-46e8-a5cc-f3b86f2d33b1", "443175a6-39d9-41d7-bc14-e1758554d12a"]
+        #expect(ProjectMark.slots(for: ids) == ProjectMark.slots(for: ids.reversed()))
+    }
+
+    /// These three ids hash to the same slot; the switcher still shows three different marks.
+    @Test func openProjectsNeverShareAMark() {
+        let ids = ["98bc684c-e02b-44e8-b898-711e8e142935", "c5e7011b-e807-4287-a911-0704f38af1e3", "f113dfe8-d883-44ac-9921-cadc2d2ecc74"]
+        #expect(Set(ids.map(ProjectMark.slot)).count == 1)
+        #expect(Set(ProjectMark.slots(for: ids).values).count == 3)
+        let many = (0..<30).map { "project-\($0)" }
+        #expect(Set(ProjectMark.slots(for: many).values).count == ProjectMark.slotCount)
+    }
 }
