@@ -223,6 +223,8 @@ extension Data {
 final class FeedbackSubmission: ObservableObject {
     enum Phase: Equatable {
         case editing
+        /// Set synchronously by `send`, so a second Send is refused while an unused gist is still being deleted.
+        case preparing
         case uploading
         case filing
         case sent(URL)
@@ -237,10 +239,11 @@ final class FeedbackSubmission: ObservableObject {
 
     init(github: GitHubCLI) { self.github = github }
 
-    var isBusy: Bool { phase == .uploading || phase == .filing }
+    var isBusy: Bool { phase == .preparing || phase == .uploading || phase == .filing }
 
     func send(_ report: FeedbackReport, screenshot: Data?) {
         guard !isBusy, !abandoned else { return }
+        phase = .preparing
         task = Task { await run(report, screenshot: screenshot) }
     }
 

@@ -175,6 +175,7 @@ struct FeedbackView: View {
         HStack {
             switch submission.phase {
             case .editing: EmptyView()
+            case .preparing: ProgressView().controlSize(.small)
             case .uploading: ProgressView().controlSize(.small); Text("Uploading the screenshot…").foregroundStyle(.secondary)
             case .filing: ProgressView().controlSize(.small); Text("Opening the issue…").foregroundStyle(.secondary)
             case .failed(let message): Text(message).foregroundStyle(.red).textSelection(.enabled).lineLimit(4)

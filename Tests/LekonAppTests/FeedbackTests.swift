@@ -99,7 +99,7 @@ import Testing
     }
 
     /// A fake `gh` that logs every call to `log`, hosts the gist in a local bare repository, and runs `issue` and `raw` as the step's shell body.
-    private static func fakeGitHub(in folder: URL, issue: String = "echo https://github.com/psycoder-sup/Lekon/issues/42", raw: String = "echo https://gist.githubusercontent.com/someone/abc123/raw/sha/screenshot.png") async throws -> (GitHubCLI, URL) {
+    private static func fakeGitHub(in folder: URL, issue: String = "echo https://github.com/psycoder-sup/Lekon/issues/42", delete: String = ":", raw: String = "echo https://gist.githubusercontent.com/someone/abc123/raw/sha/screenshot.png") async throws -> (GitHubCLI, URL) {
         let git = try #require(await GitHubCLI.findGit())
         let gist = folder.appendingPathComponent("gist-\(UUID().uuidString).git")
         #expect(try await GitHubCLI.run(git, ["init", "--quiet", "--bare", gist.path]).status == 0)
@@ -108,7 +108,7 @@ import Testing
         echo "$1 $2" >> '\(log.path)'
         case "$1 $2" in
           "gist create") echo https://gist.github.com/someone/abc123 ;;
-          "gist delete") ;;
+          "gist delete") \(delete) ;;
           "issue create") \(issue) ;;
           "api gists/abc123") case "$4" in .git_push_url) echo '\(gist.path)' ;; *) \(raw) ;; esac ;;
           *) exit 9 ;;
@@ -152,6 +152,24 @@ import Testing
         #expect(!Self.calls(log).contains("gist delete"))
         await submission.abandon()
         #expect(!Self.calls(log).contains("gist delete"))
+    }
+
+    @Test @MainActor func aDoubleSendWhileAnUnusedGistIsDeletedFilesOneIssue() async throws {
+        let folder = try Self.folder()
+        let attempts = folder.appendingPathComponent("attempts")
+        let (github, log) = try await Self.fakeGitHub(in: folder, issue: "echo x >> '\(attempts.path)'; [ $(wc -l < '\(attempts.path)') -ge 2 ] && echo https://github.com/psycoder-sup/Lekon/issues/42 || { echo 'HTTP 403' >&2; exit 1; }", delete: "sleep 1")
+        let submission = FeedbackSubmission(github: github)
+        submission.send(report, screenshot: png)
+        await submission.finished()
+        #expect(submission.phase == .failed("HTTP 403"))
+        submission.send(report, screenshot: nil)
+        submission.send(report, screenshot: nil)
+        await submission.finished()
+        // A refused second send would leave a task this handle no longer reaches, still in the one-second delete.
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(submission.phase == .sent(URL(string: "https://github.com/psycoder-sup/Lekon/issues/42")!))
+        #expect(Self.calls(log).filter { $0 == "issue create" }.count == 2)
+        #expect(Self.calls(log).filter { $0 == "gist delete" }.count == 1)
     }
 
     @Test @MainActor func closingAfterAFailedIssueDeletesTheUnusedGist() async throws {
