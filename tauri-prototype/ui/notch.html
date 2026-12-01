@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Lekon notch</title>
+  <style>
+    @property --tr { syntax: "<length>"; inherits: true; initial-value: 6px; }
+    @property --br { syntax: "<length>"; inherits: true; initial-value: 10px; }
+    :root { --ease: cubic-bezier(.32, 1.25, .5, 1); --dur: 380ms; }
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
+    body { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: #fff; -webkit-font-smoothing: antialiased; }
+    #shape { position: absolute; top: 0; left: 50%; transform: translateX(-50%); --tr: 6px; --br: 10px;
+      transition: --tr var(--dur) var(--ease), --br var(--dur) var(--ease); }
+    #shape.open { --tr: 14px; --br: 24px; }
+    #core { background: #000; border-radius: 0 0 var(--br) var(--br); overflow: hidden; width: var(--w);
+      transition: width var(--dur) var(--ease); }
+    #shape::before, #shape::after { content: ""; position: absolute; top: 0; width: var(--tr); height: var(--tr); }
+    #shape::before { left: calc(-1 * var(--tr)); background: radial-gradient(circle at 0 100%, transparent calc(var(--tr) - .5px), #000 var(--tr)); }
+    #shape::after { right: calc(-1 * var(--tr)); background: radial-gradient(circle at 100% 100%, transparent calc(var(--tr) - .5px), #000 var(--tr)); }
+    header { display: flex; align-items: center; gap: 8px; height: var(--h); padding: 0 8px; transition: padding var(--dur) var(--ease); }
+    #shape.open header { padding: 0 14px; }
+    #sun { width: 16px; height: 16px; flex: none; transition: transform .3s ease-in-out; }
+    #sun:hover { transform: rotate(30deg); }
+    .label, .left { opacity: 0; max-width: 0; overflow: hidden; transition: opacity .2s, max-width var(--dur) var(--ease); white-space: nowrap; }
+    #shape.open .label, #shape.open .left { opacity: 1; max-width: 60px; }
+    header { gap: 0; }
+    header > * + * { margin-left: 8px; }
+    header > .label:first-of-type { margin-left: 8px; }
+    .left { color: #a1a1a6; }
+    .spacer { flex: 1; }
+    #counts { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #list { max-height: 0; overflow-y: auto; transition: max-height var(--dur) var(--ease); }
+    #shape.open #list { max-height: 320px; }
+    .task { display: flex; align-items: center; gap: 10px; padding: 7px 14px; font-weight: 500; }
+    .task:last-child { padding-bottom: 14px; }
+    .task.done span { color: #8e8e93; text-decoration: line-through; }
+    .check { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid #636366; background: none; padding: 0; flex: none; display: grid; place-items: center; color: #000; font-size: 10px; }
+    .check:hover { border-color: #ffb340; }
+    .task.done .check { background: #ffb340; border-color: #ffb340; }
+    .tag { font-size: 10px; font-weight: 700; letter-spacing: .04em; color: #ffb340; margin-left: auto; }
+    .empty { padding: 4px 14px 14px; color: #a1a1a6; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div id="shape">
+    <div id="core">
+      <header>
+        <svg id="sun" viewBox="0 0 24 24" fill="#ff9f0a"><circle cx="12" cy="12" r="5"/><g stroke="#ff9f0a" stroke-width="2.2" stroke-linecap="round"><path d="M12 1.8v2.6M12 19.6v2.6M1.8 12h2.6M19.6 12h2.6M4.8 4.8l1.8 1.8M17.4 17.4l1.8 1.8M4.8 19.2l1.8-1.8M17.4 6.6l1.8-1.8"/></g></svg>
+        <span class="label">Today</span>
+        <span class="spacer"></span>
+        <span id="counts"></span><span class="left">left</span>
+      </header>
+      <div id="list"></div>
+    </div>
+  </div>
+  <script src="notch.js"></script>
+</body>
+</html>

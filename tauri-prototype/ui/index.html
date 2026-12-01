@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Lekon</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <nav id="nav" data-tauri-drag-region></nav>
+    <main>
+      <div class="bar" data-tauri-drag-region>
+        <button id="captureButton" title="Capture to Inbox (⌘N)">＋ Capture</button>
+      </div>
+      <div class="content" id="content"></div>
+    </main>
+  </div>
+
+  <dialog id="capture">
+    <form method="dialog" id="captureForm">
+      <h3 id="captureHeading">Capture to Inbox</h3>
+      <input id="captureTitle" placeholder="What's on your mind?" autocomplete="off">
+      <div class="error" id="captureError"></div>
+      <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Capture</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="editor">
+    <form method="dialog" id="editorForm">
+      <h3>Edit task</h3>
+      <label for="fTitle">Title</label><input id="fTitle" autocomplete="off">
+      <div class="two">
+        <div><label for="fStatus">List</label><select id="fStatus"></select></div>
+        <div><label for="fProject">Project</label><select id="fProject"></select></div>
+      </div>
+      <div class="two">
+        <div><label for="fDue">Due</label><input id="fDue" type="date"></div>
+        <div><label for="fEstimate">Estimate (min)</label><input id="fEstimate" type="number" min="1"></div>
+      </div>
+      <label for="fWaiting">Waiting on</label><input id="fWaiting" autocomplete="off">
+      <label for="fNotes">Notes</label><textarea id="fNotes" rows="3"></textarea>
+      <div class="error" id="editorError"></div>
+      <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+    </form>
+  </dialog>
+  <script src="app.js"></script>
+</body>
+</html>
