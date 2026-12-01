@@ -71,13 +71,6 @@ struct FeedbackSnapshot {
 }
 
 struct FeedbackView: View {
-    private enum Phase: Equatable {
-        case editing
-        case sending(String)
-        case sent(URL)
-        case failed(String)
-    }
-
     let github: GitHubCLI
     let snapshot: FeedbackSnapshot
     let close: () -> Void
@@ -85,7 +78,7 @@ struct FeedbackView: View {
     @State private var details = ""
     @State private var screenshot: Data?
     @State private var logs: [String] = []
-    @State private var phase = Phase.editing
+    @StateObject private var submission: FeedbackSubmission
     @State private var choosingImage = false
 
     init(github: GitHubCLI, snapshot: FeedbackSnapshot, close: @escaping () -> Void) {
@@ -93,6 +86,7 @@ struct FeedbackView: View {
         self.snapshot = snapshot
         self.close = close
         _screenshot = State(initialValue: github.git == nil ? nil : snapshot.screenshot)
+        _submission = StateObject(wrappedValue: FeedbackSubmission(github: github))
     }
 
     private var report: FeedbackReport {
@@ -116,6 +110,7 @@ struct FeedbackView: View {
                     if github.git != nil { screenshotRow }
                 }
                 .frame(width: 340)
+                .disabled(submission.isBusy)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("What will be sent").font(.headline)
                     ScrollView {
@@ -135,7 +130,8 @@ struct FeedbackView: View {
         }
         .padding(24)
         .frame(width: 748)
-        .task { logs = await Task.detached { LekonLog.recent().map(FeedbackRedaction.redact) }.value }
+        .onDisappear { Task { await submission.abandon() } }
+        .task { logs = await Task.detached { LekonLog.recent().map { FeedbackRedaction.redact($0) } }.value }
         .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.image]) { result in
             guard case .success(let url) = result else { return }
             let scoped = url.startAccessingSecurityScopedResource()
@@ -177,28 +173,24 @@ struct FeedbackView: View {
 
     @ViewBuilder private var footer: some View {
         HStack {
-            switch phase {
+            switch submission.phase {
             case .editing: EmptyView()
-            case .sending(let step): ProgressView().controlSize(.small); Text(step).foregroundStyle(.secondary)
+            case .uploading: ProgressView().controlSize(.small); Text("Uploading the screenshot…").foregroundStyle(.secondary)
+            case .filing: ProgressView().controlSize(.small); Text("Opening the issue…").foregroundStyle(.secondary)
             case .failed(let message): Text(message).foregroundStyle(.red).textSelection(.enabled).lineLimit(4)
             case .sent(let url): Label("Sent.", systemImage: "checkmark.circle").foregroundStyle(.green); Link("Open the issue", destination: url)
             }
             Spacer()
-            if case .sent = phase {
+            if case .sent = submission.phase {
                 Button("Done", action: close).keyboardShortcut(.defaultAction)
             } else {
-                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
-                Button("Send", action: send)
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction).disabled(submission.phase == .filing)
+                Button("Send") { submission.send(report, screenshot: screenshot) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(report.title.isEmpty || isSending)
+                    .disabled(report.title.isEmpty || submission.isBusy)
                     .accessibilityIdentifier("feedback.send")
             }
         }
-    }
-
-    private var isSending: Bool {
-        if case .sending = phase { return true }
-        return false
     }
 
     private func dropped(_ providers: [NSItemProvider]) -> Bool {
@@ -215,24 +207,5 @@ struct FeedbackView: View {
             Task { @MainActor in if let png { screenshot = png } }
         }
         return true
-    }
-
-    private func send() {
-        let report = report, screenshot = screenshot, github = github
-        Task {
-            do {
-                var address: String?
-                if let screenshot {
-                    phase = .sending("Uploading the screenshot…")
-                    address = try await github.uploadScreenshot(screenshot).absoluteString
-                }
-                phase = .sending("Opening the issue…")
-                let issue = try await github.createIssue(title: report.title, body: report.body(screenshot: address))
-                LekonLog.app.notice("feedback: filed \(issue.absoluteString, privacy: .public)")
-                phase = .sent(issue)
-            } catch {
-                phase = .failed(error.localizedDescription)
-            }
-        }
     }
 }

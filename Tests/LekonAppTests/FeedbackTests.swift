@@ -17,6 +17,19 @@ import Testing
         #expect(clean.contains("open ~/Library/Lekon/db.sqlite failed"))
     }
 
+    @Test func redactionCatchesPrefixedCredentialNamesAndAHomeFolderWithSpaces() {
+        let raw = "AWS_SECRET_ACCESS_KEY=abcdefghijklmnopqrstuv0123456789abcdefghi access_token=plainOAuthSecret refresh_token=anotherPlainSecret open /Users/Jane Doe/Library/db"
+        let clean = FeedbackRedaction.redact(raw, home: "/Users/Jane Doe")
+        #expect(clean == "AWS_SECRET_ACCESS_KEY=<redacted> access_token=<redacted> refresh_token=<redacted> open ~/Library/db")
+    }
+
+    @Test func aTimedOutCommandReturnsEvenWhenADescendantHoldsItsPipes() async throws {
+        let clock = ContinuousClock(), start = clock.now
+        let result = try await GitHubCLI.run(URL(fileURLWithPath: "/bin/sh"), ["-c", "sleep 3 & wait"], timeout: .milliseconds(100))
+        #expect(clock.now - start < .seconds(1.5))
+        #expect(result.status == 128 + SIGKILL)
+    }
+
     @Test func theBodyCarriesTheDescriptionContextScreenshotAndLogs() {
         let report = FeedbackReport(title: "Crash", details: "It crashed.", facts: [.init(name: "Screen", value: "Today | x")], logs: ["first", "second"])
         let body = report.body(screenshot: "https://example.com/s.png")
@@ -79,10 +92,84 @@ import Testing
         esac
         """)
         let png = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3])
-        let url = try await GitHubCLI(gh: gh, git: git).uploadScreenshot(png)
-        #expect(url.absoluteString == "https://gist.githubusercontent.com/someone/abc123/raw/sha/screenshot.png")
+        let upload = try await GitHubCLI(gh: gh, git: git).uploadScreenshot(png)
+        #expect(upload == .init(gist: "abc123", url: URL(string: "https://gist.githubusercontent.com/someone/abc123/raw/sha/screenshot.png")!))
         let pushed = try await GitHubCLI.run(git, ["--git-dir", gist.path, "cat-file", "-s", "HEAD:screenshot.png"])
         #expect(pushed.status == 0 && pushed.output.trimmingCharacters(in: .whitespacesAndNewlines) == "\(png.count)")
+    }
+
+    /// A fake `gh` that logs every call to `log`, hosts the gist in a local bare repository, and runs `issue` and `raw` as the step's shell body.
+    private static func fakeGitHub(in folder: URL, issue: String = "echo https://github.com/psycoder-sup/Lekon/issues/42", raw: String = "echo https://gist.githubusercontent.com/someone/abc123/raw/sha/screenshot.png") async throws -> (GitHubCLI, URL) {
+        let git = try #require(await GitHubCLI.findGit())
+        let gist = folder.appendingPathComponent("gist-\(UUID().uuidString).git")
+        #expect(try await GitHubCLI.run(git, ["init", "--quiet", "--bare", gist.path]).status == 0)
+        let log = folder.appendingPathComponent("log")
+        let gh = try script(in: folder, """
+        echo "$1 $2" >> '\(log.path)'
+        case "$1 $2" in
+          "gist create") echo https://gist.github.com/someone/abc123 ;;
+          "gist delete") ;;
+          "issue create") \(issue) ;;
+          "api gists/abc123") case "$4" in .git_push_url) echo '\(gist.path)' ;; *) \(raw) ;; esac ;;
+          *) exit 9 ;;
+        esac
+        """)
+        return (GitHubCLI(gh: gh, git: git), log)
+    }
+
+    private static func calls(_ log: URL) -> [String] {
+        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    private let report = FeedbackReport(title: "t", details: "d", facts: [], logs: [])
+    private let png = Data([0x89, 0x50, 0x4E, 0x47])
+
+    @Test @MainActor func closingTheFormDuringUploadFilesNothingAndDeletesTheGist() async throws {
+        let folder = try Self.folder()
+        let (github, log) = try await Self.fakeGitHub(in: folder, raw: "sleep 5")
+        let submission = FeedbackSubmission(github: github)
+        submission.send(report, screenshot: png)
+        // The second lookup is the raw address, the last upload step, which this fake holds for five seconds.
+        while Self.calls(log).filter({ $0 == "api gists/abc123" }).count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        await submission.abandon()
+        #expect(!Self.calls(log).contains("issue create"))
+        #expect(Self.calls(log).last == "gist delete")
+        #expect(submission.phase == .editing)
+    }
+
+    @Test @MainActor func aRetryAfterAFailedIssueReusesTheUploadedScreenshot() async throws {
+        let folder = try Self.folder()
+        let attempts = folder.appendingPathComponent("attempts")
+        let (github, log) = try await Self.fakeGitHub(in: folder, issue: "echo x >> '\(attempts.path)'; [ $(wc -l < '\(attempts.path)') -ge 2 ] && echo https://github.com/psycoder-sup/Lekon/issues/42 || { echo 'HTTP 502' >&2; exit 1; }")
+        let submission = FeedbackSubmission(github: github)
+        submission.send(report, screenshot: png)
+        await submission.finished()
+        #expect(submission.phase == .failed("HTTP 502"))
+        submission.send(report, screenshot: png)
+        await submission.finished()
+        #expect(submission.phase == .sent(URL(string: "https://github.com/psycoder-sup/Lekon/issues/42")!))
+        #expect(Self.calls(log).filter { $0 == "gist create" }.count == 1)
+        #expect(!Self.calls(log).contains("gist delete"))
+        await submission.abandon()
+        #expect(!Self.calls(log).contains("gist delete"))
+    }
+
+    @Test @MainActor func closingAfterAFailedIssueDeletesTheUnusedGist() async throws {
+        let folder = try Self.folder()
+        let (github, log) = try await Self.fakeGitHub(in: folder, issue: "echo 'HTTP 403' >&2; exit 1")
+        let submission = FeedbackSubmission(github: github)
+        submission.send(report, screenshot: png)
+        await submission.finished()
+        #expect(submission.phase == .failed("HTTP 403"))
+        await submission.abandon()
+        #expect(Self.calls(log).last == "gist delete")
+    }
+
+    @Test @MainActor func anUploadThatFailsAfterPushingDeletesItsGist() async throws {
+        let folder = try Self.folder()
+        let (github, log) = try await Self.fakeGitHub(in: folder, raw: "echo 'not found' >&2; exit 1")
+        await #expect(throws: CommandFailure(message: "not found")) { try await github.uploadScreenshot(png) }
+        #expect(Self.calls(log).last == "gist delete")
     }
 
     private static func folder() throws -> URL {

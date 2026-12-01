@@ -40,12 +40,14 @@ enum FeedbackRedaction {
         (#"\bAKIA[0-9A-Z]{16}\b"#, "<redacted>"),
         (#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, "<redacted>"),
         (#"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"#, "$1 <redacted>"),
-        (#"(?i)\b(token|secret|password|passwd|api[_-]?key|authorization|cookie)(["']?\s*[:=]\s*["']?)[^\s"',;&]+"#, "$1$2<redacted>"),
+        (#"(?i)\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie)[A-Za-z0-9_.-]*)(["']?\s*[:=]\s*["']?)[^\s"',;&]+"#, "$1$2<redacted>"),
         (#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, "<email>"),
     ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
 
-    static func redact(_ text: String) -> String {
-        rules.reduce(text) { text, rule in
+    /// The home folder goes first and whole, so a name with spaces in it leaves nothing behind; the `/Users/` rule catches other accounts' folders.
+    static func redact(_ text: String, home: String = NSHomeDirectory()) -> String {
+        let text = home.count > 1 ? text.replacingOccurrences(of: home, with: "~") : text
+        return rules.reduce(text) { text, rule in
             rule.0.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rule.1)
         }
     }
@@ -84,12 +86,6 @@ struct FeedbackReport: Equatable {
         while !kept.isEmpty, head.count + logBlock().count + tail.count > Self.bodyLimit { kept = kept.dropFirst() }
         return head + logBlock() + tail
     }
-}
-
-struct CommandResult: Sendable {
-    var status: Int32
-    var output: String
-    var errors: String
 }
 
 struct CommandFailure: LocalizedError, Equatable {
@@ -134,8 +130,14 @@ struct GitHubCLI: Sendable {
         return url
     }
 
-    /// `gh` cannot attach an image to an issue, and a gist made through its API holds text only. So Lekon makes a secret gist with `gh`, pushes the PNG into the gist's git repository, and returns the file's raw address for the issue to embed.
-    func uploadScreenshot(_ png: Data) async throws -> URL {
+    /// A screenshot in a secret gist on the reporter's account. The id lets Lekon delete it when no issue ends up using it.
+    struct Upload: Equatable, Sendable {
+        var gist: String
+        var url: URL
+    }
+
+    /// `gh` cannot attach an image to an issue, and a gist made through its API holds text only. So Lekon makes a secret gist with `gh`, pushes the PNG into the gist's git repository, and returns the file's raw address for the issue to embed. A failure after the gist exists deletes it.
+    func uploadScreenshot(_ png: Data) async throws -> Upload {
         guard let git else { throw CommandFailure(message: "Uploading a screenshot needs git.") }
         let folder = try Self.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -144,6 +146,14 @@ struct GitHubCLI: Sendable {
         guard let id = created.split(separator: "\n").last.map({ String($0.split(separator: "/").last ?? "").trimmingCharacters(in: .whitespaces) }), !id.isEmpty else {
             throw CommandFailure(message: "GitHub did not return the new gist's address.")
         }
+        do { return Upload(gist: id, url: try await push(png, toGist: id, in: folder, git: git)) }
+        catch {
+            await deleteGist(id)
+            throw error
+        }
+    }
+
+    private func push(_ png: Data, toGist id: String, in folder: URL, git: URL) async throws -> URL {
         let remote = try await gh(["api", "gists/\(id)", "--jq", ".git_push_url"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let checkout = folder.appendingPathComponent("gist")
         let credentials = ["-c", "credential.helper=", "-c", "credential.helper=!'\(gh.path)' auth git-credential", "-c", "user.name=Lekon", "-c", "user.email=feedback@lekon.invalid"]
@@ -155,6 +165,12 @@ struct GitHubCLI: Sendable {
         let raw = try await gh(["api", "gists/\(id)", "--jq", #".files["screenshot.png"].raw_url"#]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: raw), url.scheme == "https" else { throw CommandFailure(message: "GitHub did not return the screenshot's address.") }
         return url
+    }
+
+    /// Best effort, and never cancelled with the form, so an abandoned upload is still removed.
+    func deleteGist(_ id: String) async {
+        let executable = self.gh
+        await Task.detached { _ = try? await Self.checked(executable, ["gist", "delete", id, "--yes"]) }.value
     }
 
     private func gh(_ arguments: [String], in directory: URL? = nil) async throws -> String {
@@ -179,31 +195,9 @@ struct GitHubCLI: Sendable {
 
     /// The agent's allowlisted environment, with every prompt turned off so a missing credential fails instead of waiting on a terminal that is not there.
     static func run(_ executable: URL, _ arguments: [String], in directory: URL? = nil, timeout: Duration = .seconds(60)) async throws -> CommandResult {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = directory
-        process.environment = AgentEnvironment.withoutSecrets(AgentEnvironment.child(from: ProcessInfo.processInfo.environment))
+        let environment = AgentEnvironment.withoutSecrets(AgentEnvironment.child(from: ProcessInfo.processInfo.environment))
             .merging(["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0"]) { $1 }
-        let output = Pipe(), errors = Pipe()
-        process.standardOutput = output
-        process.standardError = errors
-        process.standardInput = FileHandle.nullDevice
-        let (exits, exited) = AsyncStream<Int32>.makeStream()
-        process.terminationHandler = { exited.yield($0.terminationStatus); exited.finish() }
-        try process.run()
-        let pid = process.processIdentifier
-        let watchdog = Task {
-            try await Task.sleep(for: timeout)
-            kill(pid, SIGKILL)
-        }
-        defer { watchdog.cancel() }
-        let outputHandle = output.fileHandleForReading, errorsHandle = errors.fileHandleForReading
-        async let out = Task.detached { outputHandle.readDataToEndOfFile() }.value
-        async let err = Task.detached { errorsHandle.readDataToEndOfFile() }.value
-        var status: Int32 = -1
-        for await code in exits { status = code }
-        return CommandResult(status: status, output: String(decoding: await out, as: UTF8.self), errors: String(decoding: await err, as: UTF8.self))
+        return try await AgentBinary.capture(executable, arguments, environment: environment, directory: directory, timeout: timeout)
     }
 }
 
@@ -221,5 +215,81 @@ extension Data {
     func feedbackPNG() -> Data? {
         guard let image = NSImage(data: self), let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
         return rep.representation(using: .png, properties: [:])
+    }
+}
+
+/// One form's send. It owns the running task and the screenshot gist, so closing the form stops a send that has not started filing, a retry reuses the gist it already uploaded, and a gist no issue ends up using is deleted.
+@MainActor
+final class FeedbackSubmission: ObservableObject {
+    enum Phase: Equatable {
+        case editing
+        case uploading
+        case filing
+        case sent(URL)
+        case failed(String)
+    }
+
+    @Published private(set) var phase = Phase.editing
+    let github: GitHubCLI
+    private var uploaded: (png: Data, upload: GitHubCLI.Upload)?
+    private var task: Task<Void, Never>?
+    private var abandoned = false
+
+    init(github: GitHubCLI) { self.github = github }
+
+    var isBusy: Bool { phase == .uploading || phase == .filing }
+
+    func send(_ report: FeedbackReport, screenshot: Data?) {
+        guard !isBusy, !abandoned else { return }
+        task = Task { await run(report, screenshot: screenshot) }
+    }
+
+    /// Waits for the current send, for callers that need its outcome.
+    func finished() async { await task?.value }
+
+    /// The form closed. An upload stops; filing, once started, runs to its end so its outcome decides the gist's fate.
+    func abandon() async {
+        abandoned = true
+        if phase != .filing { task?.cancel() }
+        await task?.value
+        if case .sent = phase { return }
+        await discardUpload()
+    }
+
+    private func run(_ report: FeedbackReport, screenshot: Data?) async {
+        do {
+            var address: URL?
+            if let screenshot {
+                if let uploaded, uploaded.png == screenshot {
+                    address = uploaded.upload.url
+                } else {
+                    await discardUpload()
+                    phase = .uploading
+                    let upload = try await github.uploadScreenshot(screenshot)
+                    uploaded = (screenshot, upload)
+                    address = upload.url
+                }
+            } else {
+                await discardUpload()
+            }
+            try Task.checkCancellation()
+            phase = .filing
+            let github = github, body = report.body(screenshot: address?.absoluteString)
+            // A task of its own, so closing the form cannot kill `gh` halfway through creating the issue.
+            let issue = try await Task { try await github.createIssue(title: report.title, body: body) }.value
+            LekonLog.app.notice("feedback: filed \(issue.absoluteString, privacy: .public)")
+            uploaded = nil
+            phase = .sent(issue)
+        } catch is CancellationError {
+            phase = .editing
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    private func discardUpload() async {
+        guard let uploaded else { return }
+        self.uploaded = nil
+        await github.deleteGist(uploaded.upload.gist)
     }
 }
