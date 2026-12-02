@@ -63,7 +63,7 @@ struct MainView: View {
                 }
             }
         }
-        .tint(Theme.terra)
+        .tint(Theme.accentFill)
         .sheet(item: $editedTask) { edited in TaskEditor(model: model, task: edited.task, proposal: edited.proposal) }
         .sheet(isPresented: Binding(get: { feedbackForm != nil }, set: { if !$0 { feedbackForm = nil } })) {
             if let form = feedbackForm { FeedbackView(github: form.github, snapshot: form.snapshot) { feedbackForm = nil } }
@@ -117,19 +117,25 @@ struct MainView: View {
 
     private var sidebar: some View {
         let entries = sidebarEntries
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(entries, id: \.id) { entry in
-                    if let section = entry.section {
-                        Text(section).font(.system(size: 11, weight: .semibold)).tracking(0.22).foregroundStyle(Theme.inkSoft)
-                            .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 4)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(entries, id: \.id) { entry in
+                        if let section = entry.section {
+                            Text(section).font(.system(size: 11, weight: .semibold)).tracking(0.22).foregroundStyle(Theme.inkSoft)
+                                .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 4)
+                        }
+                        SidebarRow(entry: entry, selected: (destination ?? .today) == entry.destination) {
+                            destination = entry.destination
+                            sidebarFocused = true
+                        }.id(entry.id)
                     }
-                    SidebarRow(entry: entry, selected: (destination ?? .today) == entry.destination) {
-                        destination = entry.destination
-                        sidebarFocused = true
-                    }
-                }
-            }.padding(.horizontal, 10).padding(.vertical, 6)
+                }.padding(.horizontal, 10).padding(.vertical, 6)
+            }
+            .onChange(of: destination) {
+                guard let id = entries.first(where: { $0.destination == (destination ?? .today) })?.id else { return }
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) }
+            }
         }
         .focusable()
         .focused($sidebarFocused)
@@ -254,11 +260,11 @@ struct MainView: View {
         switch proposal.body {
         case .clarify(let value):
             VStack(alignment: .leading, spacing: 2) {
-                Label(value.title, systemImage: "sparkles").font(.callout).foregroundStyle(Theme.terra).accessibilityLabel(value.title).accessibilityIdentifier("inbox.suggestion.title.\(task.id)")
+                Label(value.title, systemImage: "sparkles").font(.callout).foregroundStyle(Theme.accentText).accessibilityLabel(value.title).accessibilityIdentifier("inbox.suggestion.title.\(task.id)")
                 Text(ProposalSummary.line(for: value, projects: model.projects, contexts: model.contexts)).font(.system(size: 11.5)).foregroundStyle(Theme.inkSoft).accessibilityIdentifier("inbox.suggestion.summary.\(task.id)")
             }
         case .question(let question):
-            Label(question, systemImage: "questionmark.bubble").font(.callout).foregroundStyle(Theme.terra).accessibilityLabel(question).accessibilityIdentifier("inbox.suggestion.question.\(task.id)")
+            Label(question, systemImage: "questionmark.bubble").font(.callout).foregroundStyle(Theme.accentText).accessibilityLabel(question).accessibilityIdentifier("inbox.suggestion.question.\(task.id)")
         }
     }
 
@@ -281,7 +287,7 @@ struct MainView: View {
                         HStack(spacing: 10) {
                             if let project = model.projectTitle(task.project) { Text(project) }
                             if let waiting = task.waitingOn { Text("Waiting on \(waiting)") }
-                            if task.due != nil { Text("Due \(dueText(task.due))").foregroundStyle(isMust(task) ? Theme.warn : Theme.inkSoft) }
+                            if task.due != nil { Text("Due \(dueText(task.due))").foregroundStyle(isMust(task) ? Theme.accentText : Theme.inkSoft) }
                             if let estimate = task.estimateMinutes { Text("\(estimate) min") }
                             ForEach(task.tags, id: \.self) { id in Text(model.contexts.first { $0.id == id }?.label ?? "Archived context") }
                         }.font(.system(size: 11.5)).foregroundStyle(Theme.inkSoft)
@@ -339,12 +345,12 @@ private struct SidebarRow: View {
                 Image(systemName: entry.symbol).frame(width: 16).opacity(selected ? 1 : 0.85).accessibilityHidden(true)
                 Text(entry.title).lineLimit(1)
                 Spacer(minLength: 4)
-                if let count = entry.count { Text("\(count)").monospacedDigit().foregroundStyle(selected ? Color.white.opacity(0.8) : Theme.inkSoft) }
+                if let count = entry.count { Text("\(count)").monospacedDigit().foregroundStyle(selected ? Theme.onAccent : Theme.inkSoft) }
             }
-            .foregroundStyle(selected ? Color.white : Theme.ink)
+            .foregroundStyle(selected ? Theme.onAccent : Theme.ink)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Theme.terra : hovering ? Theme.hover : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .background(selected ? Theme.accentFill : hovering ? Theme.hover : Color.clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -360,9 +366,9 @@ private struct CheckCircle: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(done ? Theme.terra : hovering ? Theme.terraSoft : Color.clear)
-            Circle().strokeBorder(done || hovering ? Theme.terra : Theme.check, lineWidth: 1.6)
-            if done { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white) }
+            Circle().fill(done ? Theme.accentFill : hovering ? Theme.accentSoft : Color.clear)
+            Circle().strokeBorder(done || hovering ? Theme.accentFill : Theme.check, lineWidth: 1.6)
+            if done { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.onAccent) }
         }
         .frame(width: 20, height: 20).padding(.top, 1)
         .contentShape(Circle())
@@ -380,7 +386,7 @@ private struct ThemedField: View {
             .textFieldStyle(.plain).focused($focused)
             .padding(.horizontal, 9).padding(.vertical, 7)
             .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Theme.terra : Theme.line))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.terra.opacity(focused ? 0.35 : 0), lineWidth: 4).padding(-2))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Theme.accentFill : Theme.line))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.accentFill.opacity(focused ? 0.35 : 0), lineWidth: 4).padding(-2))
     }
 }
