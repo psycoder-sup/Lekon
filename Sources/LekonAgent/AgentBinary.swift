@@ -67,11 +67,12 @@ public struct AgentManifest: Decodable, Sendable {
         }
 
         /// The arguments and environment for an agent that runs in `workingDirectory`, after writing the files and folder they name beside that folder, so the folder the agent runs in stays empty.
-        public func launch(workingDirectory: URL, systemPrompt: String, model chosen: String? = nil, environment: [String: String]) throws -> (arguments: [String], environment: [String: String]) {
+        /// `schema` and `strictSchema` default to the clarify request's; the morning request passes its own.
+        public func launch(workingDirectory: URL, systemPrompt: String, schema: String = ProposalRequest.schema, strictSchema: String = ProposalRequest.strictSchema, model chosen: String? = nil, environment: [String: String]) throws -> (arguments: [String], environment: [String: String]) {
             func beside(_ suffix: String) -> URL { workingDirectory.deletingLastPathComponent().appendingPathComponent(workingDirectory.lastPathComponent + suffix) }
             let schemaFile = arguments.contains("{strict_schema_file}") ? beside(".schema.json") : nil
             let catalogFile = arguments.contains { $0.contains("{model_catalog_toml}") } ? beside(".models.json") : nil
-            if let schemaFile { try Data(ProposalRequest.strictSchema.utf8).write(to: schemaFile, options: .atomic) }
+            if let schemaFile { try Data(strictSchema.utf8).write(to: schemaFile, options: .atomic) }
             if let catalogFile { try modelCatalog(model: chosen ?? model, systemPrompt: systemPrompt).write(to: catalogFile, options: .atomic) }
             try clear(workingDirectory)
             var environment = environment.merging(self.environment ?? [:]) { $1 }
@@ -96,7 +97,7 @@ public struct AgentManifest: Decodable, Sendable {
                 }
                 environment[home.variable] = folder.path
             }
-            return (arguments(schema: ProposalRequest.schema, strictSchemaFile: schemaFile, modelCatalogFile: catalogFile, systemPrompt: systemPrompt, model: chosen), environment)
+            return (arguments(schema: schema, strictSchemaFile: schemaFile, modelCatalogFile: catalogFile, systemPrompt: systemPrompt, model: chosen), environment)
         }
 
         /// A Codex model catalog holding only `model`, built from `modelCatalogEntry`.
@@ -121,6 +122,8 @@ public struct AgentManifest: Decodable, Sendable {
         public var minWorkers: Int
         public var maxWorkers: Int
         public var requestTimeoutSeconds: Double
+        /// The morning request reads the whole next-action list, so it gets longer than one clarification.
+        public var morningTimeoutSeconds: Double
         public var idleExitSeconds: Double
     }
     public var backends: [String: Backend]

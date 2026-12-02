@@ -77,6 +77,8 @@ struct MainView: View {
         #endif
         .onAppear(perform: takeRequestedDestination)
         .onChange(of: model.requestedDestination) { takeRequestedDestination() }
+        .onAppear(perform: takeRequestedEdit)
+        .onChange(of: model.requestedEdit) { takeRequestedEdit() }
         .onReceive(timer) { _ in if NSApp.isActive { model.reload() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.reload(); feedback.refresh() }
         .onAppear { feedback.refresh() }
@@ -163,6 +165,13 @@ struct MainView: View {
         case "contexts": destination = .contexts
         default: if let status = TaskStatus(rawValue: name) { destination = .status(status) }
         }
+    }
+
+    private func takeRequestedEdit() {
+        guard let id = model.requestedEdit else { return }
+        model.requestedEdit = nil
+        guard let task = model.tasks.first(where: { $0.id == id }) else { return }
+        editedTask = EditedTask(task: task, proposal: model.proposals[id])
     }
 
     private func takeRequestedDestination() {

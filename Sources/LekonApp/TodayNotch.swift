@@ -185,6 +185,8 @@ final class TodayNotchController {
     /// At most one project read runs; a request during it reruns once it finishes, so the last result is never stale.
     private var projectsLoad: Task<Void, Never>?
     private var projectsRequested = false
+    /// Asked first when the sun is clicked; true means the morning window opened instead of Glance.
+    var opensMorning: (() -> Bool)?
 
     init(model: AppModel, presentsGlance: Bool = true, loadProjects: @escaping @Sendable (LekonStore) throws -> NotchProjects = NotchProjects.load) {
         self.model = model
@@ -286,7 +288,10 @@ final class TodayNotchController {
     /// rest of the notch keeps its buttons.
     private func mouseDown(at point: CGPoint) -> Bool {
         if layout.glanceOpen, layout.shapeContains(point) { toggleGlance(); return true }
-        if layout.sunContains(point) { toggleGlance(); return true }
+        if layout.sunContains(point) {
+            if opensMorning?() != true { toggleGlance() }
+            return true
+        }
         return false
     }
 

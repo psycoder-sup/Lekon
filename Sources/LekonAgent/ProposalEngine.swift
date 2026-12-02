@@ -12,6 +12,7 @@ public actor ProposalEngine {
         public var environment: [String: String]
         public var maxWorkers: Int
         public var requestTimeout: Duration
+        public var morningTimeout: Duration
         public var idleExit: Duration
         public var timeZone: TimeZone
         public var startupBackoff: Duration = .milliseconds(500)
@@ -24,6 +25,7 @@ public actor ProposalEngine {
             self.manifest = manifest; self.binaryOverride = binaryOverride; self.workingDirectory = workingDirectory; self.environment = environment; self.timeZone = timeZone
             maxWorkers = manifest.pool.defaultMaxWorkers
             requestTimeout = .seconds(manifest.pool.requestTimeoutSeconds)
+            morningTimeout = .seconds(manifest.pool.morningTimeoutSeconds)
             idleExit = .seconds(manifest.pool.idleExitSeconds)
         }
     }
@@ -46,6 +48,11 @@ public actor ProposalEngine {
         public var workers: Int
         public var idleWorkers: Int
         public var barWorker: Bool
+    }
+    /// Why the morning picks did not arrive, for a request that did reach the agent.
+    public enum MorningFailure: Error, Equatable {
+        case timedOut
+        case failed(String)
     }
     public enum SuggestError: Error, Equatable {
         case superseded
@@ -87,6 +94,7 @@ public actor ProposalEngine {
     private var barIdleTimer: Task<Void, Never>?
     private var barGeneration = 0
     private var barRateLimitAttempts = 0
+    private var morning: AgentSession?
     private var lifecycle = 0
     private nonisolated let owned = OwnedProcesses()
 
@@ -135,7 +143,8 @@ public actor ProposalEngine {
     public func stop() async {
         lifecycle += 1
         owned.cancelLookups()
-        let sessions = workers.values.map(\.session) + [bar].compactMap { $0 }
+        let sessions = workers.values.map(\.session) + [bar, morning].compactMap { $0 }
+        morning = nil
         barRateLimitAttempts = 0
         timers.forEach { $0.cancel() }
         timers.removeAll()
@@ -447,6 +456,51 @@ public actor ProposalEngine {
         case .rateLimited(let resetsAt):
             barRateLimitAttempts += 1
             let until = retryTime(attempt: barRateLimitAttempts, resetsAt: resetsAt)
+            pause(until: until)
+            throw SuggestError.rateLimited(until: until)
+        }
+    }
+
+    /// Today's picks, from a one-shot session launched with the morning prompt and schema in a folder of its own, so it never shares a process or schema file with clarification.
+    /// A newer call cancels an older one, which then throws `SuggestError.superseded`. The picks are only offers: nothing here writes to the store.
+    public func suggestToday() async throws -> [MorningPick] {
+        if let previous = morning { await previous.cancel() }
+        try Task.checkCancellation()
+        if let pausedUntil { throw SuggestError.rateLimited(until: pausedUntil) }
+        guard case .ready(let executable, _) = availability, let backend = configuration.manifest.backend(configuration.kind) else { throw SuggestError.unavailable(availability) }
+        let request = try MorningRequest(store: store, now: Date(), timeZone: configuration.timeZone)
+        guard !request.candidates.isEmpty else { return [] }
+        let folder = configuration.workingDirectory.deletingLastPathComponent().appendingPathComponent(configuration.workingDirectory.lastPathComponent + "-morning", isDirectory: true)
+        let session: AgentSession
+        do {
+            let manager = FileManager.default
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            let line = try backend.launch(workingDirectory: folder, systemPrompt: MorningRequest.systemPrompt, schema: MorningRequest.schema, strictSchema: MorningRequest.schema, model: configuration.model, environment: AgentEnvironment.withoutSecrets(configuration.environment))
+            session = try AgentSession.launch(AgentLaunch(executable: executable, arguments: line.arguments, workingDirectory: folder, environment: line.environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire), onExit: { _ in })
+        } catch {
+            throw MorningFailure.failed("Lekon could not start the agent: \(error.localizedDescription)")
+        }
+        owned.add(session)
+        morning = session
+        let timeout = configuration.morningTimeout
+        let result = await withTaskCancellationHandler {
+            await session.run(request.message, timeout: timeout)
+        } onCancel: {
+            Task { await session.cancel() }
+        }
+        if morning === session { morning = nil }
+        Task { await session.terminate() }
+        switch result.outcome {
+        case .answered(let data): return request.validate(data)
+        case .timedOut: throw MorningFailure.timedOut
+        case .failed(let reason): throw MorningFailure.failed(reason)
+        case .cancelled: throw SuggestError.superseded
+        case .notSignedIn:
+            setAvailability(.notSignedIn)
+            throw SuggestError.unavailable(.notSignedIn)
+        case .rateLimited(let resetsAt):
+            let until = retryTime(attempt: 1, resetsAt: resetsAt)
             pause(until: until)
             throw SuggestError.rateLimited(until: until)
         }
