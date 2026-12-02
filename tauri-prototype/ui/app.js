@@ -161,4 +161,8 @@ document.addEventListener("keydown", (event) => {
 });
 
 listen("changed", load);
+listen("navigate", ({ payload }) => {
+  if (payload.view) { view = payload.view; render(); }
+  if (payload.capture) openCapture();
+});
 load().then(() => invoke("notch_ready", { label: "main window" }));

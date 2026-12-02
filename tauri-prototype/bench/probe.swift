@@ -1,6 +1,7 @@
 // Measurement helper for the Tauri-vs-Swift comparison. Build: swiftc -O probe.swift -o probe
 //   probe launch <exe> [KEY=VALUE ...]   spawn exe, print ms until its first normal window is on screen, leave it running, print pid
 //   probe windows <pid>                  list the pid's on-screen windows with layer and bounds
+//   probe hit <x> <y>                    name the app a click there would reach
 //   probe click <x> <y>                  left click there
 //   probe move <x> <y>                   glide the pointer there (global points, top-left origin)
 import AppKit
@@ -52,6 +53,13 @@ case "move":
         CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
         usleep(10_000)
     }
+case "hit":
+    // Which app the pointer would hit at a point: click-through windows are skipped.
+    var element: AXUIElement?
+    let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(args[2])!, Float(args[3])!, &element)
+    var pid: pid_t = 0
+    if let element { AXUIElementGetPid(element, &pid) }
+    print("hit pid=\(pid) app=\(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?") ax=\(result.rawValue)")
 case "click":
     let point = CGPoint(x: Double(args[2])!, y: Double(args[3])!)
     for type in [CGEventType.leftMouseDown, .leftMouseUp] {

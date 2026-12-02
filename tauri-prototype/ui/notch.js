@@ -6,6 +6,8 @@ let notch = { width: 180, height: 32 };
 let snap = null;
 let open = false;
 let collapse = null;
+/// While Glance is open the notch stays collapsed and any click on it closes Glance (TodayNotchController).
+let glanceOpen = false;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const measure = document.createElement("canvas").getContext("2d");
 
@@ -68,16 +70,18 @@ function setOpen(value) {
 }
 
 listen("notch-hover", ({ payload: inside }) => {
+  if (glanceOpen) return;
   if (inside) return setOpen(true);
   if (open && !collapse) collapse = setTimeout(() => setOpen(false), 300);
 });
+listen("glance-open", ({ payload }) => { glanceOpen = payload; if (glanceOpen) setOpen(false); });
 listen("notch-geometry", ({ payload }) => { notch = payload; render(); });
 listen("changed", async () => { snap = await invoke("snapshot"); render(); });
 
 document.addEventListener("click", (event) => {
+  if (glanceOpen || event.target.closest("#sun")) return invoke("toggle_glance");
   const done = event.target.closest("[data-complete]");
   if (done) return invoke("complete", { id: done.dataset.complete });
-  if (event.target.closest("#sun")) return invoke("show_main");
 });
 
 (async () => {

@@ -40,6 +40,24 @@ pub struct Snapshot {
     next_action_count: usize,
 }
 
+/// What the Glance panel shows beyond Today (GlanceCounts in the Swift app).
+#[derive(Serialize)]
+pub struct GlanceCounts {
+    inbox: i64,
+    waiting: i64,
+    stale_waiting: i64,
+    waiting_threshold_days: i64,
+    projects: i64,
+    stalled_projects: i64,
+    someday: i64,
+    stale_someday: i64,
+    someday_threshold_days: i64,
+    committed: i64,
+    kept: i64,
+    recommitted: Option<String>,
+    recommitted_days: i64,
+}
+
 #[derive(Deserialize)]
 pub struct Edit {
     title: String,
@@ -204,6 +222,53 @@ impl Store {
             .and_then(|_| self.db.execute("UPDATE commitments SET completed_at=? WHERE task_id=? AND local_day=? AND completed_at IS NULL", params![stamp, id, today()]))
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    /// Glance's check on a done task puts it back among next actions and clears today's completion.
+    pub fn reopen(&self, id: &str) -> Result<(), String> {
+        self.db
+            .execute("UPDATE tasks SET status='next_action', completed_at=NULL, updated_at=? WHERE id=? AND status='done'", params![now(), id])
+            .and_then(|_| self.db.execute("UPDATE commitments SET completed_at=NULL WHERE task_id=? AND local_day=?", params![id, today()]))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn glance(&self) -> Result<GlanceCounts, String> {
+        const WAITING_DAYS: i64 = 14;
+        const SOMEDAY_DAYS: i64 = 30;
+        let run = || -> rusqlite::Result<GlanceCounts> {
+            let count = |sql: &str, args: &[&dyn rusqlite::ToSql]| self.db.query_row(sql, args, |r| r.get::<_, i64>(0));
+            let stamp = now();
+            let since = (Local::now() - chrono::Duration::days(6)).format("%Y-%m-%d").to_string();
+            let top: Option<(String, i64)> = self
+                .db
+                .query_row(
+                    "SELECT t.title, COUNT(DISTINCT c.local_day) d FROM commitments c JOIN tasks t ON t.id=c.task_id
+                     WHERE c.local_day>=? AND c.withdrawn_at IS NULL GROUP BY c.task_id HAVING d>=3 ORDER BY d DESC LIMIT 1",
+                    [&since],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            Ok(GlanceCounts {
+                inbox: count("SELECT COUNT(*) FROM tasks WHERE status='inbox'", &[])?,
+                waiting: count("SELECT COUNT(*) FROM tasks WHERE status='waiting_for'", &[])?,
+                stale_waiting: count("SELECT COUNT(*) FROM tasks WHERE status='waiting_for' AND updated_at < ?", &[&(stamp - (WAITING_DAYS * 86400) as f64)])?,
+                waiting_threshold_days: WAITING_DAYS,
+                projects: count("SELECT COUNT(*) FROM projects WHERE archived=0", &[])?,
+                stalled_projects: count(
+                    "SELECT COUNT(*) FROM projects p WHERE archived=0 AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.project=p.id AND t.status='next_action')",
+                    &[],
+                )?,
+                someday: count("SELECT COUNT(*) FROM tasks WHERE status='someday'", &[])?,
+                stale_someday: count("SELECT COUNT(*) FROM tasks WHERE status='someday' AND updated_at < ?", &[&(stamp - (SOMEDAY_DAYS * 86400) as f64)])?,
+                someday_threshold_days: SOMEDAY_DAYS,
+                committed: count("SELECT COUNT(*) FROM commitments WHERE local_day>=? AND withdrawn_at IS NULL", &[&since])?,
+                kept: count("SELECT COUNT(*) FROM commitments WHERE local_day>=? AND withdrawn_at IS NULL AND completed_at IS NOT NULL", &[&since])?,
+                recommitted_days: top.as_ref().map_or(0, |t| t.1),
+                recommitted: top.map(|t| t.0),
+            })
+        };
+        run().map_err(|e| e.to_string())
     }
 
     pub fn set_today(&self, id: &str, on: bool) -> Result<(), String> {

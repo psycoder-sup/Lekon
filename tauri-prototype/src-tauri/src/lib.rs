@@ -2,7 +2,7 @@ mod notch;
 mod store;
 
 use std::sync::Mutex;
-use store::{Edit, Snapshot, Store};
+use store::{Edit, GlanceCounts, Snapshot, Store};
 use tauri::{Emitter, Manager, State};
 
 struct Db(Mutex<Store>);
@@ -24,6 +24,14 @@ fn capture(app: tauri::AppHandle, db: State<Db>, title: String) -> Result<(), St
 #[tauri::command]
 fn complete(app: tauri::AppHandle, db: State<Db>, id: String) -> Result<(), String> {
     mutate(&app, &db, |s| s.complete(&id))
+}
+#[tauri::command]
+fn glance_counts(db: State<Db>) -> Result<GlanceCounts, String> {
+    db.0.lock().unwrap().glance()
+}
+#[tauri::command]
+fn reopen(app: tauri::AppHandle, db: State<Db>, id: String) -> Result<(), String> {
+    mutate(&app, &db, |s| s.reopen(&id))
 }
 #[tauri::command]
 fn set_today(app: tauri::AppHandle, db: State<Db>, id: String, on: bool) -> Result<(), String> {
@@ -49,11 +57,21 @@ fn show_main(app: tauri::AppHandle) {
         let _ = main.set_focus();
     }
 }
+/// Glance's tiles and footer: bring the main window forward at a list, or with the capture sheet open.
+#[tauri::command]
+fn open_main(app: tauri::AppHandle, view: Option<String>, capture: bool) {
+    notch::set_glance(&app, false);
+    show_main(app.clone());
+    let _ = app.emit_to("main", "navigate", serde_json::json!({ "view": view, "capture": capture }));
+}
 
 pub fn run() {
     let started = std::time::Instant::now();
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![snapshot, capture, complete, set_today, update_task, add_project, show_main, selftest_log, notch::notch_shape, notch::notch_ready, notch::notch_geometry])
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+    builder
+        .invoke_handler(tauri::generate_handler![snapshot, capture, complete, set_today, update_task, add_project, show_main, open_main, glance_counts, reopen, selftest_log, notch::notch_shape, notch::notch_ready, notch::notch_geometry, notch::toggle_glance, notch::close_glance])
         .setup(move |app| {
             let folder = match std::env::var_os("LEKON_TAURI_DATA") {
                 Some(path) => path.into(),

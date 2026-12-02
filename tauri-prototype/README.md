@@ -1,6 +1,6 @@
 # Lekon Tauri prototype
 
-A throwaway Tauri v2 build of Lekon's main window and notch, made to judge whether a cross-platform
+A throwaway Tauri v2 build of Lekon's main window, notch and Glance panel, made to judge whether a cross-platform
 Lekon (Mac + Windows) would feel good enough. It is not a replacement for the Swift app and shares no
 code with it. Findings and numbers are in [REPORT.md](REPORT.md).
 
@@ -40,12 +40,16 @@ with no bundler, so UI edits only need a window reload (⌘R).
 
 - `src-tauri/src/store.rs`: the data model (projects, tasks, commitments), a port of `LekonStore.today`
   (Must, Committed, Available), and capture, complete, edit, commit/uncommit and new project.
-- `src-tauri/src/notch.rs`: the notch window. Borderless, transparent, on every Space, at the top
-  centre. On macOS it uses `objc2-app-kit` for what Tauri can't do: a level above the menu bar and
-  the hardware notch's size. A Rust thread polls the pointer to drive hover and click-through.
-- `ui/`: the main window (`index.html`, `app.js`, `style.css`) and the notch (`notch.html`, `notch.js`).
-- `bench/`: the measurement tools behind REPORT.md (`measure.sh`, `hover_record.sh`, `probe.swift`,
-  `seed_swift_db.py`, `swift_press.applescript`).
+- `src-tauri/src/notch.rs`: the notch and Glance windows. Borderless, transparent, on every Space.
+  On macOS, `tauri-nspanel` turns both into non-activating NSPanels, so clicking them never takes
+  focus from the frontmost app. `objc2-app-kit` adds what Tauri can't do: a level above the menu
+  bar, the hardware notch's size, and mouse-moved monitors that drive hover and click-through
+  without polling. Elsewhere, a Rust thread polls the pointer instead.
+- `ui/`: the main window (`index.html`, `app.js`, `style.css`), the notch (`notch.html`, `notch.js`)
+  and Glance (`glance.html`, `glance.js`). Click the notch's sun to slide Glance in from the right
+  edge. Esc, a click on the notch, or a click anywhere else closes it.
+- `bench/`: the measurement tools behind REPORT.md (`measure.sh`, `hover_record.sh`,
+  `glance_record.sh`, `focus_check.sh`, `probe.swift`, `seed_swift_db.py`, `swift_press.applescript`).
 
-Not built: Glance panel, contexts, search, waiting/scheduled pickers beyond the editor, the global
+Not built: Glance suggestion counts, contexts, search, waiting/scheduled pickers beyond the editor, the global
 ⌘⇧L capture, the MCP helper, Claude/Codex suggestions, updates, dark mode.

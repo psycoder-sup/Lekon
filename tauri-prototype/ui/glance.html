@@ -1,0 +1,76 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Lekon Glance</title>
+  <style>
+    :root { --amber: #ffb340; --amber-text: #ffc266; --secondary: #e5e5ea; --tertiary: #d1d1d6; --link: #8ec0ff; --warning: #ffa59e; --green: #4ade80;
+      --edge: 10px; --shadow: 40px; --width: 380px; }
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
+    body { font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: #fff; -webkit-font-smoothing: antialiased; }
+    button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: default; text-align: left; }
+    /* GlanceView: off past the right edge when hidden; spring in, ease-in out, opacity alongside. */
+    #sheet { position: absolute; top: 0; right: var(--edge); bottom: var(--shadow); width: var(--width); box-sizing: border-box;
+      display: flex; flex-direction: column; gap: 14px; padding: 22px 14px 14px; border-radius: 28px;
+      background: linear-gradient(160deg, rgba(255,255,255,.10), rgba(255,255,255,0) 26%, rgba(255,255,255,0) 78%, rgba(255,255,255,.04)), rgba(28, 30, 38, .94);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.24), 0 8px 16px rgba(0,0,0,.24);
+      transform: translateX(calc(var(--width) + var(--edge) + 24px)); opacity: 0;
+      transition: transform .26s cubic-bezier(.42, 0, 1, 1), opacity .2s ease-in .06s; will-change: transform; }
+    #sheet.shown { transform: none; opacity: 1; transition: transform .52s cubic-bezier(.2, 1, .36, 1), opacity .18s ease-out; }
+    .scroll { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; }
+    header { display: flex; align-items: center; padding: 0 6px; }
+    header h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.2px; }
+    header .date { font-size: 13px; color: var(--secondary); margin-top: 3px; }
+    .ring { margin-left: auto; width: 52px; height: 52px; position: relative; display: grid; place-items: center; }
+    .ring svg { position: absolute; inset: 4px; transform: rotate(-90deg); }
+    .ring circle { fill: none; stroke-width: 5; }
+    .ring .fill { stroke: var(--amber); stroke-linecap: round; transition: stroke-dashoffset .4s ease-in-out; }
+    .ring span { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .section { display: flex; flex-direction: column; min-height: 0; }
+    .section-head { display: flex; align-items: baseline; padding: 0 8px 4px; }
+    .section-head b { font-size: 11px; letter-spacing: .6px; color: var(--secondary); }
+    .section-head span { margin-left: auto; font-size: 12px; color: var(--secondary); }
+    .rows { overflow-y: auto; }
+    .today { flex: 0 1 auto; }
+    .today .rows { min-height: 66px; }
+    .row { display: flex; gap: 10px; align-items: flex-start; width: 100%; padding: 8px; min-height: 44px; box-sizing: border-box; border-radius: 14px; transition: background .16s ease-out; }
+    .row:hover { background: rgba(255,255,255,.08); }
+    .row:active { background: rgba(255,255,255,.12); }
+    .check { width: 20px; height: 20px; flex: none; margin-top: 1px; display: grid; place-items: center; }
+    .check i { width: 15.8px; height: 15.8px; border-radius: 50%; box-sizing: border-box; border: 1.35px solid var(--tertiary); display: grid; place-items: center; transition: all .16s ease-out; }
+    .done .check i { background: var(--amber); border-color: var(--amber); }
+    .done .check i::after { content: ""; width: 7px; height: 3.5px; border-left: 1.7px solid #1c1c1e; border-bottom: 1.7px solid #1c1c1e; transform: translateY(-1px) rotate(-45deg); }
+    .title { font-size: 14px; line-height: 1.3; }
+    .done .title { color: #c7c7cc; text-decoration: line-through; }
+    .meta { font-size: 12px; color: var(--tertiary); margin-top: 2px; }
+    .must { margin-left: auto; font-size: 10px; font-weight: 700; letter-spacing: .5px; color: var(--amber-text); background: rgba(255,179,64,.16); padding: 3px 7px; border-radius: 99px; flex: none; }
+    .empty { padding: 12px 8px; }
+    .empty b { display: block; font-size: 15px; } .empty span { font-size: 13px; color: var(--secondary); }
+    hr { border: 0; height: 1px; background: rgba(255,255,255,.14); margin: 0 8px; }
+    .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .tile { padding: 12px 14px; border-radius: 20px; background: rgba(255,255,255,.08); display: flex; flex-direction: column; gap: 5px; transition: background .16s ease-out; }
+    .tile:hover { background: rgba(255,255,255,.13); } .tile:active { background: rgba(255,255,255,.17); }
+    .tile .top { display: flex; gap: 8px; font-weight: 600; } .tile .top span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
+    .tile .sub { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tile .act { font-size: 13px; font-weight: 600; color: var(--link); }
+    .follow { padding: 4px 8px; display: flex; flex-direction: column; gap: 8px; }
+    .follow .top { display: flex; align-items: baseline; font-weight: 600; } .follow .top span { margin-left: auto; font-weight: 400; font-size: 13px; color: var(--secondary); }
+    .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.18); overflow: hidden; } .bar i { display: block; height: 100%; background: var(--green); border-radius: 3px; }
+    .follow p { margin: 0; font-size: 12px; color: var(--secondary); } .follow p b { color: #fff; font-weight: 500; }
+    .upnext { flex: 1 1 168px; min-height: 168px; }
+    .up { display: flex; align-items: center; gap: 10px; padding: 6px 0 6px 8px; min-height: 44px; box-sizing: border-box; }
+    .up .text { flex: 1; min-width: 0; } .up .title, .up .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .plus { color: var(--amber-text); font-size: 13px; font-weight: 600; height: 32px; padding: 0 10px; border-radius: 99px; flex: none; transition: background .16s ease-out; }
+    .plus:hover { background: rgba(255,179,64,.26); } .plus:active { background: rgba(255,179,64,.36); }
+    footer { display: flex; justify-content: space-between; align-items: center; }
+    footer button { height: 40px; background: rgba(255,255,255,.08); border-radius: 99px; display: grid; place-items: center; font-weight: 600; transition: background .16s ease-out; }
+    footer button:hover { background: rgba(255,255,255,.13); } footer button:active { background: rgba(255,255,255,.17); }
+    footer .round { width: 40px; font-size: 20px; font-weight: 400; } footer .wide { padding: 0 22px; }
+    .failure { color: #ff6b6b; font-size: 12px; padding: 8px; }
+  </style>
+</head>
+<body>
+  <div id="sheet"></div>
+  <script src="glance.js"></script>
+</body>
+</html>

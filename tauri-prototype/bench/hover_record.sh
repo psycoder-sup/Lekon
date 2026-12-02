@@ -2,12 +2,12 @@
 # Record the top-centre of the screen at 60 fps while the pointer enters and leaves the notch three times,
 # then report how many distinct frames each expand/collapse animation produced.
 # Usage: bench/hover_record.sh <probe> <out.mov>   (the app under test must already be running)
-# OPEN_CMD / CLOSE_CMD replace the pointer moves, e.g. an accessibility press when something swallows mouse events.
+# CROP (ffmpeg crop=w:h:x:y, default the notch area) picks the region; OPEN_CMD / CLOSE_CMD replace the pointer moves, e.g. an accessibility press when something swallows mouse events.
 set -uo pipefail
 PROBE="$1"; OUT="$2"
 "$PROBE" move 960 600
-ffmpeg -hide_banner -loglevel error -y -f avfoundation -capture_cursor 0 -framerate 60 -pixel_format uyvy422 -i "1:none" -t 9 \
-    -vf "crop=960:740:480:0" -c:v libx264 -preset ultrafast -qp 0 "$OUT" &
+ffmpeg -hide_banner -loglevel error -y -f avfoundation -capture_cursor 0 -framerate 60 -pixel_format uyvy422 -i "1:none" -t ${SECONDS_REC:-9} \
+    -vf "crop=${CROP:-960:740:480:0}" -c:v libx264 -preset ultrafast -qp 0 "$OUT" &
 REC=$!
 sleep 1.5
 OPEN_CMD="${OPEN_CMD:-$PROBE move 960 12}"; CLOSE_CMD="${CLOSE_CMD:-$PROBE move 960 600}"
