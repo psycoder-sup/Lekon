@@ -113,7 +113,7 @@ struct PageTitle: View {
     var aside: String?
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.system(size: 26, weight: .bold)).tracking(-0.26).foregroundStyle(Theme.ink)
+            Text(title).font(.system(size: 26, weight: .bold)).tracking(-0.26).foregroundStyle(Theme.ink).accessibilityIdentifier("page.title")
             Spacer()
             if let aside { Text(aside).foregroundStyle(Theme.inkSoft) }
         }
