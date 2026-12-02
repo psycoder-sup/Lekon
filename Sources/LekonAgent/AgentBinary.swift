@@ -201,36 +201,53 @@ public enum AgentBinary {
     private static let outputLimit = 64 * 1024
 
     private static func run(_ executable: URL, _ arguments: [String], environment: [String: String], timeout: Duration = .seconds(10)) async -> String? {
-        guard !Task.isCancelled, let child = try? ChildProcess.spawn(executable, arguments, environment: environment, directory: nil) else { return nil }
+        guard let result = try? await capture(executable, arguments, environment: environment, timeout: timeout), result.status == 0, !Task.isCancelled else { return nil }
+        return result.output
+    }
+
+    /// Runs a command in its own process group. A timeout or the calling task's cancellation kills the whole group, and once the command exits its group is killed too, so a descendant holding a pipe open cannot stall the read; draining stops half a second after exit regardless. Each stream keeps its first 64 KB. Throws `CancellationError` when cancelled.
+    public static func capture(_ executable: URL, _ arguments: [String], environment: [String: String], directory: URL? = nil, timeout: Duration) async throws -> CommandResult {
+        try Task.checkCancellation()
+        let child = try ChildProcess.spawn(executable, arguments, environment: environment, directory: directory)
         try? child.input.close()
-        return await withTaskCancellationHandler {
-            let collected = Task {
-                var data = Data()
-                for await chunk in ChildProcess.chunks(child.output) where data.count < outputLimit { data.append(chunk) }
-                return data
-            }
-            let drained = Task { for await _ in ChildProcess.chunks(child.errors) {} }
+        let result = await withTaskCancellationHandler {
+            let collected = Task { await Self.collect(child.output) }
+            let collectedErrors = Task { await Self.collect(child.errors) }
             let watchdog = Task {
                 try? await Task.sleep(for: timeout)
                 guard !Task.isCancelled else { return }
                 child.signalGroup(SIGKILL)
             }
-            let status = await child.waitForExit()
+            let raw = await child.waitForExit()
             watchdog.cancel()
             let drainLimit = Task {
                 try? await Task.sleep(for: .milliseconds(500))
                 collected.cancel()
-                drained.cancel()
+                collectedErrors.cancel()
             }
-            let data = await collected.value
+            let output = await collected.value, errors = await collectedErrors.value
             drainLimit.cancel()
-            drained.cancel()
-            guard status == 0, !Task.isCancelled else { return nil }
-            return String(decoding: data, as: UTF8.self)
+            // A normal exit keeps its code; a signal reads as 128 plus the signal, as a shell reports it.
+            let status = raw & 0x7f == 0 ? (raw >> 8) & 0xff : 128 + (raw & 0x7f)
+            return CommandResult(status: status, output: String(decoding: output, as: UTF8.self), errors: String(decoding: errors, as: UTF8.self))
         } onCancel: {
             child.signalGroup(SIGKILL)
         }
+        try Task.checkCancellation()
+        return result
     }
+
+    private static func collect(_ handle: FileHandle) async -> Data {
+        var data = Data()
+        for await chunk in ChildProcess.chunks(handle) where data.count < outputLimit { data.append(chunk) }
+        return data.prefix(outputLimit)
+    }
+}
+
+public struct CommandResult: Sendable {
+    public var status: Int32
+    public var output: String
+    public var errors: String
 }
 
 /// Any JSON value, for manifest fields Lekon hands to a vendor CLI without modelling them.
