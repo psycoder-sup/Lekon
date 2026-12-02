@@ -4,7 +4,7 @@
   "display_name": "Lekon",
   "version": "0.0.0",
   "description": "Capture, clarify and review your Lekon tasks from your assistant. Install the Lekon app first.",
-  "long_description": "Connects your assistant to Lekon, a native macOS GTD app. The assistant can capture scraps into your Inbox, clarify them into actions, and read Today and the weekly review.\n\nThis extension needs the Lekon app. It contains no server of its own: it starts the helper inside the installed app, so it always matches the app's version. Install Lekon first from the download page.",
+  "long_description": "Connects your AI agent to Lekon, a native macOS todo app that works with the agent you already use. Your agent can capture scraps into your Inbox, clarify them into actions, and read Today and the weekly review.\n\nThis extension needs the Lekon app. It contains no server of its own: it starts the helper inside the installed app, so it always matches the app's version. Install Lekon first from the download page.",
   "author": {
     "name": "Sanguk Park",
     "url": "https://github.com/psycoder-sup/Lekon"
@@ -35,7 +35,7 @@
     { "name": "search", "description": "Search task titles and notes." },
     { "name": "review", "description": "The weekly review: stalled projects, old waiting-for and someday items, commitment stats." }
   ],
-  "keywords": ["gtd", "tasks", "todo", "productivity", "macos"],
+  "keywords": ["todo", "tasks", "ai-agent", "productivity", "macos"],
   "compatibility": {
     "platforms": ["darwin"]
   }

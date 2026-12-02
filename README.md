@@ -1,6 +1,6 @@
 # Lekon
 
-Lekon is a native macOS GTD app. Capture scraps from any app with a global shortcut or through your AI assistant, clarify them into actions, and use Today to choose what to do. Your data stays on your Mac in a local SQLite database, with no account and no sync. A bundled stdio MCP server lets Claude and other MCP clients capture, clarify and review your tasks.
+Lekon is a native macOS todo app that works with your own AI agent. Capture scraps from any app with a global shortcut or by asking your agent, clarify them into actions, and use Today to choose what to do. Lekon has no AI of its own and needs no extra AI subscription or API key: it works with the agent you already use, such as Claude Code or Codex on your Mac, or Claude Desktop through the Lekon MCP connector. Your data stays on your Mac in a local SQLite database, with no account and no sync. A bundled stdio MCP server lets your agent, or any other MCP client, capture, clarify and review your tasks.
 
 Lekon needs a Mac with Apple silicon and macOS 14 or later.
 
