@@ -90,6 +90,9 @@ final class MorningModel: ObservableObject {
         self.app = app; self.journal = journal; self.now = now
     }
 
+    /// Off, or an engine whose first availability probe has finished.
+    private var runtimeKnown: Bool { runtime.settled && (!runtime.isOn || runtime.availability != nil) }
+
     private var dates: DateResolver { DateResolver(timeZone: .autoupdatingCurrent) }
     private var runtime: SuggestionsRuntime { app.suggestions }
 
@@ -139,21 +142,27 @@ final class MorningModel: ObservableObject {
         if force { journal.update(day: day) { $0.picks = nil } }
         request?.cancel()
         availabilityWatch = nil
-        guard runtime.isOn else {
-            picks = .unavailable("Daily picks need Claude Code or Codex. Turn one on in Settings; Must and carried items work without it.")
+        guard runtimeKnown else {
+            agentName = runtime.agentName
+            picks = .waiting(since: now())
+            // At launch the engine starts in a later task; retry once the runtime has decided Off or reported availability.
+            availabilityWatch = runtime.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+                guard let self, self.runtimeKnown else { return }
+                self.availabilityWatch = nil
+                self.fetchPicks(force: force)
+            }
             return
         }
-        agentName = runtime.agentName
-        picks = .waiting(since: now())
-        // The engine reports nothing until its first probe ends, so a launch-time window waits for it.
-        guard runtime.availability != nil else {
-            availabilityWatch = runtime.$availability.compactMap { $0 }.first().sink { [weak self] _ in self?.fetchPicks(force: force) }
+        guard runtime.isOn else {
+            picks = .unavailable("Daily picks need Claude Code or Codex. Turn one on in Settings; Must and carried items work without it.")
             return
         }
         guard runtime.isReady else {
             picks = .unavailable(Self.unavailableText(runtime.availability))
             return
         }
+        agentName = runtime.agentName
+        picks = .waiting(since: now())
         let requestedDay = day
         request = Task { [weak self, runtime] in
             let outcome: Result<[MorningPick], Error>
@@ -296,7 +305,6 @@ final class MorningController {
             created.titleVisibility = .hidden
             created.title = "Good morning"
             created.isReleasedWhenClosed = false
-            created.appearance = NSAppearance(named: .aqua)
             created.identifier = NSUserInterfaceItemIdentifier("morning")
             created.contentView = NSHostingView(rootView: MorningView(model: model, actions: MorningActions(
                 openToday: { [weak self] in self?.openToday() },

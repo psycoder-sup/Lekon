@@ -116,7 +116,9 @@ try:
         sys.exit(0)
     content = json.loads(line)["message"]["content"]
     payload = json.loads(content[content.index("{"):])
-    title = payload["item"]["title"]
+    # A morning request lists candidates instead of one item; the fake picks the first with a fixed reason.
+    morning = "candidates" in payload
+    title = "morning" if morning else payload["item"]["title"]
     note("start", title=title)
     emit({"type": "system", "subtype": "init", "model": "fake-haiku", "tools": ["StructuredOutput"], "mcp_servers": []})
 
@@ -150,7 +152,12 @@ try:
     else:
         time.sleep(60 if scenario == "slow" else float(os.environ.get("FAKE_AGENT_DELAY", "0.1")))
         output = os.environ.get("FAKE_AGENT_OUTPUT")
-        structured = json.loads(output) if output else {"kind": "clarify", "title": "Do: " + title, "disposition": "next_action", "new_contexts": ["phone"], "due": "2026-11-20", "estimate_minutes": 15}
+        if output:
+            structured = json.loads(output)
+        elif morning:
+            structured = {"picks": [{"task_id": c["id"], "reason": "Quick, and it has waited."} for c in payload["candidates"][:1]]}
+        else:
+            structured = {"kind": "clarify", "title": "Do: " + title, "disposition": "next_action", "new_contexts": ["phone"], "due": "2026-11-20", "estimate_minutes": 15}
         note("end", title=title)
         result(result=json.dumps(structured), structured_output=structured)
 

@@ -9,6 +9,8 @@ final class SuggestionsRuntime: ObservableObject {
     @Published private(set) var availability: AgentAvailability? { didSet { if let availability, availability != oldValue { LekonLog.app.notice("suggestions: \(String(describing: availability), privacy: .public)") } } }
     @Published private(set) var test: SuggestionsTestState = .idle
     @Published private(set) var isRunning = false
+    /// False until the first `apply` has decided between Off and an engine, so a caller at launch can tell "starting" from "off".
+    @Published private(set) var settled = false
 
     private let openStore: () throws -> LekonStore
     private let configure: (SuggestionsPreferences) -> ProposalEngine.Configuration
@@ -54,15 +56,20 @@ final class SuggestionsRuntime: ObservableObject {
         didStop?()
         await previous?.stop()
         if let previous { running[ObjectIdentifier(previous)] = nil }
-        guard current == generation, preferences.choice.kind != nil else { return }
+        guard current == generation, preferences.choice.kind != nil else {
+            if current == generation { settled = true }
+            return
+        }
         let latest = preferences
         let store: LekonStore
         do { store = try openStore() } catch {
+            settled = true
             availability = .failed(error.localizedDescription)
             return
         }
         let next = ProposalEngine(store: store, configuration: configure(latest))
         engine = next
+        settled = true
         running[ObjectIdentifier(next)] = next
         events = Task { [weak self] in
             for await event in next.events {

@@ -4,6 +4,8 @@ import LekonAgent
 import LekonCore
 @testable import LekonApp
 
+private let fakeAgent = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/fake-agent")
+
 private final class TestClock: @unchecked Sendable { var now: Date; init(_ now: Date) { self.now = now } }
 
 @MainActor
@@ -71,11 +73,35 @@ private final class TestClock: @unchecked Sendable { var now: Date; init(_ now: 
         #expect(model.state(of: task.id) == .pending)
     }
 
-    @Test func withSuggestionsOffThePicksSayHowToTurnThemOn() throws {
+    @Test func withSuggestionsOffThePicksSayHowToTurnThemOn() async throws {
         let app = AppModel(databaseURL: FileManager.default.temporaryDirectory.appendingPathComponent("lekon-morning-\(UUID().uuidString)/db.sqlite"))
+        await app.suggestions.apply(SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: 1))
         let model = MorningModel(app: app, journal: MorningJournal(defaults: defaults()))
         model.load()
         guard case .unavailable(let text) = model.picks else { Issue.record("expected unavailable, got \(model.picks)"); return }
         #expect(text.contains("Settings"))
+    }
+
+    /// Launch order: the engine starts in a task scheduled just before the first morning check, so the check must wait rather than report Off.
+    @Test func atLaunchThePicksWaitForTheEngineInsteadOfReportingOff() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-morning-\(UUID().uuidString)")
+        let work = directory.appendingPathComponent("agent")
+        let app = AppModel(databaseURL: directory.appendingPathComponent("db.sqlite"), suggestionsConfiguration: { _ in
+            var configuration = ProposalEngine.Configuration(binaryOverride: fakeAgent, workingDirectory: work)
+            configuration.environment.merge(["FAKE_AGENT_LOG": directory.appendingPathComponent("fake-agent.log").path]) { $1 }
+            return configuration
+        })
+        let store = try app.database()
+        _ = try store.clarify(try store.capture(Capture(title: "Book the plumber")).id, as: Clarification(disposition: .nextAction))
+        let runtime = app.suggestions
+        Task { await runtime.apply(SuggestionsPreferences(choice: .claudeCode, pathOverride: nil, maxWorkers: 1)) }
+        let model = MorningModel(app: app, journal: MorningJournal(defaults: defaults()))
+        model.load()
+        guard case .waiting = model.picks else { Issue.record("expected waiting at launch, got \(model.picks)"); return }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline { if case .waiting = model.picks { try await Task.sleep(for: .milliseconds(50)) } else { break } }
+        guard case .ready(let picks) = model.picks else { Issue.record("expected picks from the started engine, got \(model.picks)"); await runtime.shutdown(); return }
+        #expect(picks.map(\.reason) == ["Quick, and it has waited."])
+        await runtime.shutdown()
     }
 }
