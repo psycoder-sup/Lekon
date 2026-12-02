@@ -497,6 +497,20 @@ enum E2EHost {
             }
             return .object([:])
         }
+        // Accessibility frames follow SwiftUI's layout, which is also where clicks land; this reports where AppKit draws the sidebar's list,
+        // as the top of its scroll document in accessibility (top-left origin) screen points, so a test can check the two agree.
+        bridge.registry.register("lekon.main.sidebar") { _ in
+            let top = try await MainActor.run { () throws -> Double in
+                guard let window = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue.hasPrefix(LekonApplication.mainWindowID + "-") == true }),
+                      let primary = NSScreen.screens.first, let root = window.contentView else { throw E2EOpError(code: "invalid_state", message: "no main window") }
+                func scrollViews(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews) }
+                // The sidebar is the leading column, so its scroll view is the one nearest the window's leading edge.
+                guard let document = scrollViews(root).min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })?.documentView
+                else { throw E2EOpError(code: "invalid_state", message: "no sidebar list") }
+                return primary.frame.maxY - window.convertToScreen(document.convert(document.bounds, to: nil)).maxY
+            }
+            return .object(["documentTop": .double(top)])
+        }
         bridge.registry.register("lekon.inbox.titles") { _ in
             let titles = try await MainActor.run { () throws -> [String] in
                 let store = try model.database()
