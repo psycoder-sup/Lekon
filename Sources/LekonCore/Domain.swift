@@ -133,6 +133,9 @@ public struct TodaySnapshot: Codable, Sendable {
     public var committedDone: Int
 }
 public struct Recommitment: Codable, Sendable { public var task: LekonTask; public var days: Int }
+/// An unfinished commitment from the last day the user committed anything, offered again but never re-committed on its own.
+/// `since` is the first local day of its unbroken run of commitments, and `day` is the place today would take in that run, so a task committed Monday and Tuesday is on its 3rd day on Wednesday.
+public struct CarriedTask: Codable, Equatable, Sendable { public var task: LekonTask; public var since: String; public var day: Int }
 public struct CommitmentStats: Codable, Sendable { public var since: String; public var total: Int; public var completed: Int; public var repeated: [Recommitment] }
 public struct ReviewSnapshot: Codable, Sendable {
     public var asOf: Date

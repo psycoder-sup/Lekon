@@ -232,3 +232,63 @@ private func fresh(now: Date = instant("2026-10-30T03:00:00Z"), origin: String =
     for (a,b) in duplicates { #expect(TitleSimilarity.score(a,b) > TitleSimilarity.duplicateThreshold, "\(a) | \(b)") }
     for (a,b) in distinct { #expect(TitleSimilarity.score(a,b) <= TitleSimilarity.duplicateThreshold, "\(a) | \(b)") }
 }
+
+private final class TestClock: @unchecked Sendable { var now: Date; init(_ now: Date) { self.now = now } }
+private func nextAction(_ store: LekonStore, _ title: String) throws -> LekonTask { try store.clarify(try store.capture(Capture(title:title)).id,as:Clarification(disposition:.nextAction)) }
+/// Monday 2026-11-30 09:00 in Seoul, plus whole days.
+private func seoulDay(_ offset: Int) -> Date { instant("2026-11-30T00:00:00Z").addingTimeInterval(Double(offset) * 86400) }
+
+@Test func carriedCountsTheUnbrokenRunEndingOnTheLastCommitmentDay() throws {
+    let clock = TestClock(seoulDay(0))
+    let store = try LekonStore.open(databaseURL:FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite"),origin:"tests",now:{clock.now},timeZone:zone)
+    let notes = try nextAction(store,"Draft release notes"), demo = try nextAction(store,"Record the demo"), gap = try nextAction(store,"Gap day")
+    _ = try store.commitToday(notes.id); _ = try store.commitToday(gap.id)
+    clock.now = seoulDay(1)
+    _ = try store.commitToday(notes.id); _ = try store.commitToday(demo.id)
+    clock.now = seoulDay(2)
+    _ = try store.commitToday(gap.id)
+    clock.now = seoulDay(3)
+    _ = try store.commitToday(notes.id); clock.now += 60
+    _ = try store.commitToday(demo.id); clock.now += 60
+    _ = try store.commitToday(gap.id)
+    clock.now = seoulDay(4)
+    let carried = try store.carried()
+    #expect(carried.map(\.task.id) == [gap.id, notes.id, demo.id], "longest run first, then the order they were committed")
+    #expect(carried.map(\.since) == ["2026-12-02", "2026-12-03", "2026-12-03"])
+    #expect(carried.map(\.day) == [3, 2, 2])
+}
+
+@Test func carriedSkipsEmptyDaysButNotDaysTheTaskSatOut() throws {
+    let clock = TestClock(seoulDay(0))
+    let store = try LekonStore.open(databaseURL:FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite"),origin:"tests",now:{clock.now},timeZone:zone)
+    let notes = try nextAction(store,"Draft release notes"), demo = try nextAction(store,"Record the demo")
+    _ = try store.commitToday(notes.id); _ = try store.commitToday(demo.id)
+    clock.now = seoulDay(1)
+    _ = try store.commitToday(notes.id)
+    clock.now = seoulDay(4)
+    _ = try store.commitToday(notes.id); _ = try store.commitToday(demo.id)
+    clock.now = seoulDay(7)
+    let carried = try store.carried()
+    #expect(carried.map(\.task.id) == [notes.id, demo.id])
+    #expect(carried.map(\.since) == ["2026-11-30", "2026-12-04"])
+    #expect(carried.map(\.day) == [4, 2])
+}
+
+@Test func carriedLeavesOutCompletedWithdrawnAndRefiledTasksAndKeepsTodaysAdds() throws {
+    let clock = TestClock(seoulDay(0))
+    let store = try LekonStore.open(databaseURL:FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite"),origin:"tests",now:{clock.now},timeZone:zone)
+    let done = try nextAction(store,"Done"), withdrawn = try nextAction(store,"Withdrawn"), someday = try nextAction(store,"Later"), kept = try nextAction(store,"Kept"), due = try nextAction(store,"Due")
+    for task in [done, withdrawn, someday, kept, due] { _ = try store.commitToday(task.id) }
+    _ = try store.complete(done.id); _ = try store.uncommitToday(withdrawn.id)
+    _ = try store.update(someday.id,with:TaskPatch(status:.someday))
+    var patch = TaskPatch(); patch.due = .set("2026-12-01"); _ = try store.update(due.id,with:patch)
+    clock.now = seoulDay(1)
+    #expect(try store.carried().map(\.task.id) == [kept.id])
+    _ = try store.commitToday(kept.id)
+    #expect(try store.carried().map(\.task.id) == [kept.id], "a carried task added today stays listed so the window can show it as added")
+    #expect(try store.carried().first?.day == 2)
+}
+
+@Test func carriedIsEmptyBeforeAnyCommitment() throws {
+    #expect(try fresh().carried().isEmpty)
+}
