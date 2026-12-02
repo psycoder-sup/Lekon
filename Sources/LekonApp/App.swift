@@ -480,20 +480,28 @@ enum E2EHost {
             return .object([:])
         }
         // A real click would move the user's pointer, so the main window gets a synthesized one at an accessibility (top-left origin) screen point.
+        // The mouse-up is queued before the mouse-down is sent: an AppKit control's mouse-down tracks until it dequeues a mouse-up, and would otherwise never return.
         bridge.registry.register("lekon.main.click") { args in
             func number(_ value: E2EBridgeCore.JSONValue?) -> Double? {
                 switch value { case .int(let int): Double(int); case .double(let double): double; default: nil }
             }
             guard let x = number(args?["x"]), let y = number(args?["y"]) else { throw E2EOpError(code: "invalid_args", message: "x and y are required") }
             try await MainActor.run {
-                guard let window = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue.hasPrefix(LekonApplication.mainWindowID + "-") == true }),
+                guard let main = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue.hasPrefix(LekonApplication.mainWindowID + "-") == true }),
                       let primary = NSScreen.screens.first else { throw E2EOpError(code: "invalid_state", message: "no main window") }
-                let location = window.convertPoint(fromScreen: NSPoint(x: x, y: primary.frame.maxY - y))
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
-                    window.sendEvent(event)
+                let point = NSPoint(x: x, y: primary.frame.maxY - y)
+                // A sheet takes the clicks inside it, as it would for the pointer.
+                let window = main.attachedSheet.flatMap { $0.frame.contains(point) ? $0 : nil } ?? main
+                let location = window.convertPoint(fromScreen: point)
+                func event(_ type: NSEvent.EventType) -> NSEvent? {
+                    NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
                 }
+                guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { throw E2EOpError(code: "invalid_state", message: "could not make mouse events") }
+                NSApp.postEvent(up, atStart: true)
+                window.sendEvent(down)
+                // A control's tracking loop dequeued the up; anything else gets it now, as a real click would.
+                if let queued = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) { window.sendEvent(queued) }
             }
             return .object([:])
         }
