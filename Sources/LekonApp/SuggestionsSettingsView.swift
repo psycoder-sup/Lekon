@@ -14,6 +14,7 @@ struct SuggestionsSettingsView: View {
     @AppStorage(SuggestionsPreferences.noticeKey(.codex), store: InstanceScope.current.defaults) private var codexNoticeAccepted = false
     @AppStorage(SuggestionsPreferences.modelKey(.claudeCode), store: InstanceScope.current.defaults) private var claudeModel = ""
     @AppStorage(SuggestionsPreferences.modelKey(.codex), store: InstanceScope.current.defaults) private var codexModel = ""
+    @AppStorage(MorningSchedule.enabledKey, store: InstanceScope.current.defaults) private var morningOnUnlock = true
     @State private var pendingChoice: SuggestionsChoice?
 
     private var choice: SuggestionsChoice {
@@ -57,6 +58,11 @@ struct SuggestionsSettingsView: View {
                 }
                 if let pending = pendingChoice { notice(for: pending) }
                 if choice.kind != nil { agentSection }
+                Section("Morning") {
+                    Toggle("Open morning suggestions on the first unlock each day", isOn: $morningOnUnlock)
+                        .accessibilityIdentifier("suggestions.morningOnUnlock")
+                    Text("Must, yesterday's unfinished commitments and a few picks, from \(MorningSchedule.defaultCutoff):00. Also Morning Review (⌥⌘M) and the notch's sun. Nothing goes on Today until you add it.").foregroundStyle(.secondary)
+                }
             }
             .formStyle(.grouped)
             .tabItem { Label("Suggestions", systemImage: "wand.and.stars") }

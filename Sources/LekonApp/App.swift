@@ -45,6 +45,7 @@ struct LekonApplication: App {
     @State private var captureController: CaptureController?
     @State private var todayChip: TodayChipController?
     @State private var todayNotch: TodayNotchController?
+    @State private var morning: MorningController?
     @AppStorage("showTodayChip", store: InstanceScope.current.defaults) private var showTodayChip = true
     @AppStorage("todayChipStyle", store: InstanceScope.current.defaults) private var todayChipStyle = "notch"
     @StateObject private var displays = DisplayList()
@@ -70,16 +71,22 @@ struct LekonApplication: App {
                             capture: { capture?.show() },
                             settings: { NSApp.activate(); openSettings() }
                         )
+                        let morning = MorningController(app: model)
+                        morning.openMain = { destination in showMainWindow(at: destination) }
+                        morning.openSettings = { NSApp.activate(); openSettings() }
+                        notch.opensMorning = { morning.openIfPending() }
+                        self.morning = morning
                         todayNotch = notch
                         applyTodayChip()
                     }
                     if InstanceScope.current.isolated { NSApp.windows.forEach { $0.setFrameAutosaveName("") } }
                     model.reload()
                     model.startSuggestions()
+                    morning?.startWatching()
                     appDelegate.shutdown = { await model.suggestions.shutdown() }
                     appDelegate.killAll = { model.suggestions.killAllNow() }
                     #if DEBUG && canImport(E2EBridgeCore) && canImport(E2EBridgeAX)
-                    E2EHost.start(model: model, capture: captureController, notch: todayNotch, settings: { openSettings() })
+                    E2EHost.start(model: model, capture: captureController, notch: todayNotch, morning: morning, settings: { openSettings() })
                     #endif
                 }
         }
@@ -98,6 +105,8 @@ struct LekonApplication: App {
             CommandGroup(after: .newItem) {
                 Button("Capture…") { captureController?.show() }
                     .keyboardShortcut("n", modifiers: .command)
+                Button("Morning Review…") { morning?.show() }
+                    .keyboardShortcut("m", modifiers: [.command, .option])
                 Button("Refresh") { model.reload() }
                     .keyboardShortcut("r", modifiers: .command)
                 Toggle("Show Today Chip", isOn: Binding(get: { showTodayChip }, set: { showTodayChip = $0; applyTodayChip() }))
@@ -150,6 +159,8 @@ final class AppModel: ObservableObject {
     @Published var captureError: String? { didSet { if let captureError, captureError != oldValue { LekonLog.app.error("capture: \(captureError, privacy: .public)") } } }
     /// A sidebar destination asked for from outside the main window, such as a Glance tile. MainView takes it and clears it.
     @Published var requestedDestination: String?
+    /// A task to open in the main window's editor, asked for from the morning window's Split. MainView takes it and clears it.
+    @Published var requestedEdit: String?
     private var store: LekonStore?
     private var databaseURL = StoreLocation.defaultDatabaseURL
     private(set) var e2eRefusal: String?
@@ -406,7 +417,7 @@ func dueInput(_ due: Due?) -> String {
 enum E2EHost {
     private static var server: E2EBridgeServer?
 
-    static func start(model: AppModel, capture: CaptureController?, notch: TodayNotchController?, settings: @escaping @MainActor () -> Void) {
+    static func start(model: AppModel, capture: CaptureController?, notch: TodayNotchController?, morning: MorningController?, settings: @escaping @MainActor () -> Void) {
         guard server == nil else { return }
         if let refusal = model.e2eRefusal {
             FileHandle.standardError.write(Data("E2E bridge not started: \(refusal)\n".utf8))
@@ -461,6 +472,11 @@ enum E2EHost {
         // Opens Settings without activating the app; the Glance and menu routes both bring Lekon forward.
         bridge.registry.register("lekon.settings.show") { _ in
             await MainActor.run { settings() }
+            return .object([:])
+        }
+        // An isolated instance never opens the morning window by itself and has no menu bar for ⌥⌘M.
+        bridge.registry.register("lekon.morning.show") { _ in
+            await MainActor.run { morning?.show() }
             return .object([:])
         }
         bridge.registry.register("lekon.inbox.titles") { _ in
