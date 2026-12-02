@@ -117,9 +117,23 @@ struct MainView: View {
         return entries
     }
 
+    /// The scroll view sits between the title bar and the footer, not under them, so it gets no safe-area content inset.
+    /// With that inset, macOS 27 drew the rows a title bar lower than it hit-tested them, so hover and clicks landed on a row below the pointer.
     private var sidebar: some View {
         let entries = sidebarEntries
-        return ScrollViewReader { proxy in
+        return GeometryReader { column in
+            VStack(spacing: 0) {
+                Color.clear.frame(height: column.safeAreaInsets.top)
+                sidebarList(entries)
+                Text("Quick capture  ⌘⇧L").font(.system(size: 11)).foregroundStyle(Theme.inkSoft).padding()
+            }
+            .ignoresSafeArea(.container, edges: .top)
+        }
+        .background(Theme.sidebar)
+    }
+
+    private func sidebarList(_ entries: [SidebarEntry]) -> some View {
+        ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(entries, id: \.id) { entry in
@@ -151,10 +165,6 @@ struct MainView: View {
             default: break
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            Text("Quick capture  ⌘⇧L").font(.system(size: 11)).foregroundStyle(Theme.inkSoft).padding()
-        }
-        .background(Theme.sidebar)
     }
 
     private func navigate(to name: String) {
