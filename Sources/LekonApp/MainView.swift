@@ -117,17 +117,15 @@ struct MainView: View {
         return entries
     }
 
-    /// The scroll view sits between the title bar and the footer, not under them, so it gets no safe-area content inset.
-    /// With that inset, macOS 27 drew the rows a title bar lower than it hit-tested them, so hover and clicks landed on a row below the pointer.
+    /// A scroll view whose top edge touches the title bar is stretched under it and given the title bar as an AppKit content inset.
+    /// macOS 27 applies that inset twice in the sidebar, once to the clip view's frame and once to its bounds, so the rows drew a title bar
+    /// below where SwiftUI hit-tests them. The top spacer keeps the scroll view off that edge, so it never gets an inset.
     private var sidebar: some View {
         let entries = sidebarEntries
-        return GeometryReader { column in
-            VStack(spacing: 0) {
-                Color.clear.frame(height: column.safeAreaInsets.top)
-                sidebarList(entries)
-                Text("Quick capture  ⌘⇧L").font(.system(size: 11)).foregroundStyle(Theme.inkSoft).padding()
-            }
-            .ignoresSafeArea(.container, edges: .top)
+        return VStack(spacing: 0) {
+            Color.clear.frame(height: 6)
+            sidebarList(entries)
+            Text("Quick capture  ⌘⇧L").font(.system(size: 11)).foregroundStyle(Theme.inkSoft).padding()
         }
         .background(Theme.sidebar)
     }
@@ -146,7 +144,7 @@ struct MainView: View {
                             sidebarFocused = true
                         }.id(entry.id)
                     }
-                }.padding(.horizontal, 10).padding(.vertical, 6)
+                }.padding(.horizontal, 10).padding(.bottom, 6)
             }
             .onChange(of: destination) {
                 guard let id = entries.first(where: { $0.destination == (destination ?? .today) })?.id else { return }
