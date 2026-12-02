@@ -292,3 +292,19 @@ private func seoulDay(_ offset: Int) -> Date { instant("2026-11-30T00:00:00Z").a
 @Test func carriedIsEmptyBeforeAnyCommitment() throws {
     #expect(try fresh().carried().isEmpty)
 }
+
+@Test func aDayTheTaskWasWithdrawnBreaksItsRunAndIsNotOffered() throws {
+    let clock = TestClock(instant("2026-12-01T00:00:00Z"))
+    let store = try LekonStore.open(databaseURL:FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite"),origin:"tests",now:{clock.now},timeZone:zone)
+    let task = try nextAction(store,"Draft release notes")
+    _ = try store.commitToday(task.id)
+    clock.now = instant("2026-12-02T00:00:00Z")
+    _ = try store.commitToday(task.id); _ = try store.uncommitToday(task.id)
+    clock.now = instant("2026-12-03T00:00:00Z")
+    #expect(try store.carried().isEmpty, "withdrawn yesterday, so it is not offered back")
+    _ = try store.commitToday(task.id)
+    clock.now = instant("2026-12-04T00:00:00Z")
+    let carried = try store.carried()
+    #expect(carried.map(\.since) == ["2026-12-03"])
+    #expect(carried.map(\.day) == [2], "December 2's withdrawal broke the run, so no third-day Split prompt")
+}

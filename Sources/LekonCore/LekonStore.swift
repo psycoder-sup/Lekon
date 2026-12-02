@@ -286,12 +286,14 @@ public final class LekonStore: @unchecked Sendable {
     public func carried() throws -> [CarriedTask] {
         let today = dates.day(now())
         return try pool.read { db in
-            let held = try commitments(db).filter { $0.localDay < today && $0.withdrawnAt == nil }
-            let days = Array(Set(held.map(\.localDay))).sorted()
+            let past = try commitments(db).filter { $0.localDay < today }
+            // Every past commitment day counts, withdrawn ones included, so a day the user withdrew a task still breaks that task's run.
+            let days = Array(Set(past.map(\.localDay))).sorted()
             guard let last = days.last else { return [] }
-            let open = Set(held.filter { $0.completedAt == nil }.map { "\($0.taskId)|\($0.localDay)" })
+            let held = past.filter { $0.withdrawnAt == nil && $0.completedAt == nil }
+            let open = Set(held.map { "\($0.taskId)|\($0.localDay)" })
             let must = Set(try all(db).map(\.1).filter { $0.due.map { dates.dueDay($0) <= today } == true }.map(\.id))
-            return try held.filter { $0.localDay == last && $0.completedAt == nil && !must.contains($0.taskId) }.enumerated().sorted { ($0.element.committedAt, $0.offset) < ($1.element.committedAt, $1.offset) }.map(\.element).compactMap { row in
+            return try held.filter { $0.localDay == last && !must.contains($0.taskId) }.enumerated().sorted { ($0.element.committedAt, $0.offset) < ($1.element.committedAt, $1.offset) }.map(\.element).compactMap { row in
                 let task = try load(db, row.taskId)
                 guard task.status == .nextAction else { return nil }
                 let run = days.reversed().prefix { open.contains("\(row.taskId)|\($0)") }
