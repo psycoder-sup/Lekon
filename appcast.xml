@@ -3,6 +3,14 @@
   <channel>
     <title>Lekon updates (app.lekon.mac)</title>
     <item>
+      <title>0.2.1</title>
+      <pubDate>Wed, 02 Dec 2026 07:33:45 GMT</pubDate>
+      <sparkle:version>20261202073103</sparkle:version>
+      <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/psycoder-sup/Lekon/releases/download/v0.2.1/Lekon-0.2.1.dmg" length="9330693" type="application/octet-stream" sparkle:edSignature="xhJCcH/B8+3DeYJMHqOPGzbAvF5F/FSaj/G3l5zs3aS35ISvmlF7dQpBhi6r/A/M/98abqZ80r7BOjDmp3g/BA==" />
+    </item>
+    <item>
       <title>0.2.0</title>
       <pubDate>Wed, 02 Dec 2026 06:35:02 GMT</pubDate>
       <sparkle:version>20261202063315</sparkle:version>
