@@ -22,55 +22,37 @@ struct MainView: View {
     @StateObject private var feedback = FeedbackAvailability()
     /// Holds the `gh` it opened with, so a recheck while the form is open cannot empty it.
     @State private var feedbackForm: (github: GitHubCLI, snapshot: FeedbackSnapshot)?
+    @FocusState private var sidebarFocused: Bool
     private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $destination) {
-                Label("Today", systemImage: "sun.max").accessibilityIdentifier("sidebar.today").tag(Destination.today)
-                Section("Lists") {
-                    ForEach(TaskStatus.allCases, id: \.self) { status in
-                        HStack {
-                            Label(status.label, systemImage: status.symbol)
-                            Spacer()
-                            Text("\(model.tasks.filter { $0.status == status }.count)").foregroundStyle(.secondary)
-                        }.accessibilityIdentifier("sidebar.\(status.rawValue)").tag(Destination.status(status))
-                    }
-                    Label("Search", systemImage: "magnifyingglass").accessibilityIdentifier("sidebar.search").tag(Destination.search)
-                }
-                Section("Projects") {
-                    Label("Manage projects", systemImage: "folder.badge.gearshape").accessibilityIdentifier("sidebar.projects").tag(Destination.projects)
-                    ForEach(model.projects) { project in
-                        Label(project.title, systemImage: "folder").accessibilityIdentifier("sidebar.project.\(project.id)").tag(Destination.project(project.id))
-                    }
-                }
-                Section("Contexts") {
-                    Label("Manage contexts", systemImage: "tag").accessibilityIdentifier("sidebar.contexts").tag(Destination.contexts)
-                    ForEach(model.contexts) { context in
-                        Label(context.label, systemImage: "tag").accessibilityIdentifier("sidebar.context.\(context.id)").tag(Destination.context(context.id))
-                    }
-                }
-            }
-            .navigationTitle("Lekon")
-            .navigationSplitViewColumnWidth(min: 210, ideal: 240)
-            .safeAreaInset(edge: .bottom) {
-                Text("Quick capture  ⌘⇧L").font(.caption).foregroundStyle(.secondary).padding()
-            }
+            sidebar
+                .navigationTitle("Lekon")
+                .navigationSplitViewColumnWidth(min: 210, ideal: 230)
         } detail: {
             VStack(spacing: 0) {
                 if let error = model.error {
-                    HStack(alignment: .top) {
-                        Image(systemName: "exclamationmark.triangle")
-                        Text(error).textSelection(.enabled)
-                        Spacer()
-                        Button("Retry") { model.reload() }
-                        Button { model.error = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
-                    }.padding().background(Color.orange.opacity(0.12))
+                    Banner {
+                        HStack(alignment: .top) {
+                            Image(systemName: "exclamationmark.triangle")
+                            Text(error).textSelection(.enabled)
+                            Spacer()
+                            Button("Retry") { model.reload() }.buttonStyle(PillButtonStyle())
+                            Button { model.error = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 32).padding(.top, 8)
                 }
                 detail
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.canvas)
+            .foregroundStyle(Theme.ink)
+            .hidingToolbarTitle()
+            .toolbarBackground(Theme.canvas, for: .windowToolbar)
             .toolbar {
-                ToolbarItem { Button { showCapture = true } label: { Label("Capture", systemImage: "plus") }.help("Capture to Inbox (⌘N)") }
+                if #available(macOS 26, *) { ToolbarSpacer(.flexible) }
+                ToolbarItem { Button { showCapture = true } label: { Label("Capture", systemImage: "plus").labelStyle(.titleAndIcon) }.help("Capture to Inbox (⌘N)") }
                 ToolbarItem { Button { model.reload() } label: { Label("Refresh", systemImage: "arrow.clockwise") } }
                 if let github = feedback.github {
                     ToolbarItem {
@@ -81,6 +63,7 @@ struct MainView: View {
                 }
             }
         }
+        .tint(Theme.accentFill)
         .sheet(item: $editedTask) { edited in TaskEditor(model: model, task: edited.task, proposal: edited.proposal) }
         .sheet(isPresented: Binding(get: { feedbackForm != nil }, set: { if !$0 { feedbackForm = nil } })) {
             if let form = feedbackForm { FeedbackView(github: form.github, snapshot: form.snapshot) { feedbackForm = nil } }
@@ -119,6 +102,59 @@ struct MainView: View {
         return editedTask == nil ? view : view + ", task editor open"
     }
 
+    private var sidebarEntries: [SidebarEntry] {
+        var entries = [SidebarEntry(.today, "Today", "sun.max", id: "sidebar.today", count: model.today?.remaining)]
+        entries += TaskStatus.allCases.map { status in
+            SidebarEntry(.status(status), status.label, status.symbol, id: "sidebar.\(status.rawValue)", count: model.tasks.filter { $0.status == status }.count, section: status == TaskStatus.allCases.first ? "Lists" : nil)
+        }
+        entries.append(SidebarEntry(.search, "Search", "magnifyingglass", id: "sidebar.search"))
+        entries.append(SidebarEntry(.projects, "Manage projects", "folder.badge.gearshape", id: "sidebar.projects", section: "Projects"))
+        entries += model.projects.map { SidebarEntry(.project($0.id), $0.title, "folder", id: "sidebar.project.\($0.id)") }
+        entries.append(SidebarEntry(.contexts, "Manage contexts", "tag", id: "sidebar.contexts", section: "Contexts"))
+        entries += model.contexts.map { SidebarEntry(.context($0.id), $0.label, "tag", id: "sidebar.context.\($0.id)") }
+        return entries
+    }
+
+    private var sidebar: some View {
+        let entries = sidebarEntries
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(entries, id: \.id) { entry in
+                        if let section = entry.section {
+                            Text(section).font(.system(size: 11, weight: .semibold)).tracking(0.22).foregroundStyle(Theme.inkSoft)
+                                .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 4)
+                        }
+                        SidebarRow(entry: entry, selected: (destination ?? .today) == entry.destination) {
+                            destination = entry.destination
+                            sidebarFocused = true
+                        }.id(entry.id)
+                    }
+                }.padding(.horizontal, 10).padding(.vertical, 6)
+            }
+            .onChange(of: destination) {
+                guard let id = entries.first(where: { $0.destination == (destination ?? .today) })?.id else { return }
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) }
+            }
+        }
+        .focusable()
+        .focused($sidebarFocused)
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            let order = entries.map(\.destination)
+            guard let index = order.firstIndex(of: destination ?? .today) else { return }
+            switch direction {
+            case .up: destination = order[max(index - 1, 0)]
+            case .down: destination = order[min(index + 1, order.count - 1)]
+            default: break
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Text("Quick capture  ⌘⇧L").font(.system(size: 11)).foregroundStyle(Theme.inkSoft).padding()
+        }
+        .background(Theme.sidebar)
+    }
+
     private func navigate(to name: String) {
         switch name {
         case "today": destination = .today
@@ -140,9 +176,8 @@ struct MainView: View {
         case .today: todayView
         case .status(let status): taskList(model.tasks.filter { $0.status == status }, title: status.label)
         case .search:
-            VStack {
-                TextField("Search titles and notes", text: $search).textFieldStyle(.roundedBorder).padding()
-                taskList(search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : model.tasks.filter { $0.title.localizedCaseInsensitiveContains(search) || ($0.notes?.localizedCaseInsensitiveContains(search) ?? false) }, title: "Search")
+            taskList(search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : model.tasks.filter { $0.title.localizedCaseInsensitiveContains(search) || ($0.notes?.localizedCaseInsensitiveContains(search) ?? false) }, title: "Search") {
+                ThemedField(placeholder: "Search titles and notes", text: $search)
             }
         case .projects: ReferenceManager(model: model, kind: .projects)
         case .contexts: ReferenceManager(model: model, kind: .contexts)
@@ -153,61 +188,66 @@ struct MainView: View {
 
     private func projectView(_ id: String) -> some View {
         let tasks = model.tasks.filter { $0.project == id && $0.status.isActive }
-        return VStack(alignment: .leading, spacing: 0) {
+        return taskList(tasks, title: model.projectTitle(id) ?? "Project") {
             if !tasks.contains(where: { $0.status == .nextAction }) {
-                Label("No next action. Choose a concrete next action to move this project forward.", systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.orange).padding().frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.08))
+                Banner { Label("No next action. Choose a concrete next action to move this project forward.", systemImage: "exclamationmark.circle") }
             }
-            taskList(tasks, title: model.projectTitle(id) ?? "Project")
         }
     }
 
     private var todayView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Today").font(.largeTitle.bold())
-                    Spacer()
-                    if let snapshot = model.today { Text("\(snapshot.committedDone) of \(snapshot.committedTotal) commitments done").foregroundStyle(.secondary) }
+        page {
+            PageTitle(title: "Today", aside: model.today.map { "\($0.committedDone) of \($0.committedTotal) commitments done" })
+            Text(Date.now.formatted(date: .complete, time: .omitted)).foregroundStyle(Theme.inkSoft).padding(.top, 4).padding(.bottom, 22)
+            VStack(alignment: .leading, spacing: 26) {
+                band("Must", subtitle: "Due today and overdue", tasks: model.today?.must ?? [], empty: "Nothing due. You have room to choose.") { EmptyView() }
+                band("Committed", subtitle: "What you chose for today", tasks: model.today?.committed ?? [], empty: "Choose a next action and commit it to today.") { EmptyView() }
+                band("Available", subtitle: "Next actions you can choose now", tasks: model.today?.available ?? [], empty: "No available next actions in these contexts.") {
+                    Menu {
+                        Button("All contexts") { model.availableContexts = [] }
+                        ForEach(model.contexts) { context in
+                            Toggle(context.label, isOn: Binding(get: { model.availableContexts.contains(context.id) }, set: { enabled in
+                                if enabled { model.availableContexts.insert(context.id) } else { model.availableContexts.remove(context.id) }
+                            }))
+                        }
+                    } label: { Label(model.availableContexts.isEmpty ? "All contexts" : "\(model.availableContexts.count) contexts", systemImage: "line.3.horizontal.decrease.circle") }
+                        .menuStyle(.borderlessButton).fixedSize().tint(Theme.inkSoft)
                 }
-                Text(Date.now.formatted(date: .complete, time: .omitted)).foregroundStyle(.secondary)
-                band("Must", subtitle: "Due today and overdue", tasks: model.today?.must ?? [], symbol: "calendar.badge.exclamationmark", empty: "Nothing due. You have room to choose.")
-                band("Committed", subtitle: "What you chose for today", tasks: model.today?.committed ?? [], symbol: "star", empty: "Choose a next action and commit it to today.")
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label("Available", systemImage: "arrow.right.circle").font(.title2.bold())
-                        Spacer()
-                        Menu {
-                            Button("All contexts") { model.availableContexts = [] }
-                            ForEach(model.contexts) { context in
-                                Toggle(context.label, isOn: Binding(get: { model.availableContexts.contains(context.id) }, set: { enabled in
-                                    if enabled { model.availableContexts.insert(context.id) } else { model.availableContexts.remove(context.id) }
-                                }))
-                            }
-                        } label: { Label(model.availableContexts.isEmpty ? "All contexts" : "\(model.availableContexts.count) contexts", systemImage: "line.3.horizontal.decrease.circle") }
-                    }
-                    Text("Next actions you can choose now").font(.subheadline).foregroundStyle(.secondary)
-                    taskRows(model.today?.available ?? [], empty: "No available next actions in these contexts.")
-                }
-            }.padding(28)
+            }
         }.navigationTitle("Today")
     }
 
-    private func band(_ title: String, subtitle: String, tasks: [LekonTask], symbol: String, empty: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: symbol).font(.title2.bold())
-            Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 32).padding(.top, 8).padding(.bottom, 40)
+        }
+    }
+
+    private func band<Trailing: View>(_ title: String, subtitle: String, tasks: [LekonTask], empty: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(title).font(.system(size: 17, weight: .bold))
+                Spacer()
+                trailing()
+            }
+            Text(subtitle).foregroundStyle(Theme.inkSoft).padding(.top, 2).padding(.bottom, 10)
             taskRows(tasks, empty: empty)
         }
     }
 
     private func taskList(_ tasks: [LekonTask], title: String) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack { Text(title).font(.largeTitle.bold()); Spacer(); Text("\(tasks.count)").foregroundStyle(.secondary) }.padding(.bottom, 12)
+        taskList(tasks, title: title) { EmptyView() }
+    }
+
+    private func taskList<Top: View>(_ tasks: [LekonTask], title: String, @ViewBuilder top: () -> Top) -> some View {
+        page {
+            PageTitle(title: title, aside: "\(tasks.count)").padding(.bottom, 26)
+            VStack(alignment: .leading, spacing: 14) {
+                top()
                 taskRows(tasks, empty: title == "Inbox" ? "Your inbox is clear. Capture an idea with ⌘⇧L." : "No tasks here.")
-            }.padding(28)
+            }
         }.navigationTitle(title)
     }
 
@@ -220,52 +260,133 @@ struct MainView: View {
         switch proposal.body {
         case .clarify(let value):
             VStack(alignment: .leading, spacing: 2) {
-                Label(value.title, systemImage: "sparkles").font(.callout).foregroundStyle(Color.accentColor).accessibilityLabel(value.title).accessibilityIdentifier("inbox.suggestion.title.\(task.id)")
-                Text(ProposalSummary.line(for: value, projects: model.projects, contexts: model.contexts)).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("inbox.suggestion.summary.\(task.id)")
+                Label(value.title, systemImage: "sparkles").font(.callout).foregroundStyle(Theme.accentText).accessibilityLabel(value.title).accessibilityIdentifier("inbox.suggestion.title.\(task.id)")
+                Text(ProposalSummary.line(for: value, projects: model.projects, contexts: model.contexts)).font(.system(size: 11.5)).foregroundStyle(Theme.inkSoft).accessibilityIdentifier("inbox.suggestion.summary.\(task.id)")
             }
         case .question(let question):
-            Label(question, systemImage: "questionmark.bubble").font(.callout).foregroundStyle(Color.accentColor).accessibilityLabel(question).accessibilityIdentifier("inbox.suggestion.question.\(task.id)")
+            Label(question, systemImage: "questionmark.bubble").font(.callout).foregroundStyle(Theme.accentText).accessibilityLabel(question).accessibilityIdentifier("inbox.suggestion.question.\(task.id)")
         }
     }
 
     @ViewBuilder private func taskRows(_ tasks: [LekonTask], empty: String) -> some View {
-        if tasks.isEmpty { Text(empty).foregroundStyle(.secondary).padding(.vertical, 14) }
-        ForEach(tasks) { task in
-            HStack(alignment: .top, spacing: 12) {
-                Button { model.perform { _ = try $0.complete(task.id) } } label: {
-                    Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle").font(.title3)
-                }.buttonStyle(.plain).accessibilityLabel("Complete \(task.title)").disabled(task.status == .done || task.status == .dropped).help("Complete task")
-                VStack(alignment: .leading, spacing: 6) {
-                    Button { editedTask = EditedTask(task: task, proposal: clarifyProposal(for: task)) } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(task.title).font(.body.weight(.medium)).strikethrough(task.status == .done).foregroundStyle(.primary)
-                            HStack(spacing: 10) {
-                                if let project = model.projectTitle(task.project) { Text(project) }
-                                if let waiting = task.waitingOn { Text("Waiting on \(waiting)") }
-                                if task.due != nil { Text(dueText(task.due)) }
-                                if let estimate = task.estimateMinutes { Text("\(estimate) min") }
-                                ForEach(task.tags, id: \.self) { id in Text(model.contexts.first { $0.id == id }?.label ?? "Archived context") }
-                            }.font(.caption).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("Open \(task.title)").accessibilityIdentifier("\(task.status == .inbox ? "inbox" : "task").row.\(task.id)")
-                    // Outside the button so each stays its own accessible element instead of folding into "Open <title>".
-                    if task.status == .inbox, let proposal = model.proposals[task.id] { proposalLines(proposal, for: task) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+        if tasks.isEmpty { Text(empty).foregroundStyle(Theme.inkSoft).padding(.vertical, 10) }
+        VStack(spacing: 8) {
+            ForEach(tasks) { task in taskRow(task) }
+        }
+    }
+
+    private func taskRow(_ task: LekonTask) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Button { model.perform { _ = try $0.complete(task.id) } } label: {
+                CheckCircle(done: task.status == .done)
+            }.buttonStyle(.plain).accessibilityLabel("Complete \(task.title)").disabled(task.status == .done || task.status == .dropped).help("Complete task")
+            VStack(alignment: .leading, spacing: 6) {
+                Button { editedTask = EditedTask(task: task, proposal: clarifyProposal(for: task)) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.title).fontWeight(.medium).strikethrough(task.status == .done).foregroundStyle(task.status == .done ? Theme.inkSoft : Theme.ink)
+                        HStack(spacing: 10) {
+                            if let project = model.projectTitle(task.project) { Text(project) }
+                            if let waiting = task.waitingOn { Text("Waiting on \(waiting)") }
+                            if task.due != nil { Text("Due \(dueText(task.due))").foregroundStyle(isMust(task) ? Theme.accentText : Theme.inkSoft) }
+                            if let estimate = task.estimateMinutes { Text("\(estimate) min") }
+                            ForEach(task.tags, id: \.self) { id in Text(model.contexts.first { $0.id == id }?.label ?? "Archived context") }
+                        }.font(.system(size: 11.5)).foregroundStyle(Theme.inkSoft)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Open \(task.title)").accessibilityIdentifier("\(task.status == .inbox ? "inbox" : "task").row.\(task.id)")
+                // Outside the button so each stays its own accessible element instead of folding into "Open <title>".
+                if task.status == .inbox, let proposal = model.proposals[task.id] { proposalLines(proposal, for: task) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
                 if task.status == .inbox {
                     if let proposal = model.proposals[task.id] {
                         if case .clarify = proposal.body {
-                            Button("Accept") { model.accept(proposal) }.accessibilityLabel("Accept suggestion for \(task.title)").accessibilityIdentifier("inbox.accept.\(task.id)")
+                            Button("Accept") { model.accept(proposal) }.buttonStyle(PillButtonStyle(on: true)).accessibilityLabel("Accept suggestion for \(task.title)").accessibilityIdentifier("inbox.accept.\(task.id)")
                         }
-                        Button("Dismiss") { model.dismiss(proposal) }.accessibilityLabel("Dismiss suggestion for \(task.title)").accessibilityIdentifier("inbox.dismiss.\(task.id)")
+                        Button("Dismiss") { model.dismiss(proposal) }.buttonStyle(PillButtonStyle()).accessibilityLabel("Dismiss suggestion for \(task.title)").accessibilityIdentifier("inbox.dismiss.\(task.id)")
                     }
-                    Button("Clarify") { editedTask = EditedTask(task: task, proposal: clarifyProposal(for: task)) }.accessibilityLabel("Clarify \(task.title)").accessibilityIdentifier("inbox.clarify.\(task.id)")
+                    Button("Clarify") { editedTask = EditedTask(task: task, proposal: clarifyProposal(for: task)) }.buttonStyle(PillButtonStyle()).accessibilityLabel("Clarify \(task.title)").accessibilityIdentifier("inbox.clarify.\(task.id)")
                 } else if task.status == .nextAction || model.isCommitted(task) {
                     let committed = model.isCommitted(task)
                     Button(committed ? "Uncommit" : "Today") {
                         model.perform { store in _ = try committed ? store.uncommitToday(task.id) : store.commitToday(task.id) }
-                    }.accessibilityLabel(committed ? "Uncommit \(task.title) from today" : "Commit \(task.title) to today").disabled(task.status == .done && !committed)
+                    }.buttonStyle(PillButtonStyle(on: committed)).accessibilityLabel(committed ? "Uncommit \(task.title) from today" : "Commit \(task.title) to today").disabled(task.status == .done && !committed)
                 }
-            }.padding(12).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
+            }
+        }.cardRow()
+    }
+
+    private func isMust(_ task: LekonTask) -> Bool {
+        model.today?.must.contains { $0.id == task.id } ?? false
+    }
+}
+
+private struct SidebarEntry {
+    let destination: Destination
+    let title: String
+    let symbol: String
+    let id: String
+    var count: Int?
+    var section: String?
+
+    init(_ destination: Destination, _ title: String, _ symbol: String, id: String, count: Int? = nil, section: String? = nil) {
+        self.destination = destination; self.title = title; self.symbol = symbol; self.id = id; self.count = count; self.section = section
+    }
+}
+
+private struct SidebarRow: View {
+    let entry: SidebarEntry
+    let selected: Bool
+    let select: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: select) {
+            HStack(spacing: 8) {
+                Image(systemName: entry.symbol).frame(width: 16).opacity(selected ? 1 : 0.85).accessibilityHidden(true)
+                Text(entry.title).lineLimit(1)
+                Spacer(minLength: 4)
+                if let count = entry.count { Text("\(count)").monospacedDigit().foregroundStyle(selected ? Theme.onAccent : Theme.inkSoft) }
+            }
+            .foregroundStyle(selected ? Theme.onAccent : Theme.ink)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Theme.accentFill : hovering ? Theme.hover : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(entry.id)
+    }
+}
+
+private struct CheckCircle: View {
+    let done: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        ZStack {
+            Circle().fill(done ? Theme.accentFill : hovering ? Theme.accentSoft : Color.clear)
+            Circle().strokeBorder(done || hovering ? Theme.accentFill : Theme.check, lineWidth: 1.6)
+            if done { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.onAccent) }
+        }
+        .frame(width: 20, height: 20).padding(.top, 1)
+        .contentShape(Circle())
+        .onHover { hovering = $0 && !done }
+    }
+}
+
+private struct ThemedField: View {
+    let placeholder: String
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.plain).focused($focused)
+            .padding(.horizontal, 9).padding(.vertical, 7)
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Theme.accentFill : Theme.line))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.accentFill.opacity(focused ? 0.35 : 0), lineWidth: 4).padding(-2))
     }
 }
