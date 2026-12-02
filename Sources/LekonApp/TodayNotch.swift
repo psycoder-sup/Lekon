@@ -10,6 +10,8 @@ import LekonCore
     /// The Glance panel is open: the notch stays collapsed so the two never show the same list.
     @Published var glanceOpen = false
     @Published var sunHovered = false
+    /// Read on expand and on the poll while expanded; the collapsed notch never shows projects.
+    @Published var projects = NotchProjects()
     /// The black shape's frame in the hosting view, top-left origin. Drives hover and hit testing.
     var shapeFrame: CGRect = .zero
     /// The sun icon's frame, same coordinates. A click there opens the Glance panel.
@@ -69,13 +71,16 @@ struct TodayNotchView: View {
     static let maxListHeight: CGFloat = 320
     static let animation = Animation.spring(response: 0.38, dampingFraction: 0.8)
     /// The panel never resizes, so window resizing can't fight the expand animation.
-    static func panelSize(notch: CGSize) -> CGSize { CGSize(width: expandedWidth + 60, height: notch.height + maxListHeight + 20) }
+    static func panelSize(notch: CGSize) -> CGSize { CGSize(width: expandedWidth + 60, height: notch.height + NotchProjectSwitcher.height + maxListHeight + 20) }
 
     @ObservedObject var model: AppModel
     @ObservedObject var layout: TodayNotchLayout
     /// The notch's default press: closes Glance when it's open, otherwise expands or collapses the list.
     var press: () -> Void
     var toggleGlance: () -> Void
+    var refreshProjects: () -> Void = {}
+    /// A per-Mac view preference, like the notch's display, so it lives in defaults rather than the shared database.
+    @AppStorage(NotchFocus.key, store: InstanceScope.current.defaults) private var focusID = ""
 
     /// Today's remaining tasks over all next actions, numbers only: the list itself would not fit beside the notch.
     static func counts(remaining: Int, nextActions: Int) -> String { "\(remaining)/\(nextActions)" }
@@ -88,6 +93,7 @@ struct TodayNotchView: View {
 
     private var remaining: Int { model.today?.remaining ?? 0 }
     private var counts: String { Self.counts(remaining: remaining, nextActions: model.nextActionCount) }
+    private var focus: NotchFocus { NotchFocus(layout.projects, today: model.today, focus: focusID) }
     private var topRadius: CGFloat { layout.topRadius }
     private var bottomRadius: CGFloat { layout.bottomRadius }
 
@@ -96,8 +102,12 @@ struct TodayNotchView: View {
         VStack(spacing: 0) {
             header
             if layout.expanded {
-                TodayTaskList(model: model, maxHeight: Self.maxListHeight)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                let focus = focus
+                Group {
+                    if !layout.projects.projects.isEmpty { NotchProjectSwitcher(focus: focus, selection: $focusID) }
+                    TodayTaskList(model: model, maxHeight: Self.maxListHeight, focus: focus, completed: refreshProjects)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
         }
         .frame(width: layout.expanded ? Self.expandedWidth : layout.notch.width + Self.wing(for: counts) * 2)
@@ -121,7 +131,7 @@ struct TodayNotchView: View {
             if layout.expanded { Text("Today").font(.headline).transition(.opacity) }
             Spacer(minLength: 0)
             if layout.expanded {
-                Text("\(remaining)").font(Font(Self.countFont)).contentTransition(.numericText())
+                Text("\(focus.project == nil ? remaining : focus.remaining)").font(Font(Self.countFont)).contentTransition(.numericText())
                 Text("left").foregroundStyle(.secondary).transition(.opacity)
             } else {
                 Text(counts).font(Font(Self.countFont)).contentTransition(.numericText()).fixedSize()
@@ -171,9 +181,14 @@ final class TodayNotchController {
     /// The display setting the panel was last placed for, so unrelated defaults writes don't move it.
     private var placedFor: String?
     private var collapse: Task<Void, Never>?
+    private let loadProjects: @Sendable (LekonStore) throws -> NotchProjects
+    /// At most one project read runs; a request during it reruns once it finishes, so the last result is never stale.
+    private var projectsLoad: Task<Void, Never>?
+    private var projectsRequested = false
 
-    init(model: AppModel, presentsGlance: Bool = true) {
+    init(model: AppModel, presentsGlance: Bool = true, loadProjects: @escaping @Sendable (LekonStore) throws -> NotchProjects = NotchProjects.load) {
         self.model = model
+        self.loadProjects = loadProjects
         glance = GlanceController(model: model, presents: presentsGlance)
         glance.openChanged = { [weak self] open in self?.glanceChanged(open) }
         glance.ownsClick = { [weak self] window in window === self?.panel }
@@ -195,7 +210,7 @@ final class TodayNotchController {
             created.acceptsMouseMovedEvents = true
             created.ignoresMouseEvents = true
             created.mouseDown = { [weak self] point in self?.mouseDown(at: point) ?? false }
-            let view = TodayNotchHostingView(rootView: TodayNotchView(model: model, layout: layout, press: { [weak self] in self?.press() }, toggleGlance: { [weak self] in self?.toggleGlance() }))
+            let view = TodayNotchHostingView(rootView: TodayNotchView(model: model, layout: layout, press: { [weak self] in self?.press() }, toggleGlance: { [weak self] in self?.toggleGlance() }, refreshProjects: { [weak self] in self?.refreshProjects() }))
             view.sizingOptions = []
             created.contentView = view
             panel = created
@@ -216,6 +231,7 @@ final class TodayNotchController {
             timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.model.refreshToday()
+                    if self?.layout.expanded == true { self?.refreshProjects() }
                     if self?.glance.isOpen == true { self?.glance.refresh() }
                 }
             }
@@ -281,8 +297,22 @@ final class TodayNotchController {
     private func toggle() {
         if layout.glanceOpen && !layout.expanded { return }
         collapse?.cancel(); collapse = nil
-        if !layout.expanded { model.refreshToday() }
+        if !layout.expanded { model.refreshToday(); refreshProjects() }
         withAnimation(TodayNotchView.animation) { layout.expanded.toggle() }
+    }
+
+    /// Reads off the main actor, so hovering never waits on the database; the notch keeps the last snapshot meanwhile.
+    func refreshProjects() {
+        guard projectsLoad == nil else { projectsRequested = true; return }
+        guard let store = try? model.database() else { return }
+        let load = loadProjects
+        projectsLoad = Task { [weak self] in
+            let loaded = await Task.detached(priority: .userInitiated) { try? load(store) }.value
+            guard let self else { return }
+            self.projectsLoad = nil
+            if let loaded, loaded != self.layout.projects { self.layout.projects = loaded }
+            if self.projectsRequested { self.projectsRequested = false; self.refreshProjects() }
+        }
     }
 
     // The panel is mostly transparent; outside the notch it ignores the mouse so clicks reach the menu bar.

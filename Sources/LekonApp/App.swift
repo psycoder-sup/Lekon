@@ -450,6 +450,14 @@ enum E2EHost {
             }
             return .object(["open": .bool(open)])
         }
+        // Hovering the notch would move the user's pointer, so the expanded list has its own route.
+        bridge.registry.register("lekon.notch.toggle") { _ in
+            let expanded = await MainActor.run { () -> Bool in
+                notch?.press()
+                return notch?.layout.expanded ?? false
+            }
+            return .object(["expanded": .bool(expanded)])
+        }
         // Opens Settings without activating the app; the Glance and menu routes both bring Lekon forward.
         bridge.registry.register("lekon.settings.show") { _ in
             await MainActor.run { settings() }

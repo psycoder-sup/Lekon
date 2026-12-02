@@ -93,6 +93,10 @@ extension TodaySnapshot {
 struct TodayTaskList: View {
     @ObservedObject var model: AppModel
     var maxHeight: CGFloat
+    /// The notch's focused project: narrows Today to it and adds its next actions. Nil shows all of Today.
+    var focus: NotchFocus?
+    /// After a complete button succeeds, for a view that keeps data the model's reload doesn't refresh.
+    var completed: () -> Void = {}
     @State private var listHeight: CGFloat = 0
     // Only chip-initiated failures; background refresh errors stay in MainView.
     @State private var failure: String?
@@ -112,7 +116,27 @@ struct TodayTaskList: View {
 
     @ViewBuilder private var list: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if must.isEmpty && committed.isEmpty {
+            if let focus, let project = focus.project {
+                if focus.today.isEmpty {
+                    Text("Nothing for today in \(project.title).").foregroundStyle(.secondary).padding(.vertical, 6)
+                } else {
+                    section("Today in \(project.title)", focus.today)
+                }
+                HStack {
+                    Text("NEXT ACTIONS").font(.caption2.bold()).foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(focus.waiting) waiting · \(focus.scheduled) scheduled").font(.caption2).foregroundStyle(.secondary)
+                }.padding(.top, 4)
+                if focus.stalled {
+                    Text("No next action").foregroundStyle(ProjectMark.stalledText).padding(.vertical, 2)
+                } else if focus.next.isEmpty {
+                    Text("No other next actions").foregroundStyle(.secondary).padding(.vertical, 2)
+                }
+                rows(focus.next)
+                if focus.moreNext > 0 {
+                    Text("\(focus.moreNext) more in \(project.title)").font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
+                }
+            } else if must.isEmpty && committed.isEmpty {
                 Text("Nothing for today.").foregroundStyle(.secondary).padding(.vertical, 6)
             } else {
                 section("Must", must)
@@ -123,14 +147,22 @@ struct TodayTaskList: View {
 
     @ViewBuilder private func section(_ title: String, _ tasks: [LekonTask]) -> some View {
         if !tasks.isEmpty {
-            Text(title.uppercased()).font(.caption2.bold()).foregroundStyle(.secondary).padding(.top, 4)
-            ForEach(tasks) { task in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Button { failure = model.perform { _ = try $0.complete(task.id) } ? nil : model.error } label: {
-                        Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
-                    }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Complete \(task.title)").disabled(task.status == .done || task.status == .dropped).help("Complete task")
-                    Text(task.title).strikethrough(task.status == .done).foregroundStyle(task.status == .done ? .secondary : .primary).lineLimit(2)
-                }
+            Text(title.uppercased()).font(.caption2.bold()).foregroundStyle(.secondary).padding(.top, 4).lineLimit(1)
+            rows(tasks)
+        }
+    }
+
+    private func rows(_ tasks: [LekonTask]) -> some View {
+        ForEach(tasks) { task in
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Button {
+                    let done = model.perform { _ = try $0.complete(task.id) }
+                    failure = done ? nil : model.error
+                    if done { completed() }
+                } label: {
+                    Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
+                }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Complete \(task.title)").disabled(task.status == .done || task.status == .dropped).help("Complete task")
+                Text(task.title).strikethrough(task.status == .done).foregroundStyle(task.status == .done ? .secondary : .primary).lineLimit(2)
             }
         }
     }

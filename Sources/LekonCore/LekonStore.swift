@@ -313,6 +313,12 @@ public final class LekonStore: @unchecked Sendable {
     public func count(status: TaskStatus) throws -> Int {
         try pool.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM tasks WHERE status = ?", arguments: [status.rawValue]) ?? 0 }
     }
+    /// Every task holding one of these statuses, in one indexed read rather than a full scan per page like `list`.
+    public func tasks(with statuses: [TaskStatus]) throws -> [LekonTask] {
+        guard !statuses.isEmpty else { return [] }
+        let marks = Array(repeating: "?", count: statuses.count).joined(separator: ",")
+        return try pool.read { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status IN (\(marks)) ORDER BY seq", arguments: StatementArguments(statuses.map(\.rawValue))).map { try task(db, $0) } }
+    }
     public func inboxTasks() throws -> [LekonTask] {
         try pool.read { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'inbox' ORDER BY seq").map { try task(db, $0) } }
     }
