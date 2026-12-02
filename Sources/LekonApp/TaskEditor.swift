@@ -205,36 +205,37 @@ struct ReferenceManager: View {
     @State private var draft: ReferenceDraft?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(kind == .projects ? "Projects" : "Contexts").font(.largeTitle.bold())
-                Spacer()
-                Button(kind == .projects ? "New project" : "New context") { draft = ReferenceDraft(id: UUID().uuidString, existingID: nil, title: "") }.accessibilityLabel(kind == .projects ? "New project" : "New context")
-            }
-            Text(kind == .projects ? "Projects hold actions toward an outcome." : "Contexts describe where, how, or with whom you can act.").foregroundStyle(.secondary)
-            List {
-                if kind == .projects {
-                    ForEach(model.projects) { project in referenceRow(id: project.id, title: project.title) }
-                } else {
-                    ForEach(model.contexts) { context in referenceRow(id: context.id, title: context.label) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline) {
+                    PageTitle(title: kind == .projects ? "Projects" : "Contexts")
+                    Button(kind == .projects ? "New project" : "New context") { draft = ReferenceDraft(id: UUID().uuidString, existingID: nil, title: "") }.buttonStyle(PillButtonStyle()).accessibilityLabel(kind == .projects ? "New project" : "New context")
                 }
-            }
-            Text("Archiving keeps existing task assignments and removes this choice from new assignments.").font(.caption).foregroundStyle(.secondary)
-        }.padding(28)
+                Text(kind == .projects ? "Projects hold actions toward an outcome." : "Contexts describe where, how, or with whom you can act.").foregroundStyle(Theme.inkSoft).padding(.top, 4).padding(.bottom, 22)
+                VStack(spacing: 8) {
+                    if kind == .projects {
+                        ForEach(model.projects) { project in referenceRow(id: project.id, title: project.title) }
+                    } else {
+                        ForEach(model.contexts) { context in referenceRow(id: context.id, title: context.label) }
+                    }
+                }
+                Text("Archiving keeps existing task assignments and removes this choice from new assignments.").font(.system(size: 11.5)).foregroundStyle(Theme.inkSoft).padding(.top, 14)
+            }.padding(.horizontal, 32).padding(.top, 8).padding(.bottom, 40)
+        }
         .sheet(item: $draft) { value in ReferenceEditor(model: model, kind: kind, existingID: value.existingID, initialTitle: value.title) }
     }
 
     private func referenceRow(id: String, title: String) -> some View {
-        HStack {
-            Text(title); Spacer()
-            Button("Rename") { draft = ReferenceDraft(id: id, existingID: id, title: title) }.accessibilityLabel("Rename \(title)")
+        HStack(spacing: 6) {
+            Text(title).fontWeight(.medium); Spacer()
+            Button("Rename") { draft = ReferenceDraft(id: id, existingID: id, title: title) }.buttonStyle(PillButtonStyle()).accessibilityLabel("Rename \(title)")
             Button("Archive") {
                 model.perform { store in
                     if kind == .projects { try store.archiveProject(id) }
                     else { try store.archiveContext(id); model.availableContexts.remove(id) }
                 }
-            }.accessibilityLabel("Archive \(title)")
-        }.padding(.vertical, 6)
+            }.buttonStyle(PillButtonStyle()).accessibilityLabel("Archive \(title)")
+        }.cardRow()
     }
 }
 
