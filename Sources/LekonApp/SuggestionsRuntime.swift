@@ -113,6 +113,14 @@ final class SuggestionsRuntime: ObservableObject {
         await engine?.enqueue(taskId)
     }
 
+    var agentName: String { preferences.choice.kind?.productName ?? "The agent" }
+
+    /// Today's picks from the running engine. Off counts as not installed; the morning window says so.
+    func suggestToday() async throws -> [MorningPick] {
+        guard let engine else { throw ProposalEngine.SuggestError.unavailable(.notInstalled) }
+        return try await engine.suggestToday()
+    }
+
     /// A not-ready engine is probed again first, so signing in, updating, or installing is picked up without toggling Off and On.
     func runTest() async {
         guard !isRunning, preferences.choice.kind != nil else { return }
