@@ -74,10 +74,14 @@ final class QuickCapture: ObservableObject {
     private let timer: NoticeTimer
     private var cancelTimer: (() -> Void)?
     private var hovering = false
+    private let now: @MainActor () -> Date
+    /// When the folded result's Undo stops coming back on hover: `recallSeconds` after it first folded, whatever the pointer does.
+    private var recallDeadline: Date?
 
-    init(app: AppModel, planner: (@MainActor (String) async throws -> CommandPlan)? = nil, suggestionsOn: (@MainActor () -> Bool)? = nil, journal: PendingCaptures = PendingCaptures(defaults: InstanceScope.current.defaults), timer: @escaping NoticeTimer = QuickCapture.sleepTimer) {
+    init(app: AppModel, planner: (@MainActor (String) async throws -> CommandPlan)? = nil, suggestionsOn: (@MainActor () -> Bool)? = nil, journal: PendingCaptures = PendingCaptures(defaults: InstanceScope.current.defaults), timer: @escaping NoticeTimer = QuickCapture.sleepTimer, now: @escaping @MainActor () -> Date = { Date() }) {
         self.app = app
         self.timer = timer
+        self.now = now
         self.planner = planner ?? { [unowned app] text in try await app.suggestions.command(text: text) }
         self.suggestionsOn = suggestionsOn ?? { [unowned app] in app.suggestions.isOn }
         self.journal = journal
@@ -100,7 +104,7 @@ final class QuickCapture: ObservableObject {
 
     /// The folded result that hovering the notch shows again, while its Undo is still offered.
     var recallable: QuickCaptureResult? {
-        guard !isOpen, let result, result.undo != nil, !result.undone else { return nil }
+        guard !isOpen, let result, result.undo != nil, !result.undone, let recallDeadline, now() < recallDeadline else { return nil }
         return result
     }
 
@@ -185,6 +189,8 @@ final class QuickCapture: ObservableObject {
 
     func undo() {
         guard var current = result, let undo = current.undo, !current.undone else { return }
+        // A folded result's Undo ends with its recall time, even if the notch still shows it.
+        guard isOpen || recallable != nil else { return }
         do {
             try app.database().undo(undo)
             current.undone = true
@@ -195,11 +201,11 @@ final class QuickCapture: ObservableObject {
         app.reload()
     }
 
-    /// The pointer is on the notch. Its timers wait while it stays there, and start again when it leaves.
+    /// The pointer is on the notch. An open notice waits while it stays there and folds a few seconds after it leaves; a folded result's recall time runs on regardless.
     func hover(_ inside: Bool) {
         guard hovering != inside else { return }
         hovering = inside
-        if inside { stopTimer() } else { startTimer() }
+        if inside { if isOpen { stopTimer() } } else { startTimer() }
     }
 
     /// The Done button, and the timer: the notch folds away now. A plan waiting for Run never folds; it needs Run or Cancel.
@@ -207,26 +213,28 @@ final class QuickCapture: ObservableObject {
         if case .confirming = notice { return }
         stopTimer()
         isOpen = false
+        if recallDeadline == nil, let result, result.undo != nil, !result.undone { recallDeadline = now().addingTimeInterval(Self.recallSeconds) }
         // A folded line still working turns the sun, and a folded result with Undo waits for a hover; anything else is finished.
         if case .working = notice {} else if recallable == nil { notice = nil }
-        if !hovering { startTimer() }
+        startTimer()
     }
 
     private func show(_ value: QuickCaptureNotice) {
         notice = value
         isOpen = true
-        stopTimer()
-        if !hovering { startTimer() }
+        recallDeadline = nil
+        startTimer()
     }
 
-    /// One timer at a time: an open notice folds after `openSeconds`, and a folded result forgets its Undo after `recallSeconds`. A waiting plan has none.
+    /// One timer at a time: an open notice folds `openSeconds` after the pointer is away from it, and a folded result forgets its Undo at its recall deadline. A waiting plan has none.
     private func startTimer() {
         stopTimer()
         if case .confirming = notice { return }
         if isOpen {
+            guard !hovering else { return }
             cancelTimer = timer(Self.openSeconds) { [weak self] in self?.cancelTimer = nil; self?.dismiss() }
-        } else if recallable != nil {
-            cancelTimer = timer(Self.recallSeconds) { [weak self] in self?.cancelTimer = nil; self?.forget() }
+        } else if recallable != nil, let recallDeadline {
+            cancelTimer = timer(max(0, recallDeadline.timeIntervalSince(now()))) { [weak self] in self?.cancelTimer = nil; self?.forget() }
         }
     }
 
@@ -239,11 +247,13 @@ final class QuickCapture: ObservableObject {
     private func clear() {
         stopTimer()
         isOpen = false
+        recallDeadline = nil
         notice = nil
     }
 
     private func forget() {
         guard !isOpen, !isWorking else { return }
+        recallDeadline = nil
         notice = nil
     }
 

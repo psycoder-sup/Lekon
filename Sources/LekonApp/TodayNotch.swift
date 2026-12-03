@@ -71,8 +71,10 @@ struct TodayNotchView: View {
     static let expandedWidth: CGFloat = 420
     static let maxListHeight: CGFloat = 320
     static let animation = Animation.spring(response: 0.38, dampingFraction: 0.8)
-    /// The panel never resizes, so window resizing can't fight the expand animation.
-    static func panelSize(notch: CGSize) -> CGSize { CGSize(width: expandedWidth + 60, height: notch.height + NotchProjectSwitcher.height + maxListHeight + 20) }
+    /// The tallest quick capture notice that can sit above the list: a recalled result's two summary lines and two note lines.
+    static let recalledNoticeHeight: CGFloat = 96
+    /// The panel never resizes, so window resizing can't fight the expand animation. It has room for a recalled result above a full list.
+    static func panelSize(notch: CGSize) -> CGSize { CGSize(width: expandedWidth + 60, height: notch.height + recalledNoticeHeight + NotchProjectSwitcher.height + maxListHeight + 20) }
 
     @ObservedObject var model: AppModel
     @ObservedObject var layout: TodayNotchLayout

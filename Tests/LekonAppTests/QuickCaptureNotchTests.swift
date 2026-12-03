@@ -1,9 +1,10 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 import LekonCore
 @testable import LekonApp
 
-/// A clock the test moves by hand: each timer waits until `fire` runs it.
+/// A clock the test moves by hand: each timer waits until `fire` runs it, and `fire` moves `now` to that timer's moment.
 @MainActor
 private final class ManualTimers {
     final class Entry {
@@ -13,6 +14,8 @@ private final class ManualTimers {
         init(seconds: Double, fire: @escaping @MainActor () -> Void) { self.seconds = seconds; self.fire = fire }
     }
     private var entries: [Entry] = []
+    var now = Date(timeIntervalSinceReferenceDate: 0)
+    var clock: @MainActor () -> Date { { [unowned self] in now } }
 
     /// The delays of the timers still waiting, oldest first.
     var waiting: [Double] { entries.filter(\.live).map(\.seconds) }
@@ -33,6 +36,7 @@ private final class ManualTimers {
             return
         }
         entry.live = false
+        now += seconds
         entry.fire()
     }
 }
@@ -55,7 +59,7 @@ private let recall = QuickCapture.recallSeconds
 @MainActor
 @Suite struct QuickCaptureNotchTests {
     private func capture(_ model: AppModel, _ timers: ManualTimers, plan: @escaping @MainActor (String) async throws -> CommandPlan) -> QuickCapture {
-        QuickCapture(app: model, planner: plan, suggestionsOn: { true }, journal: journal(), timer: timers.timer)
+        QuickCapture(app: model, planner: plan, suggestionsOn: { true }, journal: journal(), timer: timers.timer, now: timers.clock)
     }
 
     @Test func workingOpensThenFoldsAndTheSunTurnsUntilTheResultOpens() async throws {
@@ -140,9 +144,9 @@ private let recall = QuickCapture.recallSeconds
         timers.fire(open)
         #expect(!capture.isOpen)
 
-        // Hovering the folded notch holds the Undo's clock the same way.
+        // The Undo's recall time is not held by the pointer.
         capture.hover(true)
-        #expect(timers.waiting.isEmpty)
+        #expect(timers.waiting == [recall])
         capture.hover(false)
         #expect(timers.waiting == [recall])
     }
@@ -186,7 +190,7 @@ private let recall = QuickCapture.recallSeconds
     @Test func aSaveFromTheBarFoldsAndAWorkingLineIsNeverReplaced() async throws {
         let model = app()
         let timers = ManualTimers()
-        let capture = QuickCapture(app: model, planner: { _ in CommandPlan(steps: []) }, suggestionsOn: { false }, journal: journal(), timer: timers.timer)
+        let capture = QuickCapture(app: model, planner: { _ in CommandPlan(steps: []) }, suggestionsOn: { false }, journal: journal(), timer: timers.timer, now: timers.clock)
         capture.text = "buy milk"
         capture.submit(plain: false)
         #expect(capture.isOpen)
@@ -207,6 +211,74 @@ private let recall = QuickCapture.recallSeconds
         #expect(NotchSun.angle(at: start) == 0)
         #expect(NotchSun.angle(at: start.addingTimeInterval(NotchSun.period / 4)) == 90)
         #expect(NotchSun.angle(at: start.addingTimeInterval(NotchSun.period)) == 0)
+    }
+
+    // Review finding: hovering renewed the five-minute Undo forever.
+    @Test func undoEndsFiveMinutesAfterTheResultFoldsWhateverThePointerDoes() async throws {
+        let model = app()
+        let timers = ManualTimers()
+        let capture = capture(model, timers) { _ in CommandPlan(steps: [.createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction))]) }
+        capture.text = "buy milk"
+        capture.submit(plain: false)
+        await capture.settle()
+        timers.fire(open)
+        let folded = timers.now
+
+        // Hover just before the deadline and leave just after it.
+        timers.now = folded.addingTimeInterval(recall - 1)
+        capture.hover(true)
+        #expect(capture.recallable != nil)
+        timers.now = folded.addingTimeInterval(recall + 1)
+        capture.hover(false)
+        #expect(capture.recallable == nil, "the Undo is gone five minutes after the result folded")
+        #expect(capture.hoverNotice == nil)
+        capture.undo()
+        #expect(try model.database().tasks(with: [.nextAction]).map(\.title) == ["Buy milk"], "a stale Undo button does nothing")
+
+        // Leaving and coming back never pushes the deadline out.
+        let again = capture
+        again.text = "call the vet"
+        again.submit(plain: false)
+        await again.settle()
+        timers.fire(open)
+        let second = timers.now
+        for minute in 1...4 {
+            timers.now = second.addingTimeInterval(Double(minute) * 60)
+            again.hover(true)
+            again.hover(false)
+        }
+        #expect(timers.waiting == [60], "the recall timer only has what is left of the five minutes")
+    }
+
+    // Review finding: the recalled result above a full list overflowed the panel and clipped the notch.
+    @Test func aRecalledNoteAboveAFullListStillFitsThePanel() async throws {
+        let model = app()
+        let store = try model.database()
+        let project = try store.saveProject(title: "Home")
+        for index in 1...20 {
+            let task = try store.clarify(try store.capture(Capture(title: "Today task \(index)")).id, as: Clarification(disposition: .nextAction, project: .existing(project.id), duplicates: .allow))
+            _ = try store.commitToday(task.id)
+        }
+        model.refreshToday()
+        let timers = ManualTimers()
+        let capture = capture(model, timers) { _ in throw CancellationError() }
+        capture.text = String(repeating: "a long line typed into the bar ", count: 6)
+        capture.submit(plain: false)
+        await capture.settle()
+        timers.fire(open)
+        guard capture.hoverNotice != nil, capture.result?.note != nil else { Issue.record("expected a recalled fallback note"); return }
+
+        let layout = TodayNotchLayout()
+        layout.notch = CGSize(width: 185, height: 38)
+        layout.projects = try NotchProjects.load(store)
+        layout.expanded = true
+        let size = TodayNotchView.panelSize(notch: layout.notch)
+        let host = NSHostingView(rootView: TodayNotchView(model: model, layout: layout, capture: capture, press: {}, toggleGlance: {}))
+        host.frame = CGRect(origin: .zero, size: size)
+        for _ in 0..<5 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100)) }
+        #expect(layout.shapeFrame.height > TodayNotchView.maxListHeight, "the list is full")
+        #expect(layout.shapeFrame.minY >= 0, "the header stays at the top edge: \(layout.shapeFrame)")
+        #expect(layout.shapeFrame.maxY <= size.height, "the notch fits the panel: \(layout.shapeFrame) in \(size)")
     }
 
     // The notch controller, without a panel on screen.
