@@ -438,18 +438,32 @@ stack.
    transaction cannot use it. No function the API exposes can set it; pgTAP and
    the API checks prove both. `sync_heads` and the rate counters are written
    only by helpers that run as their owner. The purge job, account deletion's
-   cascade and the service role are not limited.
+   cascade and the service role are not limited. The same holds through
+   GraphQL (`pg_graphql`), which the API checks turn on locally; the hosted
+   project keeps `pg_graphql` disabled anyway (Database → Extensions), since
+   Lekon does not use it.
 2. **`devices` is a plain table**, outside the sync protocol (its groups are not
    defined and the client's validation refuses unknown tables). The app reads
-   and writes its own rows directly. A lapsed account keeps pulling, so it may
-   still register and update its devices: only a cap of 20 devices per account
-   and the field limits apply, not the plan.
+   and writes its own rows directly, and may delete them. A lapsed account
+   keeps pulling, so it may still register and update its devices: only a cap
+   of 20 devices per account and the field limits apply, not the plan. The cap
+   never refuses: a device that registers again (an upsert of its own id) is
+   left alone, and a new device at the cap replaces the one seen longest ago
+   (one never seen first), so a fresh device id per sign-in never locks an
+   account out.
 3. **Clients purge `sync_tombstones`** past the same 180-day horizon. Migration
    `v7` adds `stored_at` (rows kept before `v7` count from the migration), and
    `SyncReplica.purgeTombstones()` removes the old ones; phase 5's sync loop
    calls it.
-4. **A refusal refuses the whole call** and changes nothing, so a refused parent
-   never leaves its child on the server. The error names the change precisely
+4. **A refusal refuses the whole call** and writes no synced row, so a refused
+   parent never leaves its child on the server. Every check runs before
+   anything is written: the input rules, field limits and clock skew of each
+   change, then every merge in memory, the push block and the label check on
+   the call's result; only a call that passes writes. A refusal is returned,
+   not raised: the body is `{"error": {"code": ..., ...}}` with the HTTP status
+   set through PostgREST's `response.status`, so the call commits and its rate
+   count stays. `sync_push` runs under a 5-second statement timeout (a
+   function setting PostgREST applies to the request). The error names the change precisely
    (its `index` in the call, `table`, `id`, and the `field` or `group` at
    fault), so phase 5 can hold back that row and send the rest. Codes:
    `not_signed_in`, `not_entitled`, `invalid_input`, `field_too_long`,
@@ -457,8 +471,10 @@ stack.
    `retry_after`), `database_full`. Every answer and refusal carries the
    server's time (`server_time_ms`); phase 5 uses it to bound clock skew.
 5. **The 450 MB push block** refuses a change that creates a row or makes a
-   stored row larger. Tombstones, and changes that shrink a row or keep its
-   size, pass.
+   stored row's columns larger, whether the result is tombstoned or not (a
+   tombstone carrying grown columns would otherwise let rows grow past the
+   block). A tombstone that keeps its row's columns, and changes that shrink
+   the columns or keep their size, pass.
 6. **The purge** deletes rows whose tombstone is older than 180 days, and tag
    links with `present = false` older than 180 days, but keeps a tombstone that
    a live row still refers to (a project a live task uses, a context a present
@@ -473,7 +489,17 @@ stack.
    server runs no apply rules.
 9. **Rate limits:** 500 changes a call, not counting contexts (a client's dirty
    contexts always travel in one call); 60 push and 120 pull calls a minute;
-   20,000 changes a UTC day. A refused call does not count.
+   20,000 changes a UTC day. A refused call counts, so failing calls cannot
+   be repeated without limit.
+10. **No text holds U+0000.** Postgres text cannot store it, so a row with one
+    could never be pushed and would hold up every push after it. The client
+    refuses it in `SyncValidation` (its own rows before a push, and pulled
+    rows), pinned by an `invalid.json` vector. `sync_push` takes its argument
+    as `json` (PostgREST passes a lone unnamed json parameter the request body
+    as is), so such a row reaches it and is refused with its index, table and
+    id, rather than failing the whole request before it starts. The changes
+    array is the request body; `{"changes": [...]}` is accepted too, but a
+    U+0000 in that form cannot be traced to its row.
 
 ## 4. Accounts and sign-in
 

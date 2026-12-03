@@ -5,11 +5,28 @@ create schema if not exists tests;
 grant usage on schema tests to anon, authenticated;
 
 -- The shared JSON vectors (Tests/Fixtures/sync-vectors/*.json), loaded by run.sh.
-create table if not exists tests.sync_vectors (name text primary key, body jsonb not null);
+-- Kept as json: invalid.json has a U+0000, which jsonb cannot hold.
+create table if not exists tests.sync_vectors (name text primary key, body json not null);
 grant select on tests.sync_vectors to anon, authenticated;
 
 create or replace function tests.vector(file text) returns jsonb language sql stable as $$
+  select body::jsonb from tests.sync_vectors where name = file
+$$;
+
+create or replace function tests.vector_json(file text) returns json language sql stable as $$
   select body from tests.sync_vectors where name = file
+$$;
+
+-- The rows of invalid.json, each as the json text it has in the file. Any json operator that reads a string fails on a U+0000
+-- escape, so the escape is swapped out while the file is taken apart and put back in each row.
+create or replace function tests.invalid_rows() returns table (name text, r json) language sql stable as $$
+  select e ->> 'name', replace((e -> 'row')::text, '\uffff', '\u0000')::json
+  from json_array_elements(replace((select body::text from tests.sync_vectors where name = 'invalid'), '\u0000', '\uffff')::json -> 'invalid') e
+$$;
+
+-- sync_push takes one json value; the tests build changes as jsonb.
+create or replace function tests.push(changes jsonb) returns jsonb language sql as $$
+  select public.sync_push(changes::json)
 $$;
 
 -- A new account (the auth trigger gives it a beta entitlement, a sync head and counters).
@@ -83,25 +100,28 @@ create or replace function tests.tombstone(tbl text, id text, clock text) return
   select jsonb_build_object('table', tbl, 'id', id, 'clocks', jsonb_build_object('deleted', clock))
 $$;
 
--- The `lekon:<code>` a call raises, or 'ok'. Lets a test check refusals and their details in one place.
+-- The `lekon:<code>` a call refuses with (returned {"error": {"code": ...}} or raised), or 'ok'.
 create or replace function tests.refusal(call text) returns text language plpgsql as $$
+declare result jsonb;
 begin
-  execute call;
+  if call ~* '^\s*select\M' then
+    execute format('select (select value from jsonb_each(to_jsonb(q.*)) limit 1) from (%s) q limit 1', call) into result;
+    if jsonb_typeof(result) = 'object' and result ? 'error' then return 'lekon:' || (result -> 'error' ->> 'code'); end if;
+  else
+    execute call;
+  end if;
   return 'ok';
 exception when others then
   return sqlerrm;
 end
 $$;
 
--- The details JSON of the refusal a call raises, or null.
+-- The error object of the refusal a call returns, without its code, or null.
 create or replace function tests.refusal_detail(call text) returns jsonb language plpgsql as $$
-declare d text;
+declare result jsonb;
 begin
-  execute call;
-  return null;
-exception when others then
-  get stacked diagnostics d = pg_exception_detail;
-  return d::jsonb;
+  execute call into result;
+  return (result -> 'error') - 'code';
 end
 $$;
 

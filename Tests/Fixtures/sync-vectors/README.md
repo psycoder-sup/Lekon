@@ -71,7 +71,8 @@ applied. A row is valid when:
 - with fields, the row is whole: every group of its table has a clock and
   every column, and no field is outside the table (a tag link: `present`);
 - values fit their columns: text or `null` for text (`project_id` and
-  `merged_into` must be lowercase UUIDs), a finite number or `null` for
+  `merged_into` must be lowercase UUIDs; no text holds U+0000, which Postgres
+  text cannot store, so `invalid.json` carries one as `\u0000`), a finite number or `null` for
   timestamps, a whole number that fits a signed 64-bit integer or `null` for
   `estimate_minutes`, a boolean for `archived` and `present`;
 - with fields, the store's own rules hold, so writing the row can never fail:

@@ -142,8 +142,8 @@ create index task_contexts_seq on public.task_contexts (user_id, server_seq);
 create index commitments_seq on public.commitments (user_id, server_seq);
 
 -- The devices of an account, for the one-Mac Suggestions rule (§5). Not part of the sync protocol: the app reads and writes its
--- own rows directly. A lapsed account keeps pulling, so it may still register and update its devices; a cap and field limits
--- bound what an account can store here.
+-- own rows directly (and may delete them). A lapsed account keeps pulling, so it may still register and update its devices; a
+-- cap and field limits bound what an account can store here.
 create table public.devices (
   user_id        uuid not null default auth.uid() references auth.users on delete cascade,
   id             uuid not null,
@@ -209,14 +209,19 @@ begin
 end
 $$;
 
--- At most 20 devices per account.
+-- At most 20 devices per account. A device that registers again (an upsert of its own id) is never refused. A new device at
+-- the cap takes the place of the one seen longest ago (never seen first), so a fresh device id per sign-in never locks an
+-- account out of registering its next Mac.
 create or replace function private.devices_cap() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
   perform pg_advisory_xact_lock(hashtextextended('devices:' || new.user_id::text, 0));
-  if (select count(*) from public.devices d where d.user_id = new.user_id) >= 20 then
-    raise exception 'lekon:too_many_devices' using errcode = 'PT400', detail = '{"limit": 20}';
-  end if;
+  if exists (select 1 from public.devices d where d.user_id = new.user_id and d.id = new.id) then return new; end if;
+  delete from public.devices d
+  where d.user_id = new.user_id
+    and d.id in (select o.id from public.devices o where o.user_id = new.user_id
+                 order by o.last_seen_at asc nulls first, o.updated_at asc, o.id
+                 limit greatest(0, (select count(*) from public.devices c where c.user_id = new.user_id) - 19));
   return new;
 end
 $$;
@@ -248,8 +253,9 @@ create policy own_rows on public.devices for select to authenticated using (user
 create policy own_insert on public.devices for insert to authenticated with check (user_id = (select auth.uid()));
 create policy own_update on public.devices for update to authenticated
   using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+create policy own_delete on public.devices for delete to authenticated using (user_id = (select auth.uid()));
 revoke all on public.devices from anon, authenticated;
-grant select, insert (id, name, suggestions_on, last_seen_at), update (name, suggestions_on, last_seen_at, updated_at)
+grant select, delete, insert (id, name, suggestions_on, last_seen_at), update (name, suggestions_on, last_seen_at, updated_at)
   on public.devices to authenticated;
 
 alter table public.sync_heads enable row level security;

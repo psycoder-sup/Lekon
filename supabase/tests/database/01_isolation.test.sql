@@ -10,7 +10,7 @@ select '11111111-1111-4111-8111-111111111111' as task, 'a1111111-0000-4000-8000-
 
 -- Both users push the same ids: rows are keyed per user, so neither sees or touches the other's.
 create function pg_temp.push_set(title text, clock text) returns jsonb language sql as $$
-  select public.sync_push(jsonb_build_array(
+  select tests.push(jsonb_build_array(
     tests.project('a1111111-0000-4000-8000-000000000001', title, clock),
     tests.context('c1111111-0000-4000-8000-000000000001', title, clock),
     tests.task('11111111-1111-4111-8111-111111111111', title, clock, '{"project_id": "a1111111-0000-4000-8000-000000000001"}'),
@@ -58,9 +58,16 @@ select isnt(tests.refusal('update public.sync_heads set last_seq = 0'), 'ok', 'A
 select isnt(tests.refusal('update public.entitlements set plan = ''pro'''), 'ok', 'A cannot write its entitlement');
 select isnt(tests.refusal('insert into private.sync_counters (user_id) values (auth.uid())'), 'ok', 'A cannot reach the rate counters');
 -- The marker sync_push sets ends with its call: a direct write after it in the same transaction is still refused.
-select is(tests.refusal(format('select public.sync_push(''[]''); insert into public.projects (id, title, archived, clocks, server_seq) values (%L, ''x'', false, ''{}'', 99)', gen_random_uuid())),
+create function pg_temp.push_then_insert() returns void language plpgsql as $f$
+begin
+  perform tests.push('[]');
+  insert into public.projects (id, title, archived, clocks, server_seq) values (gen_random_uuid(), 'x', false, '{}', 99);
+end
+$f$;
+grant execute on function pg_temp.push_then_insert() to authenticated;
+select is(tests.refusal('select pg_temp.push_then_insert()'),
   'lekon:direct_write', 'a direct write after sync_push in the same transaction is refused');
-select is(tests.refusal(format('select public.sync_push(%L)', jsonb_build_array(tests.project(:'project', 'x', :'clock') || '{"fields": {"title": "x", "archived": false, "user_id": "00000000-0000-0000-0000-000000000000"}}'))),
+select is(tests.refusal(format('select tests.push(%L)', jsonb_build_array(tests.project(:'project', 'x', :'clock') || '{"fields": {"title": "x", "archived": false, "user_id": "00000000-0000-0000-0000-000000000000"}}'))),
   'lekon:invalid_input', 'a pushed row cannot carry a user_id');
 
 -- Through the RPCs: A's pull returns only A's rows, and B's rows are unchanged after A pushed the same ids.
@@ -76,7 +83,7 @@ select tests.act_as_anon();
 select isnt(tests.refusal('select count(*) from public.tasks'), 'ok', 'anon cannot read tasks');
 select isnt(tests.refusal('select count(*) from public.sync_heads'), 'ok', 'anon cannot read sync heads');
 select isnt(tests.refusal('select public.sync_pull(0, 10)'), 'ok', 'anon cannot pull');
-select isnt(tests.refusal('select public.sync_push(''[]'')'), 'ok', 'anon cannot push');
+select isnt(tests.refusal('select tests.push(''[]'')'), 'ok', 'anon cannot push');
 
 -- Realtime: a change to B's sync_heads row reaches only B's subscription (realtime.apply_rls is how Realtime decides).
 select tests.act_as_owner();
@@ -95,18 +102,20 @@ select is(pg_temp.realtime_receivers(:'b'), array['bbbbbbbb-1111-4111-8111-bbbbb
 select is(pg_temp.realtime_receivers(:'a'), array['aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa']::uuid[], 'Realtime sends A''s head change to A only');
 select tests.act_as_owner();
 
--- Nothing the API can call sets the write marker but sync_push: no other function in an exposed schema mentions it or set_config.
+-- Nothing the API can call sets the write marker but sync_push: no other function in an exposed schema sets configuration,
+-- and no private helper mentions the marker (the only private helper that sets configuration sets the HTTP status).
 select is_empty($$
   select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname in ('public', 'graphql_public')
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))
-    and (p.prosrc ilike '%set_config%' or p.prosrc ilike '%lekon.sync_push%' or p.prosrc ilike '%set_config%')
-    and p.oid <> 'public.sync_push(jsonb)'::regprocedure $$,
+    and (p.prosrc ilike '%set_config%' or p.prosrc ilike '%lekon.sync_push%')
+    and p.oid <> 'public.sync_push(json)'::regprocedure $$,
   'no API-callable function but sync_push sets configuration');
 select is_empty($$
   select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-  where n.nspname = 'private' and p.prosrc ilike '%set_config%' $$,
-  'no private helper sets configuration');
+  where n.nspname = 'private'
+    and p.prosrc ilike '%set_config%' and p.oid <> 'private.sync_refusal(text, integer, jsonb)'::regprocedure $$,
+  'no private helper sets the marker or other configuration');
 
 -- Deleting a user removes every row of theirs.
 delete from auth.users where id = :'b';

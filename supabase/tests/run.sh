@@ -26,12 +26,15 @@ psql_local < supabase/tests/helpers.sql
     name=$(basename "$file" .json)
     printf "insert into tests.sync_vectors (name, body) values ('%s', \$lekon_vector\$" "$name"
     cat "$file"
-    printf "\$lekon_vector\$::jsonb);\n"
+    printf "\$lekon_vector\$::json);\n"
   done
 } | psql_local
 
 supabase test db --local supabase/tests/database
 
+# The API checks also prove the guard and isolation through GraphQL, so pg_graphql is turned on in the local database
+# (the hosted project keeps it off; supabase/README.md).
+psql_local -c "create extension if not exists pg_graphql"
 eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
 LEKON_API_URL="$API_URL" LEKON_ANON_KEY="$ANON_KEY" LEKON_DB_CONTAINER="$db_container" python3 supabase/tests/api_check.py
 echo "All sync server tests passed."

@@ -3,7 +3,7 @@
 -- The thresholds live in app_config, so the tests lower them instead of filling the database.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(25);
+select plan(28);
 
 -- Sign-up stop (the Before User Created hook).
 select is(private.before_user_created('{"user": {}}'), '{}'::jsonb, 'below 400 MB the hook lets a sign-up through');
@@ -20,11 +20,12 @@ select is((select push_block_bytes from public.app_config), 471859200::bigint, '
 -- Push block: once the database passes it, only changes that add no data pass.
 select tests.create_user('block@example.test') as uid, tests.clock(-60000) as c1, tests.clock(-50000) as c2 \gset
 select tests.act_as(:'uid');
-create function pg_temp.push(rows jsonb) returns text language sql as $$ select tests.refusal(format('select public.sync_push(%L)', rows)) $$;
+create function pg_temp.push(rows jsonb) returns text language sql as $$ select tests.refusal(format('select tests.push(%L)', rows)) $$;
 grant execute on function pg_temp.push(jsonb) to authenticated;
 select is(pg_temp.push(jsonb_build_array(
   tests.project('a1111111-0000-4000-8000-000000000001', 'Q4 planning', :'c1'),
-  tests.project('a1111111-0000-4000-8000-000000000002', 'Garden', :'c1'))), 'ok', 'below the block pushes pass');
+  tests.project('a1111111-0000-4000-8000-000000000002', 'Garden', :'c1'),
+  tests.task('11111111-1111-4111-8111-111111111111', 'Water the plants', :'c1'))), 'ok', 'below the block pushes pass');
 select tests.act_as_owner();
 update public.app_config set push_block_bytes = 0;
 select tests.act_as(:'uid');
@@ -34,6 +35,14 @@ select is(pg_temp.push(jsonb_build_array(tests.project('a1111111-0000-4000-8000-
 select is(pg_temp.push(jsonb_build_array(tests.project('a1111111-0000-4000-8000-000000000001', 'Q4 plan', :'c2'))), 'ok', 'an edit that shrinks a row passes');
 select is(pg_temp.push(jsonb_build_array(tests.tombstone('projects', 'a1111111-0000-4000-8000-000000000002', tests.clock(-40000)))), 'ok', 'a tombstone passes');
 select is((select count(*)::int from public.projects where deleted), 1, 'and deletes the row');
+-- A row that ends as a tombstone may not grow either: new notes and a newer tombstone in one change are refused.
+select is(pg_temp.push(jsonb_build_array(jsonb_build_object('table', 'tasks', 'id', '11111111-1111-4111-8111-111111111111',
+  'fields', (tests.task('11111111-1111-4111-8111-111111111111', 'Water the plants', :'c1') -> 'fields') || jsonb_build_object('notes', repeat('n', 20000)),
+  'clocks', (tests.task('11111111-1111-4111-8111-111111111111', 'x', :'c1') -> 'clocks') || jsonb_build_object('notes', :'c2', 'deleted', tests.clock(-30000))))),
+  'lekon:database_full', 'a tombstone whose columns grow is refused');
+select is((select notes from public.tasks), null, 'and the notes are not stored');
+select is(pg_temp.push(jsonb_build_array(tests.tombstone('tasks', '11111111-1111-4111-8111-111111111111', tests.clock(-30000)))), 'ok',
+  'a bare tombstone that keeps the columns passes');
 select tests.act_as_owner();
 update public.app_config set push_block_bytes = 450 * 1024 * 1024;
 

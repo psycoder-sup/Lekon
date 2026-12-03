@@ -3,7 +3,7 @@
 -- phase 2 item 1). The input rules are also run end to end through sync_push.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(13);
+select plan(14);
 
 select ok((select count(*) from tests.sync_vectors) = 4, 'the four vector files are loaded (run supabase/tests/run.sh)');
 
@@ -31,10 +31,21 @@ where expect ? 'deleted' and (expect ->> 'deleted')::boolean <> private.sync_is_
 select ok((select count(*) from merge_results) > 0, 'merge.json has cases');
 select is_empty('select * from merge_mismatches', 'every merge.json case agrees with Swift, both ways');
 
--- invalid.json: every valid row passes and every invalid row is refused.
-select is_empty($$ select r from jsonb_array_elements(tests.vector('invalid') -> 'valid') r where private.sync_check(r) is not null $$,
+-- invalid.json: every valid row passes and every invalid row is refused. It is read as json: one row holds a U+0000, which
+-- jsonb cannot, and the server refuses such a row before sync_check (sync_push, "a text value contains U+0000").
+create function pg_temp.check_json(r json) returns text language plpgsql as $f$
+begin
+  return private.sync_check(r::jsonb);
+exception when untranslatable_character then
+  return 'a text value contains U+0000';
+end
+$f$;
+grant execute on function pg_temp.check_json(json) to authenticated;
+select is_empty($$ select r from jsonb_array_elements((replace(tests.vector_json('invalid')::text, '\u0000', '')::jsonb -> 'valid')) r where private.sync_check(r) is not null $$,
   'every valid row of invalid.json passes the input rules');
-select is_empty($$ select c ->> 'name' from jsonb_array_elements(tests.vector('invalid') -> 'invalid') c where private.sync_check(c -> 'row') is null $$,
+select ok((select count(*) from tests.invalid_rows() c where pg_temp.check_json(c.r) = 'a text value contains U+0000') = 1,
+  'invalid.json carries one row with a U+0000');
+select is_empty($$ select c.name from tests.invalid_rows() c where pg_temp.check_json(c.r) is null $$,
   'every invalid row of invalid.json is refused');
 
 -- hlc.json
@@ -54,14 +65,14 @@ select is_empty($$ select c ->> 'name' from jsonb_array_elements(tests.vector('h
 -- End to end: sync_push accepts the valid rows and refuses each invalid one, changing nothing.
 select tests.create_user('vectors@example.test') as uid \gset
 select tests.act_as(:'uid');
-select is(tests.refusal(format('select public.sync_push(%L::jsonb)', tests.vector('invalid') -> 'valid')), 'ok',
+select is(tests.refusal(format('select tests.push(%L::jsonb)', (replace(tests.vector_json('invalid')::text, '\u0000', '')::jsonb -> 'valid'))), 'ok',
   'sync_push accepts the valid rows of invalid.json in one call');
-select is_empty($$ select c ->> 'name' from jsonb_array_elements(tests.vector('invalid') -> 'invalid') c
-  where tests.refusal(format('select public.sync_push(%L::jsonb)', jsonb_build_array(c -> 'row'))) not like 'lekon:invalid_input' $$,
+select is_empty($$ select c.name from tests.invalid_rows() c
+  where tests.refusal(format('select public.sync_push(%L::json)', json_build_array(c.r))) not like 'lekon:invalid_input' $$,
   'sync_push refuses every invalid row of invalid.json as invalid_input');
 
 -- A pulled row is the pushed row: values unchanged (no timestamp rounding), clocks the same.
-create temp table pushed as select r from jsonb_array_elements(tests.vector('invalid') -> 'valid') r;
+create temp table pushed as select r from jsonb_array_elements((replace(tests.vector_json('invalid')::text, '\u0000', '')::jsonb -> 'valid')) r;
 grant select on pushed to authenticated;
 create temp table pulled as select p -> 'row' as r from jsonb_array_elements(public.sync_pull(0, 1000) -> 'rows') p;
 select is((select count(*) from pulled), (select count(*) from pushed), 'every valid row comes back from sync_pull');

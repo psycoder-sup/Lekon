@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""End-to-end checks of the sync server through the real local API (Auth, PostgREST), run by supabase/tests/run.sh.
+"""End-to-end checks of the sync server through the real local API (Auth, PostgREST, GraphQL), run by supabase/tests/run.sh.
 
 The pgTAP tests prove the database rules; this proves they hold through the HTTP routes a client actually has: sign-up (and the
-Before User Created hook), the two RPCs, and direct table writes. It talks only to the LOCAL stack, whose URL and throwaway
+Before User Created hook), the two RPCs, direct table writes, and GraphQL. It talks only to the LOCAL stack, whose URL and throwaway
 anon key run.sh reads from `supabase status`; nothing here is a secret or a hosted project. Standard library only.
 """
 import json
@@ -67,14 +67,19 @@ def project(project_id, title, at):
 
 
 def refusal(body):
-    """The `lekon:<code>` and details of an error body, or (None, None)."""
-    if not isinstance(body, dict):
+    """The `lekon:<code>` and the error object of a refused call, or (None, None)."""
+    if not isinstance(body, dict) or not isinstance(body.get("error"), dict):
         return None, None
-    try:
-        details = json.loads(body.get("details") or "null")
-    except ValueError:
-        details = None
-    return body.get("message"), details
+    return "lekon:" + body["error"]["code"], body["error"]
+
+
+def push(changes, token):
+    """sync_push takes the changes array as the whole request body."""
+    return call("POST", "/rest/v1/rpc/sync_push", changes, token)
+
+
+def graphql(query, token=None):
+    return call("POST", "/graphql/v1", {"query": query}, token)
 
 
 # Sign-up works below the stop, and each account gets its own session.
@@ -86,7 +91,7 @@ token_a, token_b = a["access_token"], b["access_token"]
 
 # The RPCs.
 pid = str(uuid.uuid4())
-status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(pid, "A's project", clock())]}, token_a)
+status, body = push([project(pid, "A's project", clock())], token_a)
 check(status == 200 and body["accepted"] == 1 and "server_time_ms" in body, "sync_push accepts a change", f"{status} {body}")
 status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 100}, token_a)
 check(status == 200 and [r["row"]["id"] for r in body["rows"]] == [pid] and "server_time_ms" in body, "sync_pull returns it", f"{status} {body}")
@@ -94,17 +99,36 @@ status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows
 check(status == 200 and body["rows"] == [], "another account's pull does not see it", f"{status} {body}")
 status, body = call("GET", f"/rest/v1/projects?id=eq.{pid}", token=token_b)
 check(status == 200 and body == [], "another account's table read does not see it", f"{status} {body}")
-status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(pid, "B's overwrite", clock(-1000))]}, token_b)
+status, body = push([project(pid, "B's overwrite", clock(-1000))], token_b)
 status, body = call("GET", f"/rest/v1/projects?id=eq.{pid}&select=title", token=token_a)
 check(status == 200 and body == [{"title": "A's project"}], "another account's push of the same id leaves it alone", f"{status} {body}")
 
 # Refusals carry an HTTP status and a code, and the row at fault.
-status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(str(uuid.uuid4()), "future", clock(400_000))]}, token_a)
+status, body = push([project(str(uuid.uuid4()), "future", clock(400_000))], token_a)
 message, details = refusal(body)
 check(status == 409 and message == "lekon:clock_skew" and details.get("index") == 0 and "server_time_ms" in details,
       "a skewed clock is refused with 409 and the row", f"{status} {body}")
-status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(str(uuid.uuid4()), "x" * 1001, clock())]}, token_a)
+status, body = push([project(str(uuid.uuid4()), "x" * 1001, clock())], token_a)
 check(status == 400 and refusal(body)[0] == "lekon:field_too_long", "an over-long field is refused with 400", f"{status} {body}")
+status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(str(uuid.uuid4()), "object form", clock())]}, token_a)
+check(status == 200 and body["accepted"] == 1, "sync_push also takes {changes: [...]}", f"{status} {body}")
+
+# A U+0000 in a text field reaches sync_push and is refused with its row, instead of failing the request (22P05).
+nul_id = str(uuid.uuid4())
+status, body = push([project(str(uuid.uuid4()), "fine", clock()), project(nul_id, "Call\u0000 the bank", clock())], token_a)
+message, details = refusal(body)
+check(status == 400 and message == "lekon:invalid_input" and details.get("index") == 1 and details.get("id") == nul_id,
+      "a U+0000 is refused naming its row", f"{status} {body}")
+
+# A refused call counts against the rate limits (the refusal is returned, so its count commits).
+def push_calls(user_token):
+    status, body = call("GET", "/auth/v1/user", token=user_token)
+    out = subprocess.run(["docker", "exec", "-i", DB_CONTAINER, "psql", "-X", "-At", "-U", "postgres", "-d", "postgres", "-c",
+                          f"select push_calls from private.sync_counters where user_id = '{body['id']}'"], check=True, capture_output=True, text=True)
+    return int(out.stdout.strip())
+before = push_calls(token_a)
+status, body = push([{"table": "nope"}], token_a)
+check(status == 400 and push_calls(token_a) == before + 1, "a refused push still counts as a push call", f"{status} {body}")
 
 # Direct writes through the REST API are refused; only sync_push writes synced rows.
 status, body = call("POST", "/rest/v1/projects", {"id": str(uuid.uuid4()), "title": "direct", "archived": False, "clocks": {}, "server_seq": 1}, token_a)
@@ -132,6 +156,25 @@ check(status in (401, 403, 404), "anon cannot pull", f"{status} {body}")
 status, body = call("GET", "/rest/v1/tasks")
 check(status in (401, 403, 404), "anon cannot read tasks", f"{status} {body}")
 
+# GraphQL (pg_graphql, enabled for this check; the hosted project keeps it off): the same isolation and guard hold.
+status, body = graphql("{ projectsCollection { edges { node { id title } } } }", token_b)
+titles = [e["node"]["title"] for e in (body.get("data") or {}).get("projectsCollection", {}).get("edges", [])] if status == 200 else None
+check(titles is not None and "A's project" not in titles, "GraphQL shows another account none of A's rows", f"{status} {body}")
+status, body = graphql("{ projectsCollection { edges { node { id } } } }", token_a)
+check(status == 200 and pid in [e["node"]["id"] for e in body["data"]["projectsCollection"]["edges"]], "GraphQL shows A its own rows", f"{status} {body}")
+for name, mutation in [
+    ("insert", 'mutation { insertIntoProjectsCollection(objects: [{id: "%s", title: "gql", archived: false, clocks: "{}", serverSeq: "1"}]) { affectedCount } }' % uuid.uuid4()),
+    ("update", 'mutation { updateProjectsCollection(set: {title: "gql"}, filter: {id: {eq: "%s"}}) { affectedCount } }' % pid),
+    ("delete", 'mutation { deleteFromProjectsCollection(filter: {id: {eq: "%s"}}) { affectedCount } }' % pid),
+    ("sync_heads update", 'mutation { updateSyncHeadsCollection(set: {lastSeq: "0"}) { affectedCount } }'),
+]:
+    status, body = graphql(mutation, token_a)
+    check(isinstance(body, dict) and body.get("errors"), f"a GraphQL {name} is refused", f"{status} {body}")
+status, body = graphql("{ projectsCollection { edges { node { id } } } }")
+check(isinstance(body, dict) and (body.get("errors") or not body["data"]["projectsCollection"]["edges"]), "anon sees nothing through GraphQL", f"{status} {body}")
+status, body = call("GET", f"/rest/v1/projects?id=eq.{pid}&select=title", token=token_a)
+check(status == 200 and body == [{"title": "A's project"}], "the row is unchanged after the GraphQL attempts", f"{status} {body}")
+
 # Devices: written directly, own rows only.
 device = str(uuid.uuid4())
 status, body = call("POST", "/rest/v1/devices", {"id": device, "name": "MacBook Air", "suggestions_on": True}, token_a)
@@ -147,7 +190,7 @@ try:
     check(status == 403 and "Lekon is not taking new accounts right now." in text, "past 400 MB a sign-up is refused", f"{status} {body}")
 finally:
     sql("update public.app_config set signup_stop_bytes = 400 * 1024 * 1024")
-status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(str(uuid.uuid4()), "still syncing", clock())]}, token_a)
+status, body = push([project(str(uuid.uuid4()), "still syncing", clock())], token_a)
 check(status == 200, "existing accounts keep syncing", f"{status} {body}")
 
 if failures:

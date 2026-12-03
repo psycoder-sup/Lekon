@@ -2,13 +2,13 @@
 -- truncated, and the refusal names the change precisely.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(27);
+select plan(33);
 
 select tests.create_user('limits@example.test') as uid, tests.clock(-60000) as clock \gset
 select tests.act_as(:'uid');
 
-create function pg_temp.push(rows jsonb) returns text language sql as $$ select tests.refusal(format('select public.sync_push(%L)', rows)) $$;
-create function pg_temp.detail(rows jsonb) returns jsonb language sql as $$ select tests.refusal_detail(format('select public.sync_push(%L)', rows)) $$;
+create function pg_temp.push(rows jsonb) returns text language sql as $$ select tests.refusal(format('select tests.push(%L)', rows)) $$;
+create function pg_temp.detail(rows jsonb) returns jsonb language sql as $$ select tests.refusal_detail(format('select tests.push(%L)', rows)) $$;
 grant execute on function pg_temp.push(jsonb), pg_temp.detail(jsonb) to authenticated;
 
 -- Field limits, in Unicode code points: title 1,000, notes 20,000, waiting_on 500, label 100.
@@ -26,6 +26,22 @@ select is(pg_temp.detail(jsonb_build_array(tests.project(gen_random_uuid(), 'fin
   '{"index": 1, "table": "tasks", "id": "22222222-2222-4222-8222-222222222222", "field": "title", "limit": 1000}'::jsonb,
   'the refusal names the change, its field and the limit');
 select is((select count(*)::int from public.projects where title = 'fine'), 0, 'a refused call changes nothing, not even its valid rows');
+-- A refusal found at the end (the label check) still writes nothing and takes no sequence: every check runs before any write.
+select is(pg_temp.push((select jsonb_agg(tests.project(gen_random_uuid(), 'p' || n, :'clock')) from generate_series(1, 400) n)
+                       || jsonb_build_array(tests.context(gen_random_uuid(), 'phone', :'clock'), tests.context(gen_random_uuid(), 'PHONE', :'clock'))),
+  'lekon:duplicate_label', 'a call refused by its label check');
+select is((select count(*)::int from public.projects), 0, 'writes none of its rows');
+select is((select last_seq from public.sync_heads), (select max(server_seq) from public.tasks), 'and takes no sequence');
+-- Refused calls count against the rate limits: the refusal is returned, so the call's count commits.
+select tests.act_as_owner();
+select push_calls as calls_before from private.sync_counters where user_id = :'uid' \gset
+select tests.act_as(:'uid');
+select is(pg_temp.push('[{"table": "nope"}]'), 'lekon:invalid_input', 'a malformed call is refused');
+select tests.act_as_owner();
+select is((select push_calls from private.sync_counters where user_id = :'uid'), :'calls_before'::int + 1, 'and still counts as a push call');
+select ok((select proconfig @> array['statement_timeout=5s'] from pg_proc where oid = 'public.sync_push(json)'::regprocedure),
+  'sync_push runs under a 5-second statement timeout');
+select tests.act_as(:'uid');
 
 -- Clock skew: a clock more than five minutes ahead of the server's time is refused.
 select is(pg_temp.push(jsonb_build_array(tests.project(gen_random_uuid(), 'soon', tests.clock(290000)))), 'ok', 'a clock 4m50s ahead passes');
