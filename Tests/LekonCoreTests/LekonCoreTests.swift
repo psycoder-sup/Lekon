@@ -173,7 +173,10 @@ private func fresh(now: Date = instant("2026-10-30T03:00:00Z"), origin: String =
     let after = try store.show(task.id).task
     #expect(after.status == .nextAction); #expect(after.project == garden.id); #expect(after.projectTitle == "Garden")
     #expect(try store.list().items.map(\.id).contains(task.id))
-    #expect(!(try store.review().stalledProjects.map(\.id).contains(garden.id)))
+    let shed = try store.saveProject(title:"Shed")
+    #expect(try store.review().stalledProjects.map(\.id).contains(shed.id))
+    try store.archiveProject(shed.id)
+    #expect(!(try store.review().stalledProjects.map(\.id).contains(shed.id)))
     var patch = TaskPatch(); patch.project = .set(.existing(garden.id))
     #expect(throws:LekonError.self) { try store.update(task.id,with:patch) }
     #expect(throws:LekonError.self) { try store.archiveProject("no-such-project") }
