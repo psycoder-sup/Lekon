@@ -40,17 +40,27 @@ struct PendingCaptures {
     }
 }
 
+/// Runs `fire` once after `seconds`, unless the returned cancel runs first. Tests pass their own clock.
+typealias NoticeTimer = @MainActor (_ seconds: Double, _ fire: @escaping @MainActor () -> Void) -> () -> Void
+
 /// Routes a quick capture: to Suggestions, which answer with a plan of Lekon operations, or straight to Inbox.
 /// The bar closes as soon as the user presses Return; progress, the result with Undo, and any confirmation show in the notch.
+/// The notch stays out of the way: a working line, a result or a fallback note opens it for a few seconds and then folds away.
+/// While Suggestions work, or a plan waits for Run, the folded notch's sun turns. A plan that waits for Run keeps the notch open until the user answers.
 /// The typed text is never lost: when Suggestions are off, fail, time out, or answer with nothing usable, the text is too long for them, or the user cancels a plan, it is saved to Inbox as typed.
 /// A plan that drops, archives, or changes many tasks waits for Run in the notch; everything else runs at once, with Undo.
 @MainActor
 final class QuickCapture: ObservableObject {
-    /// How long a result stays in the notch while the pointer is away from it.
-    static let resultSeconds: Double = 6
+    /// How long a working line, a result or a fallback note stays open while the pointer is away from it.
+    nonisolated static let openSeconds: Double = 2.5
+    /// How long a folded result can come back on hover with its Undo.
+    nonisolated static let recallSeconds: Double = 300
 
     @Published var text = ""
+    /// What quick capture is doing, open in the notch or folded away. A folded working or waiting notice turns the sun; a folded result with Undo comes back on hover.
     @Published private(set) var notice: QuickCaptureNotice?
+    /// The notch is open on the notice.
+    @Published private(set) var isOpen = false
     /// Set while the bar's own save failed, so the text stays in the bar with the reason.
     @Published private(set) var error: String?
 
@@ -61,11 +71,17 @@ final class QuickCapture: ObservableObject {
     /// The one submission out with Suggestions, by its own id, so an identical later text is never mistaken for it.
     private var pending: PendingCaptures.Entry?
     private var job: Task<Void, Never>?
-    private var expiry: Task<Void, Never>?
+    private let timer: NoticeTimer
+    private var cancelTimer: (() -> Void)?
     private var hovering = false
+    private let now: @MainActor () -> Date
+    /// When the folded result's Undo stops coming back on hover: `recallSeconds` after it first folded, whatever the pointer does.
+    private var recallDeadline: Date?
 
-    init(app: AppModel, planner: (@MainActor (String) async throws -> CommandPlan)? = nil, suggestionsOn: (@MainActor () -> Bool)? = nil, journal: PendingCaptures = PendingCaptures(defaults: InstanceScope.current.defaults)) {
+    init(app: AppModel, planner: (@MainActor (String) async throws -> CommandPlan)? = nil, suggestionsOn: (@MainActor () -> Bool)? = nil, journal: PendingCaptures = PendingCaptures(defaults: InstanceScope.current.defaults), timer: @escaping NoticeTimer = QuickCapture.sleepTimer, now: @escaping @MainActor () -> Date = { Date() }) {
         self.app = app
+        self.timer = timer
+        self.now = now
         self.planner = planner ?? { [unowned app] text in try await app.suggestions.command(text: text) }
         self.suggestionsOn = suggestionsOn ?? { [unowned app] in app.suggestions.isOn }
         self.journal = journal
@@ -77,6 +93,27 @@ final class QuickCapture: ObservableObject {
     var result: QuickCaptureResult? { if case .done(let value) = notice { value } else { nil } }
 
     var isBusy: Bool { pending != nil }
+
+    /// Suggestions are working on the text, or their plan waits for Run: the sun turns.
+    var isWorking: Bool {
+        switch notice {
+        case .working, .confirming: true
+        default: false
+        }
+    }
+
+    /// The folded result that hovering the notch shows again, while its Undo is still offered.
+    var recallable: QuickCaptureResult? {
+        guard !isOpen, let result, result.undo != nil, !result.undone, let recallDeadline, now() < recallDeadline else { return nil }
+        return result
+    }
+
+    /// What the notch shows above its list when the pointer opens it over a folded notice: the line still working, or the result with Undo.
+    var hoverNotice: QuickCaptureNotice? {
+        guard !isOpen else { return nil }
+        if case .working = notice { return notice }
+        return recallable.map { .done($0) }
+    }
 
     /// Returns true when the bar can close: the text was saved, or handed to Suggestions, which report in the notch.
     @discardableResult
@@ -152,6 +189,8 @@ final class QuickCapture: ObservableObject {
 
     func undo() {
         guard var current = result, let undo = current.undo, !current.undone else { return }
+        // A folded result's Undo ends with its recall time, even if the notch still shows it.
+        guard isOpen || recallable != nil else { return }
         do {
             try app.database().undo(undo)
             current.undone = true
@@ -162,33 +201,69 @@ final class QuickCapture: ObservableObject {
         app.reload()
     }
 
-    /// The notch keeps a result while the pointer is on it, and lets it go a few seconds after the pointer leaves.
+    /// The pointer is on the notch. An open notice waits while it stays there and folds a few seconds after it leaves; a folded result's recall time runs on regardless.
     func hover(_ inside: Bool) {
         guard hovering != inside else { return }
         hovering = inside
-        if inside { expiry?.cancel(); expiry = nil } else { scheduleExpiry() }
+        if inside { if isOpen { stopTimer() } } else { startTimer() }
     }
 
+    /// The Done button, and the timer: the notch folds away now. A plan waiting for Run never folds; it needs Run or Cancel.
     func dismiss() {
-        guard !isBusy else { return }
-        expiry?.cancel(); expiry = nil
-        notice = nil
+        if case .confirming = notice { return }
+        stopTimer()
+        isOpen = false
+        if recallDeadline == nil, let result, result.undo != nil, !result.undone { recallDeadline = now().addingTimeInterval(Self.recallSeconds) }
+        // A folded line still working turns the sun, and a folded result with Undo waits for a hover; anything else is finished.
+        if case .working = notice {} else if recallable == nil { notice = nil }
+        startTimer()
     }
 
     private func show(_ value: QuickCaptureNotice) {
         notice = value
-        expiry?.cancel(); expiry = nil
-        if !hovering { scheduleExpiry() }
+        isOpen = true
+        recallDeadline = nil
+        startTimer()
     }
 
-    private func scheduleExpiry() {
-        guard !isBusy, notice != nil else { return }
-        expiry?.cancel()
-        expiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.resultSeconds))
-            guard !Task.isCancelled else { return }
-            self?.dismiss()
+    /// One timer at a time: an open notice folds `openSeconds` after the pointer is away from it, and a folded result forgets its Undo at its recall deadline. A waiting plan has none.
+    private func startTimer() {
+        stopTimer()
+        if case .confirming = notice { return }
+        if isOpen {
+            guard !hovering else { return }
+            cancelTimer = timer(Self.openSeconds) { [weak self] in self?.cancelTimer = nil; self?.dismiss() }
+        } else if recallable != nil, let recallDeadline {
+            cancelTimer = timer(max(0, recallDeadline.timeIntervalSince(now()))) { [weak self] in self?.cancelTimer = nil; self?.forget() }
         }
+    }
+
+    private func stopTimer() {
+        cancelTimer?()
+        cancelTimer = nil
+    }
+
+    /// Nothing left to show: the notch folds and the sun stops.
+    private func clear() {
+        stopTimer()
+        isOpen = false
+        recallDeadline = nil
+        notice = nil
+    }
+
+    private func forget() {
+        guard !isOpen, !isWorking else { return }
+        recallDeadline = nil
+        notice = nil
+    }
+
+    static let sleepTimer: NoticeTimer = { seconds, fire in
+        let task = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            fire()
+        }
+        return { task.cancel() }
     }
 
     /// Applies the pending submission's plan. A plan the store refuses, or one that changes nothing, saves the text as typed instead.
@@ -223,7 +298,7 @@ final class QuickCapture: ObservableObject {
     private func settled(_ entry: PendingCaptures.Entry, _ value: QuickCaptureResult?) {
         journal.remove(entry.id)
         pending = nil
-        if let value { show(.done(value)) } else { dismiss() }
+        if let value { show(.done(value)) } else { clear() }
         app.reload()
     }
 
