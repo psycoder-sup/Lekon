@@ -162,7 +162,7 @@ public final class SyncReplica: Sendable {
 
     /// Another process kept writing while Remove ran, every time it tried.
     public struct RemovalBusy: Error, Equatable, Sendable, LocalizedError {
-        public var errorDescription: String? { "Lekon's data kept changing while it tried to remove it. Nothing was removed; try again." }
+        public var errorDescription: String? { "Lekon's data kept changing while it tried to remove it, so nothing was removed." }
     }
 
     /// `afterBackup` runs between the copy and the transaction; tests write from another connection there.

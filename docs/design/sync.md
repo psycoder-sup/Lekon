@@ -561,12 +561,13 @@ the owner by the coordinator of this work.
    are typed (`AccountError`), so phase 5 can react to each one.
 2. **Refresh.** Supabase rotates the refresh token on each use. Only one
    refresh runs at a time; a second caller waits for its result instead of
-   spending the token again. Any refusal of the grant (a 4xx, such as
+   spending the token again. Only a refusal of the token itself ends the
+   session: a 400, 401 or 403 from the grant (such as
    `refresh_token_already_used`, `refresh_token_not_found` or
-   `session_expired`), except a rate limit (429), ends the session: it is
-   removed from the Keychain and the state becomes signed out. A refresh that
-   fails offline, with a server error (5xx) or with a rate limit keeps the
-   session. A refresh belongs to the session it started from: if a sign-in or
+   `session_expired`). The session is removed from the Keychain and the state
+   becomes signed out. Any other answer keeps the session to try again later:
+   a rate limit (429), another 4xx (a proxy's 407, a timeout's 408, a 404 or
+   409 from something in between), a server error (5xx), or no network. A refresh belongs to the session it started from: if a sign-in or
    sign-out replaced that session while it ran, its result is dropped and the
    current session wins (phase 5's loop refreshes in the background). A stored session is shown as signed in at
    launch without any call; it is refreshed only when a call needs it.
@@ -612,7 +613,12 @@ the owner by the coordinator of this work.
    capture journal and the sync bookkeeping with `applying = 1` (no tombstones
    to push), under a fresh `device_id`. If another process (the MCP helper)
    wrote in between, the copy is discarded and the step runs again (three
-   tries), so a write is never in neither the backup nor the store.
+   tries), so a write is never in neither the backup nor the store. Remove
+   runs after the sign-out, so it cannot be offered again: if it fails, the
+   file is detached as Keep does, and the message says the tasks stay here as
+   a local copy that no longer belongs to the account. Keep and Remove run off
+   the main actor, with progress shown, so the copy or a wait on another
+   process's write lock never freezes the window.
 8. **Settings → Account** is a tab of Settings titled "Account", with the
    section "Sync (beta)". Signed in, it says that syncing starts in a coming
    update, because the sync loop is phase 5. The privacy notice and the

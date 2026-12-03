@@ -105,20 +105,23 @@ public struct AuthClient: Sendable {
     }
 
     /// Exchanges the refresh token for a new pair. Supabase rotates it: the old one is spent, and using it again past the short reuse window
-    /// revokes the whole session. Any refusal of the grant (a 4xx) ends the session, as `sessionEnded`, except a rate limit (429); a network
-    /// failure, a server error (5xx) or an answer Lekon cannot read keeps it, to try again later.
+    /// revokes the whole session. Only a refusal of the token itself ends the session (`sessionEnded`): 400, 401 or 403. Anything else (a rate
+    /// limit, another 4xx such as a proxy's 407 or a timeout's 408, a 5xx, a network failure, an answer Lekon cannot read) keeps the session,
+    /// to try again later.
     public func refresh(_ refreshToken: String) async throws -> AuthSession {
-        let data: Data
-        do {
-            data = try await send("token", query: [URLQueryItem(name: "grant_type", value: "refresh_token")], body: ["refresh_token": refreshToken])
-        } catch let error as AccountError {
-            switch error {
-            case .network, .rateLimited: throw error
-            case .server(let status, _, _) where !(400..<500).contains(status): throw error
-            default: throw AccountError.sessionEnded
+        try session(from: await send("token", query: [URLQueryItem(name: "grant_type", value: "refresh_token")], body: ["refresh_token": refreshToken], failure: Self.refreshError))
+    }
+
+    static func refreshError(status: Int, body: Data) -> AccountError {
+        switch status {
+        case 400, 401, 403: .sessionEnded
+        case 429: .rateLimited
+        default:
+            switch error(status: status, body: body) {
+            case .server(let status, let code, let message): .server(status: status, code: code, message: message)
+            default: .server(status: status, code: nil, message: "")
             }
         }
-        return try session(from: data)
     }
 
     public func updatePassword(_ password: String, accessToken: String) async throws {
@@ -138,7 +141,8 @@ public struct AuthClient: Sendable {
         return body
     }
 
-    private func send(_ path: String, method: String = "POST", query: [URLQueryItem] = [], body: [String: Any], bearer: String? = nil) async throws -> Data {
+    private func send(_ path: String, method: String = "POST", query: [URLQueryItem] = [], body: [String: Any], bearer: String? = nil,
+                      failure: (Int, Data) -> AccountError = AuthClient.error) async throws -> Data {
         var components = URLComponents(url: configuration.projectURL.appendingPathComponent("auth/v1/\(path)"), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!, timeoutInterval: 30)
@@ -156,7 +160,7 @@ public struct AuthClient: Sendable {
             throw AccountError.network(error.localizedDescription)
         }
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw AccountError.network("no HTTP response") }
-        guard (200..<300).contains(status) else { throw Self.error(status: status, body: data) }
+        guard (200..<300).contains(status) else { throw failure(status, data) }
         return data
     }
 

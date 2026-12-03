@@ -105,20 +105,36 @@ final class AccountModel: ObservableObject {
         let signedOut = await run { _ = try await self.session.signOut() }
         guard signedOut else { return }
         removalOffered = false
-        do {
-            let replica = try replica()
-            switch copy {
-            case .keep:
-                try replica.detach()
+        let replica: SyncReplica
+        do { replica = try self.replica() } catch {
+            self.error = "Signed out, but Lekon could not open the tasks on this Mac: \(error.localizedDescription)"
+            return
+        }
+        // The copy, the deletes and any wait on another process's write lock run off the main actor, so the window stays responsive.
+        busy = true
+        status = copy == .remove ? "Backing up and removing the tasks on this Mac…" : nil
+        defer { busy = false }
+        switch copy {
+        case .keep:
+            do {
+                try await Task.detached { try replica.detach() }.value
                 status = "Signed out. Your tasks stay on this Mac."
-            case .remove:
-                let backup = try replica.removeLocalData()
+            } catch {
+                status = nil
+                self.error = "Signed out, but Lekon could not detach the tasks on this Mac from the account: \(error.localizedDescription) They are still here."
+            }
+        case .remove:
+            do {
+                let backup = try await Task.detached { try replica.removeLocalData() }.value
                 didChangeStore?()
                 status = "Signed out and removed your tasks from this Mac. A backup is at \(backup.path)."
+            } catch {
+                // Signed out already, so Remove cannot be tried again: keep the tasks as a detached local copy instead.
+                status = nil
+                let detached = (try? await Task.detached { try replica.detach() }.value) != nil
+                self.error = "Signed out, but Lekon could not remove the tasks on this Mac: \(error.localizedDescription) "
+                    + (detached ? "It kept them here as a local copy that no longer belongs to the account, as Keep a Copy does." : "They are still here.")
             }
-        } catch {
-            self.error = "Signed out, but Lekon could not \(copy == .keep ? "detach" : "remove") the tasks on this Mac: \(error.localizedDescription) Your tasks are still here."
-            removalOffered = false
         }
     }
 

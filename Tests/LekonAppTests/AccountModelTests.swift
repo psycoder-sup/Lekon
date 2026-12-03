@@ -114,6 +114,34 @@ private func model(configuration: AccountConfiguration? = remote, stored: AuthSe
         #expect(AccountModel.signOutMessage(removalOffered: true).contains("already in your account"))
     }
 
+    @Test func aRemoveThatFailsAfterSignOutKeepsADetachedCopy() async throws {
+        let store = try tempStore()
+        try store.syncWriteAccount("acc-1")
+        try store.syncWrite { try $0.execute(sql: "UPDATE sync_clocks SET dirty = 0") }
+        // While the sign-out call is out, the MCP helper captures a task, so the file is no longer all in the account when Remove runs.
+        let http = StubHTTP { _ in
+            _ = try? store.capture(Capture(title: "Captured during sign-out"))
+            return (204, Data())
+        }
+        let (account, sessions) = try model(stored: session, http: http, store: store)
+        var reloaded = false
+        account.didChangeStore = { reloaded = true }
+        await account.load()
+        await account.checkRemoval()
+        #expect(account.removalOffered)
+        await account.signOut(.remove)
+        #expect(account.state == .signedOut)
+        #expect(try sessions.load() == nil)
+        #expect(!account.busy)
+        #expect(!reloaded)
+        #expect(try SyncReplica(store: store).accountId() == nil, "detached, like Keep a Copy")
+        #expect(Set(try store.list().items.map(\.title)) == ["Call the bank", "Captured during sign-out"])
+        #expect(account.error?.contains("local copy that no longer belongs to the account") == true)
+        #expect(account.error?.contains("try again") == false)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: store.syncDatabaseURL.deletingLastPathComponent().path).filter { $0.hasPrefix("Lekon-before-") }
+        #expect(leftovers.isEmpty)
+    }
+
     @Test func signOutRemovingBacksUpEmptiesAndReloads() async throws {
         let http = StubHTTP { _ in (0, Data()) }   // offline: the session is forgotten anyway
         let store = try tempStore()

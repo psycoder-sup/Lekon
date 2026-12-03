@@ -305,9 +305,15 @@ private struct Owner: OwnerCheck {
 
     @Test func refreshRefusalsEndTheSessionButOutagesDoNot() async throws {
         let cases: [((Int, Data), Bool)] = [
-            (AuthReply.error(404, code: "user_not_found"), true),
-            (AuthReply.error(422, code: "validation_failed"), true),
+            (AuthReply.error(400, code: "refresh_token_already_used"), true),
+            (AuthReply.error(400, code: "refresh_token_not_found"), true),
             ((401, Data()), true),
+            (AuthReply.error(403, code: "session_expired"), true),
+            (AuthReply.error(404, code: "user_not_found"), false),
+            ((407, Data()), false),
+            ((408, Data()), false),
+            ((409, Data()), false),
+            (AuthReply.error(422, code: "validation_failed"), false),
             (AuthReply.error(429, code: "over_request_rate_limit"), false),
             ((500, Data()), false),
             ((503, Data("gateway".utf8)), false),
