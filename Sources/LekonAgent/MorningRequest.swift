@@ -14,6 +14,7 @@ public struct MorningRequest: Sendable {
     public var candidates: [LekonTask]
     /// Must and today's commitments, sent as context and never accepted as a pick.
     public var onToday: [LekonTask]
+    /// Unfinished tasks from the last day. Those on Today are sent with how long they have carried; the rest the user took off Today and are not offered.
     public var carried: [CarriedTask]
     public var now: Date
     public var timeZone: TimeZone
@@ -22,7 +23,7 @@ public struct MorningRequest: Sendable {
         self.candidates = candidates; self.onToday = onToday; self.carried = carried; self.now = now; self.timeZone = timeZone
     }
 
-    /// Candidates are today's Available next actions less the carried ones, which the window already offers.
+    /// Candidates are today's Available next actions less the carried ones: carry-over already put those on Today, and one that is not there the user took off.
     public init(store: LekonStore, now: Date, timeZone: TimeZone) throws {
         let today = try store.today()
         let carried = try store.carried()
@@ -60,7 +61,6 @@ public struct MorningRequest: Sendable {
         struct Item: Encodable { var id: String?; var title: String; var project: String?; var estimateMinutes: Int?; var due: String?; var ageDays: Int?; var carriedDays: Int? }
         var now: Now
         var onToday: [Item]
-        var carried: [Item]
         var candidates: [Item]
     }
 
@@ -77,13 +77,13 @@ public struct MorningRequest: Sendable {
         func clipped(_ text: String) -> String { text.count > Self.titleLimit ? String(text.prefix(Self.titleLimit)) : text }
         func age(_ task: LekonTask) -> Int { max(0, calendar.dateComponents([.day], from: task.createdAt, to: now).day ?? 0) }
         func due(_ task: LekonTask) -> String? { task.due.map { DateResolver(timeZone: timeZone).dueDay($0) } }
+        let carriedDays = Dictionary(carried.map { ($0.task.id, $0.day - 1) }, uniquingKeysWith: { first, _ in first })
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         var payload = Payload(
             now: .init(date: format("yyyy-MM-dd"), weekday: format("EEEE"), time: format("HH:mm")),
-            onToday: onToday.map { .init(title: clipped($0.title), project: $0.projectTitle, estimateMinutes: $0.estimateMinutes, due: due($0)) },
-            carried: carried.map { .init(title: clipped($0.task.title), project: $0.task.projectTitle, estimateMinutes: $0.task.estimateMinutes, carriedDays: $0.day - 1) },
+            onToday: onToday.map { .init(title: clipped($0.title), project: $0.projectTitle, estimateMinutes: $0.estimateMinutes, due: due($0), carriedDays: carriedDays[$0.id]) },
             candidates: candidates.prefix(Self.shownCandidates).map { .init(id: $0.id, title: clipped($0.title), project: $0.projectTitle, estimateMinutes: $0.estimateMinutes, due: due($0), ageDays: age($0)) })
         var json = try! encoder.encode(payload)
         while json.count > Self.messageBudget, !payload.candidates.isEmpty {
@@ -104,9 +104,9 @@ public struct MorningRequest: Sendable {
     public static let systemPrompt = """
     You help one person choose what to do today in the Lekon todo app. They decide; you only suggest. Answer only through the structured output.
 
-    You get the date, what is already on today (on_today), what they left unfinished and will be offered separately (carried), and their other next actions (candidates).
+    You get the date, what is already on today (on_today), and their other next actions (candidates). An on_today item with carried_days was left unfinished and carried over from earlier days.
 
-    Pick at most 3 candidates worth doing today, by their id. Pick fewer, or none, when today already looks full: weigh the estimate_minutes of on_today and carried. Prefer actions that unblock something else on the list, quick ones that have waited many days (age_days), ones whose due date is near, and projects that have gone quiet. Never pick an id that is not in candidates.
+    Pick at most 3 candidates worth doing today, by their id. Pick fewer, or none, when today already looks full: weigh the estimate_minutes of on_today. Prefer actions that unblock something else on the list, quick ones that have waited many days (age_days), ones whose due date is near, and projects that have gone quiet. Never pick an id that is not in candidates.
 
     For each pick, write reason as one short sentence of at most 15 words, in the language of the task title, that says why today. Name the concrete fact from the data. Do not restate the title.
     """

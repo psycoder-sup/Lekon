@@ -56,8 +56,8 @@ struct MorningSchedule {
 
 enum MorningRowState: Equatable { case pending, added, skipped }
 
-/// The morning window's data: Must and carried rows read from the store, picks from the agent, skips from the journal.
-/// Adding a row goes through `LekonStore.commitToday`, the same path as the Today view; the agent never writes.
+/// The morning window's data: Must rows and the carried-over note read from the store, picks from the agent, skips from the journal.
+/// Carried tasks are already on Today (`AppModel.carryOver`), so the window only lists them. Adding a pick goes through `LekonStore.commitToday`, the same path as the Today view; the agent never writes.
 @MainActor
 final class MorningModel: ObservableObject {
     enum Picks: Equatable {
@@ -70,6 +70,7 @@ final class MorningModel: ObservableObject {
 
     @Published private(set) var day = ""
     @Published private(set) var must: [LekonTask] = []
+    /// What carry-over put on Today and is still there: tasks the user since removed or finished drop out.
     @Published private(set) var carried: [CarriedTask] = []
     @Published private(set) var picks: Picks = .idle
     @Published private(set) var pickTasks: [String: LekonTask] = [:]
@@ -101,10 +102,11 @@ final class MorningModel: ObservableObject {
         day = dates.day(stamp)
         let record = journal.load(day: day)
         skipped = Set(record.skipped)
+        app.carryOver()
         do {
             let store = try app.database()
             refreshToday(store)
-            carried = try store.carried()
+            carried = try store.carried().filter { committed.contains($0.task.id) }
         } catch { self.error = "Could not read Today. \(error.localizedDescription)" }
         if let cached = record.picks {
             agentName = record.pickedBy ?? agentName
@@ -203,10 +205,10 @@ final class MorningModel: ObservableObject {
         return .pending
     }
 
+    /// Only picks wait for a decision; carried tasks are already on Today.
     var offeredIDs: [String] {
-        var ids = carried.map(\.task.id)
-        if case .ready(let list) = picks { ids += list.map(\.taskId) }
-        return ids
+        if case .ready(let list) = picks { return list.map(\.taskId) }
+        return []
     }
 
     var counts: (added: Int, skipped: Int, left: Int) {

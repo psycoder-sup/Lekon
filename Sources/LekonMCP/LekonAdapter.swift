@@ -5,6 +5,8 @@ import MCP
 actor LekonAdapter {
     private var store: LekonStore?
     private var refusal: String?
+    /// The local day carry-over last ran for, so an assistant calling while the Mac app is closed still sees carried tasks on Today.
+    private var carriedOverDay: String?
 
     func initialize(clientName: String) throws {
         guard store == nil, refusal == nil else { throw MCPError.invalidRequest("This Lekon connection is already initialized.") }
@@ -34,6 +36,7 @@ actor LekonAdapter {
                 throw LekonError("Unexpected argument(s): \(unknown.joined(separator: ", ")). Use only the fields in tools/list; source is always taken from the MCP client identity.")
             }
             let store = try initializedStore()
+            carryOver(store)
             switch parameters.name {
             case "capture":
                 return try result(store.capture(Capture(title: arguments.requiredString("title"), notes: arguments.string("notes", nullable: true), clientReference: arguments.string("client_ref", nullable: true))))
@@ -90,6 +93,13 @@ actor LekonAdapter {
         } catch {
             return .init(content: [.text(text: error.localizedDescription, annotations: nil, _meta: nil)], isError: true)
         }
+    }
+
+    /// Once a local day, before the first call answers (decision 0004, amended). A failure is retried on the next call and never fails this one.
+    private func carryOver(_ store: LekonStore) {
+        let day = DateResolver(timeZone: .autoupdatingCurrent).day(Date())
+        guard carriedOverDay != day, (try? store.carryOverToToday()) != nil else { return }
+        carriedOverDay = day
     }
 
     func readResource(_ uri: String) throws -> ReadResource.Result {

@@ -82,6 +82,7 @@ struct LekonApplication: App {
                     }
                     if InstanceScope.current.isolated { NSApp.windows.forEach { $0.setFrameAutosaveName("") } }
                     model.reload()
+                    model.watchDayChanges()
                     model.startSuggestions()
                     morning?.startWatching()
                     appDelegate.shutdown = { await model.suggestions.shutdown() }
@@ -151,6 +152,8 @@ final class AppModel: ObservableObject {
     @Published var contexts: [Context] = []
     @Published private(set) var proposals: [String: Proposal] = [:]
     @Published var today: TodaySnapshot?
+    /// Unfinished commitments from the last day with any, by task id. `carryOver()` commits them to today, so Committed rows show a "Carried since" flag.
+    @Published private(set) var carried: [String: CarriedTask] = [:]
     /// Tasks whose status is next action, the number the sidebar shows. Kept apart from `tasks` so the notch's poll can refresh it without a full reload.
     @Published private(set) var nextActionCount = 0
     @Published var availableContexts: Set<String> = [] { didSet { reload() } }
@@ -179,10 +182,16 @@ final class AppModel: ObservableObject {
         return runtime
     }()
     private var suggestionsStarted = false
+    private let now: @Sendable () -> Date
+    private let timeZone: TimeZone
+    /// The local day carry-over last ran for. Day change, wake and launch all reach `carryOver()`, which runs at most once a day.
+    private var carriedOverDay: String?
+    private var dayWatchers: [(NotificationCenter, NSObjectProtocol)] = []
 
-    init(databaseURL: URL? = nil, suggestionsConfiguration: @escaping (SuggestionsPreferences) -> ProposalEngine.Configuration = SuggestionsRuntime.defaultConfiguration, watchInterval: Duration = .seconds(2)) {
+    init(databaseURL: URL? = nil, suggestionsConfiguration: @escaping (SuggestionsPreferences) -> ProposalEngine.Configuration = SuggestionsRuntime.defaultConfiguration, watchInterval: Duration = .seconds(2), now: @escaping @Sendable () -> Date = { Date() }, timeZone: TimeZone = .autoupdatingCurrent) {
         self.suggestionsConfiguration = suggestionsConfiguration
         self.watchInterval = watchInterval
+        self.now = now; self.timeZone = timeZone
         if let databaseURL { self.databaseURL = databaseURL }
         #if DEBUG && canImport(E2EBridgeCore) && canImport(E2EBridgeAX)
         // Verified before anything opens the store, and the store opens the resolved path, so the bridge only ever sees the checked file.
@@ -197,7 +206,7 @@ final class AppModel: ObservableObject {
 
     func database() throws -> LekonStore {
         if let store { return store }
-        let opened = try LekonStore.open(databaseURL: databaseURL)
+        let opened = try LekonStore.open(databaseURL: databaseURL, now: now, timeZone: timeZone)
         store = opened
         return opened
     }
@@ -215,6 +224,7 @@ final class AppModel: ObservableObject {
         var contexts: [Context]
         var today: TodaySnapshot
         var pending: [String: Proposal]
+        var carried: [CarriedTask]
     }
 
     private nonisolated static func load(_ store: LekonStore, availableContexts: Set<String>) throws -> Snapshot {
@@ -232,7 +242,8 @@ final class AppModel: ObservableObject {
             projects: try store.projects(),
             contexts: try store.contexts(),
             today: try store.today(availableContexts: availableContexts),
-            pending: Dictionary(try store.pendingProposals().map { ($0.taskId, $0) }, uniquingKeysWith: { _, latest in latest })
+            pending: Dictionary(try store.pendingProposals().map { ($0.taskId, $0) }, uniquingKeysWith: { _, latest in latest }),
+            carried: try store.carried()
         )
     }
 
@@ -242,11 +253,13 @@ final class AppModel: ObservableObject {
         projects = snapshot.projects
         contexts = snapshot.contexts
         today = snapshot.today
+        setCarried(snapshot.carried)
         setNextActionCount(snapshot.tasks.count { $0.status == .nextAction })
         if error?.hasPrefix("Could not refresh Lekon.") == true { error = nil }
     }
 
     func reload() {
+        carryOver()
         do { apply(try Self.load(try database(), availableContexts: availableContexts)) }
         catch { self.error = "Could not refresh Lekon. \(error.localizedDescription) Check the database location, then choose Retry." }
         enqueueUnproposed()
@@ -305,12 +318,47 @@ final class AppModel: ObservableObject {
     func refreshToday() {
         do {
             let store = try database()
+            if carryOver() { setCarried(try store.carried()) }
             setNextActionCount(try store.count(status: .nextAction))
             let snapshot = try store.today(availableContexts: availableContexts)
             // Publishing an unchanged snapshot every poll would re-render the main window's Today rows, which each hit the store.
             guard let current = today, current.day == snapshot.day, current.must == snapshot.must, current.committed == snapshot.committed, current.available == snapshot.available, current.committedTotal == snapshot.committedTotal, current.committedDone == snapshot.committedDone else { today = snapshot; return }
         }
         catch { self.error = "Could not refresh Lekon. \(error.localizedDescription) Check the database location, then choose Retry." }
+    }
+
+    /// Commits the last day's unfinished next actions to today, once per local day, before anything reads Today (decision 0004, amended).
+    /// The store skips a task already committed or withdrawn today, so running again, or after the phone or MCP did, changes nothing. Returns true when it ran.
+    @discardableResult
+    func carryOver() -> Bool {
+        let day = DateResolver(timeZone: timeZone).day(now())
+        guard carriedOverDay != day else { return false }
+        do {
+            try database().carryOverToToday()
+            carriedOverDay = day
+            if error?.hasPrefix(Self.carryOverFailure) == true { error = nil }
+            return true
+        } catch {
+            self.error = "\(Self.carryOverFailure) \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private static let carryOverFailure = "Could not carry unfinished tasks over to today."
+
+    /// Midnight, a time zone change and wake from sleep refresh Today at once rather than on the next poll, so carried tasks appear when the day turns.
+    func watchDayChanges() {
+        guard dayWatchers.isEmpty else { return }
+        let local = NotificationCenter.default, workspace = NSWorkspace.shared.notificationCenter
+        for (center, name) in [(local, Notification.Name.NSCalendarDayChanged), (local, Notification.Name.NSSystemTimeZoneDidChange), (workspace, NSWorkspace.didWakeNotification)] {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.refreshToday() } }
+            dayWatchers.append((center, token))
+        }
+    }
+
+    private func setCarried(_ list: [CarriedTask]) {
+        let byId = Dictionary(list.map { ($0.task.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if carried != byId { carried = byId }
     }
 
     // Publishing an unchanged count every poll would re-render everything observing the model.

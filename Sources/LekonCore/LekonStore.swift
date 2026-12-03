@@ -310,9 +310,8 @@ public final class LekonStore: @unchecked Sendable {
             return CarriedTask(task: task, since: run.last!, day: run.count + 1)
         }.enumerated().sorted { ($1.element.day, $0.offset) < ($0.element.day, $1.offset) }.map(\.element)
     }
-    /// Commits every carried task to today, in one transaction, so unfinished Today items stay in Today on their own (the iPhone app's rule, decision 0013).
+    /// Commits every carried task to today, in one transaction, so unfinished Today items stay in Today on their own (decision 0004, amended).
     /// A task that already has a commitment row today is left alone, so one the user withdrew today is not put back. Returns the tasks it committed.
-    /// The Mac app does not call this: its morning window offers carried tasks and commits only the ones the user adds.
     @discardableResult public func carryOverToToday() throws -> [LekonTask] {
         try write { db in
             // One clock read for the whole transaction: a carry that runs across midnight must choose, skip and commit against the same day,
