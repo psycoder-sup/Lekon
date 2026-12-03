@@ -173,7 +173,7 @@ apply (§3, "References").
 ```sql
 alter table tasks enable row level security;   -- every synced table
 create policy own_rows on tasks for select to authenticated
-  using (user_id = (select auth.uid()) and (select private.sync_can_read()));
+  using (user_id = (select auth.uid()));   -- own rows stay readable whatever the plan (§9)
 create policy own_insert on tasks for insert to authenticated
   with check (user_id = (select auth.uid()) and (select private.sync_can_write()));
 create policy own_update on tasks for update to authenticated
@@ -187,11 +187,12 @@ grant select, insert, update on tasks to authenticated;
 - `sync_push` and `sync_pull` are `security invoker` with `set search_path = ''`,
   so RLS applies to them as defence in depth, and they read the user only from
   `auth.uid()`, never from an argument.
-- `private.sync_can_read()` and `private.sync_can_write()` read the caller's
-  row in `entitlements` (§9). The policies call them, so a lapsed or
-  never-entitled account is refused by Postgres itself, not only by the app
-  or the two functions; `sync_push` and `sync_pull` also check first, to
-  return a clear "sync is not active for this account" error.
+- `private.sync_can_write()` reads the caller's row in `entitlements` (§9).
+  The insert and update policies call it, so a lapsed or never-entitled
+  account cannot write, refused by Postgres itself, not only by the app or
+  `sync_push`, which also checks first to return a clear "sync is not active
+  for this account" error. Reading needs no entitlement: a signed-in user can
+  always pull their own rows.
 - Reports say projects created after 2026-05-30 (and free projects from
   2026-10-30) no longer expose new tables to the Data API by default; the
   migrations grant explicitly either way. Verify against Supabase's changelog
@@ -503,8 +504,8 @@ and recent summaries; recheck before launch.
 Move when any one of these holds; the owner checks them monthly in the
 dashboard (and the weekly dump job prints the database size):
 
-- Database size passes **300 MB** (60 % of 500 MB), or the sign-up cap in §7
-  refused anyone.
+- Database size passes **300 MB** (60 % of 500 MB), or the 400 MB sign-up
+  stop in §7 refused anyone.
 - Egress passes **3 GB** in a month (60 %).
 - Around **100 monthly active users**, or people the owner does not know
   personally rely on it daily: no backups and pausing become an unfair risk.
@@ -603,8 +604,11 @@ each field, the rate limits above, and two global stops.
 Without a quota, one account could fill the shared database: the sync rate
 limits bound how fast (20,000 changes a day of at most ~21 KB each), not how
 far, so a determined user could reach the 450 MB block within a day and stop
-growth for everyone. The defence is noticing and deleting that account (below)
-and the monitoring in open question N7.
+growth for everyone. Owner's decision: there is **no storage monitoring
+policy** (no largest-accounts job, no per-account warning, no beta sign-up
+cap). The defence is the 450 MB push block, which protects existing data, and
+deleting an abusive account if it is noticed (below); the database size is
+also one of the Pro signals in §6.
 
 ### Inactive and abusive accounts
 
@@ -745,7 +749,6 @@ create table entitlements (
   plan        text not null check (plan in ('beta','pro','none')),
   source      text not null check (source in ('beta','app_store','merchant','grant')),
   active_until timestamptz,          -- null = open-ended (the beta)
-  read_until  timestamptz,           -- end of the read-only grace after a lapse
   updated_at  timestamptz not null default now()
 );
 -- users may read their own row; nobody but the service role writes it
@@ -759,13 +762,14 @@ revoke insert, update, delete on entitlements from authenticated, anon;
   `plan = 'beta'`, `source = 'beta'`, while `app_config.beta_open` is true.
   The beta flag is that row, set on the server; the app only displays it.
 - `private.sync_can_write()` is true when the caller's plan is `beta` or
-  `pro` and `active_until` is null or in the future.
-  `private.sync_can_read()` is that, or `now() < read_until`. Both are
-  `security definer`, `stable`, and read only the caller's own row.
-- They are enforced in three places: the RLS policies on every synced table
-  (§2), the start of `sync_push` and `sync_pull`, and the Realtime
-  subscription on `sync_heads`. The app reads the row only to explain the
-  state; removing the check from the app gains nothing.
+  `pro` and `active_until` is null or in the future. It is `security
+  definer`, `stable`, and reads only the caller's own row.
+- Writing is enforced in two places: the insert and update RLS policies on
+  every synced table (§2) and the start of `sync_push`. The app reads the row
+  only to explain the state; removing the check from the app gains nothing.
+- **Reading is not gated** (owner's decision): the select policies, `sync_pull`
+  and the Realtime subscription on `sync_heads` need only that the rows are
+  the caller's own. A lapsed account can always pull its data.
 - Later, payment webhooks (Edge Functions holding the provider's secret) set
   `plan = 'pro'` and `active_until` to the end of the paid period, plus a few
   days of slack for renewals. `source = 'grant'` lets the owner give Pro by
@@ -777,17 +781,22 @@ revoke insert, update, delete on entitlements from authenticated, anon;
 
 - **Notice:** beta end is announced in the app at least 30 days ahead
   (`app_config.beta_ends_at`, read by the app), and on the policy page.
-- **At the end:** each beta row becomes `plan = 'none'` with `read_until` 30
-  days later, unless the user has subscribed. A lapsed subscription does the
-  same at `active_until`.
+- **At the end:** each beta row becomes `plan = 'none'`, unless the user has
+  subscribed. A lapsed subscription does the same at `active_until`.
 - **Devices:** pushes are refused; every device shows "Sync is paused: your
   subscription has ended" (or "the sync beta has ended") and keeps working
   locally, unchanged. Local edits keep their clocks and dirty marks.
-- **During the 30-day read grace,** pulls still work, so a user can bring
-  their data to a new device; nothing new is accepted.
-- **Server data is kept** after the grace (consistent with not deleting
-  inactive accounts), unreadable until the user subscribes again or deletes
-  the account (open question B2).
+- **Server data stays readable indefinitely** (owner's decision): pulls keep
+  working, only pushes stop, until the user subscribes again or deletes the
+  account. A user can still sign in on a new device and get a copy of their
+  data as it was when sync stopped. Because no device of the account can
+  push, the server copy is frozen, so this is a read-only copy, not a free
+  sync tier. A lapsed device stops polling and Realtime; it pulls only on
+  first sign-in or when the user asks.
+- The **30-day read grace** of the previous draft no longer means anything,
+  because reads never end; it and the `read_until` column are removed. The
+  30 days survive only as the notice period before the beta ends.
+- Server data is kept, consistent with not deleting inactive accounts.
 - **On resubscribing,** sync resumes from each device's cursor. The paused
   edits push and merge by the usual clock rules; a device whose cursor is
   older than the tombstone purge horizon does a full resync.
@@ -802,11 +811,11 @@ revoke insert, update, delete on entitlements from authenticated, anon;
 | Mac (outside the App Store) and Windows | **Paddle**, **Lemon Squeezy** (merchants of record: they sell, collect and pay VAT and sales tax worldwide, and handle refunds), or **Stripe** (lowest fees; the owner is the seller and handles tax, unless Stripe's own merchant-of-record offering fits) | Checkout in the browser, webhook to an Edge Function, entitlement keyed by the Lekon account's user id passed as checkout metadata. |
 | Both | A purchase on either platform unlocks sync everywhere | One `entitlements` row per account; an aggregator such as RevenueCat is an option if the two sources get hard to reconcile. |
 
-**Recommendation:** App Store in-app purchase on iPhone, and **Paddle** as the
-merchant of record for the Mac and Windows, so the owner does not register for
-and file sales taxes in many countries alone; confirm that Paddle pays out to
-the owner's country and accepts this kind of product before choosing. Lemon
-Squeezy is the fallback. See open question B3.
+The iPhone uses App Store in-app purchase in any case. The provider for the
+Mac and Windows is **decided later** (owner's decision), among the options
+above; a merchant of record spares the owner registering for and filing sales
+taxes in many countries alone, and whichever is chosen must pay out to the
+owner's country.
 
 ## 10. Implementation plan
 
@@ -819,10 +828,10 @@ beta (§9).
 | 0 | This design and proposed decision 0012 | — |
 | 1 | Local bookkeeping: migration `v5` (`sync_clocks`, `sync_state`, `sync_incoming`, triggers, `lekon_hlc()`, contexts partial unique index), tag-diffing `persist` | Every write path — store API, `apply`, `undo`, `merge`, proposals accept, MCP tools through the helper — marks exactly the groups it changed; writes with `applying = 1` mark nothing; older builds still refuse the newer schema (`NewerSchemaError`) |
 | 2 | `LekonSync` module (no network): HLC, group merge, apply with staging, label dedupe, reference rules; JSON test vectors in `Tests/Fixtures/sync-vectors/` | Vector tests; randomized tests that run interleaved offline edits on 3 in-memory replicas through a fake server and assert they converge and keep every invariant |
-| 3 | `supabase/` folder: migrations (tables, `devices`, `entitlements` with the beta default, `sync_can_read`/`sync_can_write`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with rate counters, field limits, Before User Created hook, tombstone purge job), the same vectors run in SQL | pgTAP isolation, entitlement (beta, lapsed, read grace, none), field-limit, rate-limit, sign-up stop, push block and merge tests on `supabase start`; vectors agree with Swift |
+| 3 | `supabase/` folder: migrations (tables, `devices`, `entitlements` with the beta default, `sync_can_write`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with rate counters, field limits, Before User Created hook, tombstone purge job), the same vectors run in SQL | pgTAP isolation, entitlement (beta, pro, lapsed: reads allowed and writes refused, none), field-limit, rate-limit, sign-up stop, push block and merge tests on `supabase start`; vectors agree with Swift |
 | 4 | Accept 0012, amend `REVIEW.md` mode 6 and `MVP.md`; the Turnstile page, privacy and terms pages in a separate PR to `psycoder-sup/psycoder-home` (§7); Settings → Account: create account, sign in, privacy notice, Keychain session, set new password behind `LocalAuthentication`, sign-out with keep/remove | Session-state unit tests; no network call when signed out (URL protocol stub); the CAPTCHA token reaches the auth call; the notice must be accepted before sign-up |
 | 5 | Sync loop in the app: push, staged pull, backoff and retry-after, offline, paused, full-database, not-entitled and clock-skew states; "Sync (beta)" labels; first sign-in flow with backup and merge/replace/other-account choices; Suggestions one-Mac rule | Engine against a local Supabase stack; e2e: two app instances with isolated databases sync a capture, a completion, an Undo |
-| 6 | Realtime poke, `delete-account` Edge Function, release config in `scripts/release.sh` (URL and publishable key from the maintainer's private configuration, official builds only), the owner's backup script and runbook in `docs/`, the storage watch job (N7) | Deletion removes every row (pgTAP); a release dry run without the private configuration builds local-only; no secret in the bundle; a dump restores into the local stack |
+| 6 | Realtime poke, `delete-account` Edge Function, release config in `scripts/release.sh` (URL and publishable key from the maintainer's private configuration, official builds only), the owner's backup script and runbook in `docs/` | Deletion removes every row (pgTAP); a release dry run without the private configuration builds local-only; no secret in the bundle; a dump restores into the local stack |
 | 7 | When custom SMTP is added: password recovery code, Confirm email for new accounts, confirmation for existing ones | Recovery needs CAPTCHA and a valid code |
 | later | Lekon Pro: payment provider webhooks writing `entitlements`, purchase and restore UI, beta-end notices (§9); iPhone app on the same `LekonCore` + `LekonSync`, with Sign in with Apple; Windows client from the vectors; leaked password protection with Pro; end-to-end encryption if ever decided | |
 
@@ -847,39 +856,19 @@ beta (§9).
 | — | Open source and secrets | Sync code, migrations and RLS public; secrets, the project URL and the publishable key never committed; official releases only get the URL and key, so builds from source run local-only (§8) |
 | — | Contact email | Kept out of the design and the repository; only on the live privacy and terms pages (§8) |
 | — | Product direction | Sync launches as a free beta, labelled beta; later a paid Lekon Pro feature, enforced server-side by entitlements; the local app stays free (§9) |
+| N7 | Storage monitoring | None; field limits, rate limits, the 400 MB sign-up stop and the 450 MB push block stay (§7) |
+| B2 | Server data after a lapse | Readable indefinitely; only pushes stop, until the user resubscribes or deletes the account (§9) |
+
+## Deferred decisions
+
+None of these blocks the beta; each is decided before payments are built.
+
+- **B1. What beta users get when Lekon Pro starts** (for example nothing
+  extra, an early-user discount, or free months through `source = 'grant'`).
+- **B3. Payment provider for the Mac and Windows:** Paddle, Lemon Squeezy, or
+  Stripe (§9). App Store in-app purchase on iPhone in every case.
+- **B4. Price,** and whether Lekon Pro holds more than sync.
 
 ## Open questions
 
-N7. **Watching storage during the beta.** There is no per-user quota, and the
-sync rate limits slow one account down without stopping it, so one account
-could reach the 450 MB push block within a day. (a) A daily `pg_cron` job
-records the ten largest accounts by stored bytes in an owner-only table (no
-grant to users), and the weekly backup job prints it with a warning for any
-account over 20 MB; (b) a beta sign-up cap: the Before User Created hook also
-refuses sign-ups past a set number of beta accounts (for example 200), which
-bounds the number of users but not the size of one account; (c) only the
-monthly dashboard check. **Recommend (a)**: it is cheap and points at the one
-account to look at. (b) can be added on top if sign-ups outrun the free plan.
-
-B1. **What beta users get when Pro starts.** (a) Nothing extra: 30 days'
-notice, then the usual lapse; (b) a discount for early users (for example the
-first year at a lower price); (c) some months of Pro free (`source = 'grant'`).
-**Recommend (b)**: it thanks beta users without giving the paid tier away, and
-costs nothing to build beyond a coupon at the payment provider.
-
-B2. **Server data after a lapse and the 30-day read grace.** (a) Keep it,
-unreadable until the user subscribes again or deletes the account (matches
-"never auto-delete inactive accounts"); (b) delete it after a stated period,
-for example 12 months, with notice in the app; (c) keep it readable forever.
-**Recommend (a)** while the database has room; revisit with (b) if lapsed
-accounts become a real share of storage. (c) would make the read path a free
-sync tier.
-
-B3. **Payment provider for the Mac and Windows.** (a) Paddle; (b) Lemon
-Squeezy; (c) Stripe with the owner as seller. **Recommend (a)**, after
-checking payouts to the owner's country; App Store in-app purchase on iPhone in
-every case.
-
-B4. **Price and whether Lekon Pro holds more than sync.** Not needed until
-payments are built. **Recommend** deciding when the beta has a few months of
-usage and cost data.
+None at the moment.

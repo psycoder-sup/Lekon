@@ -428,8 +428,8 @@ open to anyone, and Row Level Security keeps every user's rows apart.
   (`psycoder.dev/lekon/turnstile.html`, added to `psycoder-sup/psycoder-home`
   in a later phase), auth and sync rate limits, field size limits, a sign-up
   stop at 400 MB and a push block at 450 MB, and account deletion in the app.
-  There is no per-user quota, and inactive accounts are never deleted
-  automatically.
+  There is no per-user quota, no storage monitoring policy, and inactive
+  accounts are never deleted automatically.
 - A privacy policy and terms on `psycoder.dev/lekon/`, with a dedicated
   contact email that appears only on those live pages, never in this
   repository.
@@ -438,10 +438,10 @@ open to anyone, and Row Level Security keeps every user's rows apart.
   subscription, and the local app stays free. A per-user `entitlements` row,
   written only by the server, is enforced in RLS and in `sync_push` and
   `sync_pull` from the first release. When the beta ends or a subscription
-  lapses, pushes stop, pulls stay open for 30 days, server data is kept, and
-  every device keeps working locally. Payments are decided later: App Store
-  in-app purchase on iPhone, and a merchant of record (Paddle recommended) on
-  the Mac and Windows.
+  lapses, pushes stop while the user's data stays readable on the server
+  indefinitely, and every device keeps working locally. Payments are decided
+  later: App Store in-app purchase on iPhone, and a provider for the Mac and
+  Windows chosen then.
 - Proposals stay per device, and Suggestions runs on one Mac per account.
 - **Amends 0002.** The protocol is plain JSON over HTTPS so the Windows (Tauri)
   client can implement it from the shared test vectors.
@@ -462,6 +462,7 @@ automatic deletion of inactive accounts; no per-user quota; a new password can
 be set on a signed-in Mac after its login check; older accounts confirm their
 email without blocking; the open-source and secrets policy; the contact email
 only on the live pages; sync as a beta, later a paid Lekon Pro feature.
-**Still open before acceptance:** storage watching during the beta, what beta
-users get when Pro starts, server data after a lapse, the payment provider,
-and price (design, open questions N7 and B1 to B4).
+No storage monitoring policy; after a lapse, data stays readable and only
+pushes stop. **Deferred until payments are built:** what beta users get when
+Pro starts, the payment provider for the Mac and Windows, and price (design,
+"Deferred decisions"). Nothing else is open.
