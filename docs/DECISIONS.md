@@ -362,6 +362,14 @@ runs the plan in one transaction. The agent never writes to the store.
   while the agent works or a plan waits for Run is saved to Inbox at the next
   launch, exactly once.
 - The bar closes as soon as Return is pressed, so it never blocks the user.
+- The notch stays out of the way (owner, 2026-12-03, follow-up). The working
+  line, a result and a fallback note each open the notch for 2.5 seconds, or
+  longer while the pointer is on it, and fold back. While the agent works, or
+  a plan waits for Run, the folded notch's sun turns slowly (with Reduce
+  Motion it pulses in place) and the counts stay. A result has a Done button
+  that folds it at once. A plan waiting for Run stays open until Run or
+  Cancel. For five minutes after it folds, a hover over the notch shows the
+  last result with Undo above the usual list and project switcher.
 - Background proposals for inbox items keep the 0005 rule.
 
 **Why.** The owner wants to run Lekon by typing what they mean, and a typed
