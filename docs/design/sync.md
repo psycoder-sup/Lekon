@@ -1,7 +1,8 @@
 # Sync with Supabase — design
 
-> Status: **proposed**. Phase 1 of §10 (local bookkeeping, migration `v5`) is
-> built; nothing else is. The decision it asks
+> Status: **proposed**. Phases 1 and 2 of §10 (local bookkeeping, migrations
+> `v5` and `v6`; the `LekonSync` module with no network) are built; nothing
+> else is. The decision it asks
 > for is [DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person-proposed).
 > Written 2026-12-03 from the code at `67153af` (release 0.2.5), and revised
 > the same day with the owner's answers to the first open questions (see
@@ -141,9 +142,9 @@ id another user owns would get a conflict, which leaks that the id exists.
 
 | Postgres table | Columns beyond the common ones | Key |
 | --- | --- | --- |
-| `tasks` | `title`, `notes`, `status`, `project_id`, `due_day`, `due_at`, `due_timezone`, `waiting_on`, `waiting_since`, `estimate_minutes`, `source`, `created_at`, `updated_at`, `completed_at`, `dropped_at`, `merged_into` (timestamps as `timestamptz`), with the same `CHECK`s as SQLite | `(user_id, id)` |
+| `tasks` | `title`, `notes`, `status`, `project_id`, `due_day`, `due_at`, `due_timezone`, `waiting_on`, `waiting_since`, `estimate_minutes`, `source`, `created_at`, `updated_at`, `completed_at`, `dropped_at`, `merged_into` (timestamps as `double precision` epoch seconds, unrounded; see §3, "Details settled when phase 2 was built", item 7), with the same `CHECK`s as SQLite | `(user_id, id)` |
 | `projects` | `title`, `archived` | `(user_id, id)` |
-| `contexts` | `label`, `archived`; unique `(user_id, lower(label)) where not archived and not deleted` | `(user_id, id)` |
+| `contexts` | `label`, `archived`; active labels unique with ASCII-only case folding (§3, phase 2 item 6), checked at the end of each `sync_push` call | `(user_id, id)` |
 | `task_contexts` | `task_id`, `context_id`, `present boolean` | `(user_id, task_id, context_id)` |
 | `commitments` | `task_id`, `local_day`, `time_zone`, `committed_at`, `withdrawn_at`, `completed_at` | `(user_id, task_id, local_day)` |
 | `devices` | `name`, `suggestions_on`, `last_seen_at` (synced like the others, for §5) | `(user_id, id)` |
@@ -338,6 +339,67 @@ Other rules:
 Notes edited on two devices offline: the newest edit wins and the other is
 lost (owner's decision). This is the one place a user could lose typed text;
 a local conflict list can be added later if it is ever reported.
+
+### Details settled when phase 2 was built (2026-12-03)
+
+Agreed with the owner while `LekonSync` was written. The JSON vectors in
+`Tests/Fixtures/sync-vectors/` (their `README.md` is the exact spec) pin all of
+them for the SQL and Windows implementations.
+
+1. **Rule writes are ordinary local writes.** The client that applies a pull
+   makes the rule outcomes (tombstone becomes archived, label dedupe and moved
+   tag links, a task tombstone's children) as local edits: one fresh clock per
+   rule pass, the groups marked dirty, pushed like any edit. `sync_push` only
+   merges by group clock; it runs no rules. It refuses a call that would leave
+   two active contexts with one label, checked at the end of the call so a
+   label swap passes; the refused changes stay dirty, and the client pulls,
+   deduplicates and pushes again. A client sends all of its dirty contexts in
+   one call (past the per-call limit if it must), or the context kept by a
+   dedupe and the one it archives could land in different calls and be
+   refused forever. The server keeps a tombstoned row's columns, so a pulled
+   tombstone carries the data a client needs to bring the row back archived.
+2. **Push before pull, and a reference to a row this device deleted but never
+   pushed.** The client always pushes before it applies a pull, so its own
+   tombstones reach the server first and come back with their columns. If the
+   push was refused for **clock skew**, an apply that meets a pulled live row
+   using such a row stops with "push first" and keeps the staged pages.
+   Otherwise, and in particular when the account is **not entitled** to write
+   (the owner's decision B2: reading never stops for a lapsed account), the
+   apply goes ahead: a task that uses such a project leaves the project and
+   gets the line "Lekon took this task out of its project: the project was
+   undone on this device before sync could share it." in its notes; a tag link
+   to such a context is removed. Today only Undo of a quick capture command
+   deletes a project, and nothing deletes a context.
+3. **`meta` is a join on both sides:** the latest `updated_at`, the earliest
+   `created_at` with its `source`, the later clock. So an Undo's restored older
+   `updated_at` does not spread; other devices keep the later one.
+4. **Tombstones are derived from clocks.** A row is deleted when its `deleted`
+   clock is newer than every other group clock it has; the wire `deleted` flag
+   is computed from that. A pushed tombstone carries only its `deleted` clock.
+5. **`merged_into` pointing at a tombstoned task is cleared**, as Undo already
+   does locally, by a `state` group write.
+6. **Labels fold ASCII case only**, to match SQLite `NOCASE` and the local
+   unique index; Postgres must do the same, not Unicode `lower()`.
+7. **Timestamps travel as epoch seconds in JSON numbers, unchanged.** Phase 3
+   stores them without rounding (`double precision`, not `timestamptz`), or
+   Undo's exact `updated_at` check fails after a round trip.
+
+Found while building it:
+
+- **Migration `v6`.** `v5`'s update triggers compared text with the column's
+  collation, so a case-only rename of a project title or context label
+  (`NOCASE`) changed the row without stamping its group, and devices kept
+  different spellings. `v6` recreates the update triggers with exact
+  (`BINARY`) comparison.
+- **Push order.** A push lists rows parents first (projects, contexts, tasks,
+  tag links, commitments), so a push split over several calls never leaves a
+  child on the server without its parent.
+- **A reference nobody has.** A pulled row that refers to a row in neither the
+  local store nor the pull stops the apply with nothing changed.
+- **Local-only rows.** Applying a pulled task tombstone also deletes the task's
+  proposals and clears it from the capture journal, which are not synced; a
+  pulled task change makes a pending proposal stale by the same rule as
+  `persist`.
 
 ## 4. Accounts and sign-in
 
@@ -857,7 +919,7 @@ beta (§9).
 | --- | --- | --- |
 | 0 | This design and proposed decision 0012 | — |
 | 1 | Local bookkeeping: migration `v5` (`sync_clocks`, `sync_state`, `sync_incoming`, triggers, `lekon_hlc()`, contexts partial unique index), tag-diffing `persist` | Every write path — store API, `apply`, `undo`, `merge`, proposals accept, MCP tools through the helper — marks exactly the groups it changed; writes with `applying = 1` mark nothing; older builds still refuse the newer schema (`NewerSchemaError`) |
-| 2 | `LekonSync` module (no network): HLC, group merge, apply with staging, label dedupe, reference rules; JSON test vectors in `Tests/Fixtures/sync-vectors/` | Vector tests; randomized tests that run interleaved offline edits on 3 in-memory replicas through a fake server and assert they converge and keep every invariant |
+| 2 | `LekonSync` module (no network): HLC, group merge, apply with staging, label dedupe, reference rules; JSON test vectors in `Tests/Fixtures/sync-vectors/`; migration `v6` (exact comparison in the update triggers) | Vector tests; randomized tests that run interleaved offline edits, quick capture commands, Undo and carry-over on 3 replicas through a fake server and assert they converge and keep every invariant |
 | 3 | `supabase/` folder: migrations (tables, `devices`, `entitlements` with the beta default, `sync_can_write`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with rate counters, field limits, Before User Created hook, tombstone purge job), the same vectors run in SQL | pgTAP isolation, entitlement (beta, pro, lapsed: reads allowed and writes refused, none), field-limit, rate-limit, sign-up stop, push block and merge tests on `supabase start`; vectors agree with Swift |
 | 4 | Accept 0012, amend `REVIEW.md` mode 6 and `MVP.md`; the Turnstile page, privacy and terms pages in a separate PR to `psycoder-sup/psycoder-home` (§7); Settings → Account: create account, sign in, privacy notice, Keychain session, set new password behind `LocalAuthentication`, sign-out with keep/remove | Session-state unit tests; no network call when signed out (URL protocol stub); the CAPTCHA token reaches the auth call; the notice must be accepted before sign-up |
 | 5 | Sync loop in the app: push, staged pull, backoff and retry-after, offline, paused, full-database, not-entitled and clock-skew states; "Sync (beta)" labels; first sign-in flow with backup and merge/replace/other-account choices; Suggestions one-Mac rule | Engine against a local Supabase stack; e2e: two app instances with isolated databases sync a capture, a completion, an Undo |

@@ -20,6 +20,7 @@ let package = Package(
         .library(name: "LekonAgent", targets: ["LekonAgent"]),
         // The iPhone app's view models (iOS/), kept here so `swift test` covers them on the Mac too.
         .library(name: "LekonMobile", targets: ["LekonMobile"]),
+        .library(name: "LekonSync", targets: ["LekonSync"]),
         .executable(name: "LekonMCP", targets: ["LekonMCP"]),
         .executable(name: "LekonApp", targets: ["LekonApp"]),
         .executable(name: "LekonAgentProbe", targets: ["LekonAgentProbe"]),
@@ -33,6 +34,8 @@ let package = Package(
     targets: [
         .target(name: "LekonCore", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "LekonMobile", dependencies: ["LekonCore"]),
+        // Sync without the network (docs/design/sync.md, phase 2). Builds for iOS too, for the iPhone app.
+        .target(name: "LekonSync", dependencies: ["LekonCore", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "LekonAgent", dependencies: ["LekonCore"], resources: [.copy("AgentManifest.json")]),
         .executableTarget(name: "LekonMCP", dependencies: ["LekonCore", .product(name: "MCP", package: "swift-sdk"), .product(name: "Logging", package: "swift-log")]),
         .executableTarget(
@@ -44,6 +47,7 @@ let package = Package(
         .executableTarget(name: "LekonAgentProbe", dependencies: ["LekonAgent", "LekonCore"]),
         .testTarget(name: "LekonCoreTests", dependencies: ["LekonCore"]),
         .testTarget(name: "LekonMobileTests", dependencies: ["LekonMobile", "LekonCore"]),
+        .testTarget(name: "LekonSyncTests", dependencies: ["LekonSync", "LekonCore", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "LekonAgentTests", dependencies: ["LekonAgent", "LekonCore", "LekonAgentProbe"]),
         .testTarget(name: "LekonAppTests", dependencies: ["LekonApp", "LekonAgent", "LekonCore"]),
     ]

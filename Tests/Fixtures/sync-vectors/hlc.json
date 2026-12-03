@@ -1,0 +1,56 @@
+{
+  "next": [
+    {
+      "name": "wall clock ahead of the last clock starts a new millisecond",
+      "previous": "1793329200000-0005-bbbbbbbb-0000-4000-8000-00000000000b",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329201000,
+      "expect": "1793329201000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "no previous clock",
+      "previous": null,
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329200000,
+      "expect": "1793329200000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "wall clock behind the last clock counts on from it",
+      "previous": "1793329205000-0003-bbbbbbbb-0000-4000-8000-00000000000b",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329200000,
+      "expect": "1793329205000-0004-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "same millisecond counts on",
+      "previous": "1793329200000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329200000,
+      "expect": "1793329200000-0001-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "counter overflow moves to the next millisecond",
+      "previous": "1793329200000-ffff-aaaaaaaa-0000-4000-8000-00000000000a",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329200000,
+      "expect": "1793329200001-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+    }
+  ],
+  "order": [
+    {
+      "name": "later millisecond",
+      "earlier": "1793329200000-ffff-bbbbbbbb-0000-4000-8000-00000000000b",
+      "later": "1793329200001-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "same millisecond, higher counter",
+      "earlier": "1793329200000-0009-bbbbbbbb-0000-4000-8000-00000000000b",
+      "later": "1793329200000-000a-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "same millisecond and counter: device id breaks the tie",
+      "earlier": "1793329200000-0001-aaaaaaaa-0000-4000-8000-00000000000a",
+      "later": "1793329200000-0001-bbbbbbbb-0000-4000-8000-00000000000b"
+    }
+  ]
+}

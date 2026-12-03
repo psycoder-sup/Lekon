@@ -1,0 +1,1078 @@
+{
+  "cases": [
+    {
+      "name": "a pulled row lands clean and the clock moves past it",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329205000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [],
+      "incoming": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "title": "Q4 planning",
+            "archived": false
+          },
+          "clocks": {
+            "title": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "archived": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+        "records": [
+          {
+            "table": "projects",
+            "id": "a1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "title": "Q4 planning",
+              "archived": false
+            },
+            "clocks": {
+              "title": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "archived": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "a local edit the server has not seen stays dirty; groups the server holds as merged are clean",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329240000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [
+        {
+          "table": "tasks",
+          "id": "11111111-1111-4111-8111-111111111111",
+          "fields": {
+            "title": "Call the bakery about Sunday",
+            "notes": null,
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": null,
+            "estimate_minutes": null,
+            "updated_at": 1793329240.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329240000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "meta": "1793329240000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": [
+            "meta",
+            "title"
+          ]
+        }
+      ],
+      "incoming": [
+        {
+          "table": "tasks",
+          "id": "11111111-1111-4111-8111-111111111111",
+          "fields": {
+            "title": "Call the bakery",
+            "notes": null,
+            "status": "done",
+            "completed_at": 1793329250.0,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": null,
+            "estimate_minutes": null,
+            "updated_at": 1793329250.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "state": "1793329250000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "meta": "1793329250000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329250000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+        "records": [
+          {
+            "table": "tasks",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "fields": {
+              "title": "Call the bakery about Sunday",
+              "notes": null,
+              "status": "done",
+              "completed_at": 1793329250.0,
+              "dropped_at": null,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": null,
+              "estimate_minutes": null,
+              "updated_at": 1793329250.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329240000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329250000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "meta": "1793329250000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": [
+              "title"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a pulled tombstone of a project a live task uses brings it back archived",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "title": "Q4 planning",
+            "archived": false
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        },
+        {
+          "table": "tasks",
+          "id": "11111111-1111-4111-8111-111111111111",
+          "fields": {
+            "title": "Draft the budget",
+            "notes": null,
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": "a1111111-0000-4000-8000-000000000001",
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        }
+      ],
+      "incoming": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "title": "Q4 planning",
+            "archived": false
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "deleted": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+        "records": [
+          {
+            "table": "projects",
+            "id": "a1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "title": "Q4 planning",
+              "archived": true
+            },
+            "clocks": {
+              "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "archived": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "deleted": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": [
+              "archived"
+            ]
+          },
+          {
+            "table": "tasks",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "fields": {
+              "title": "Draft the budget",
+              "notes": null,
+              "status": "next_action",
+              "completed_at": null,
+              "dropped_at": null,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": "a1111111-0000-4000-8000-000000000001",
+              "estimate_minutes": null,
+              "updated_at": 1793329210.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "a pulled task tombstone removes its tag links and commitments and clears merged_into",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [
+        {
+          "table": "contexts",
+          "id": "c1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "label": "phone",
+            "archived": false
+          },
+          "clocks": {
+            "label": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        },
+        {
+          "table": "tasks",
+          "id": "11111111-1111-4111-8111-111111111111",
+          "fields": {
+            "title": "Phone the bank",
+            "notes": null,
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": null,
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        },
+        {
+          "table": "tasks",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "fields": {
+            "title": "Call the bank",
+            "notes": null,
+            "status": "dropped",
+            "completed_at": null,
+            "dropped_at": 1793329230.0,
+            "merged_into": "11111111-1111-4111-8111-111111111111",
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": null,
+            "estimate_minutes": null,
+            "updated_at": 1793329230.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "state": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "meta": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        },
+        {
+          "table": "task_contexts",
+          "id": "11111111-1111-4111-8111-111111111111|c1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "present": true
+          },
+          "clocks": {
+            "present": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        },
+        {
+          "table": "commitments",
+          "id": "11111111-1111-4111-8111-111111111111|2026-10-30",
+          "fields": {
+            "committed_at": 1793329200.0,
+            "time_zone": "Asia/Seoul",
+            "withdrawn_at": null,
+            "completed_at": null
+          },
+          "clocks": {
+            "committed": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "withdrawn": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "completed": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": [
+            "withdrawn"
+          ]
+        }
+      ],
+      "incoming": [
+        {
+          "table": "tasks",
+          "id": "11111111-1111-4111-8111-111111111111",
+          "fields": {},
+          "clocks": {
+            "deleted": "1793329240000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+        "records": [
+          {
+            "table": "contexts",
+            "id": "c1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "label": "phone",
+              "archived": false
+            },
+            "clocks": {
+              "label": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": []
+          },
+          {
+            "table": "tasks",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "fields": {
+              "title": "Phone the bank",
+              "notes": null,
+              "status": "next_action",
+              "completed_at": null,
+              "dropped_at": null,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": null,
+              "estimate_minutes": null,
+              "updated_at": 1793329210.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "deleted": "1793329240000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": []
+          },
+          {
+            "table": "tasks",
+            "id": "22222222-2222-4222-8222-222222222222",
+            "fields": {
+              "title": "Call the bank",
+              "notes": null,
+              "status": "dropped",
+              "completed_at": null,
+              "dropped_at": 1793329230.0,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": null,
+              "estimate_minutes": null,
+              "updated_at": 1793329230.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "meta": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "state"
+            ]
+          },
+          {
+            "table": "task_contexts",
+            "id": "11111111-1111-4111-8111-111111111111|c1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "present": false
+            },
+            "clocks": {
+              "present": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "present"
+            ]
+          },
+          {
+            "table": "commitments",
+            "id": "11111111-1111-4111-8111-111111111111|2026-10-30",
+            "fields": {
+              "committed_at": 1793329200.0,
+              "time_zone": "Asia/Seoul",
+              "withdrawn_at": null,
+              "completed_at": null
+            },
+            "clocks": {
+              "committed": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "withdrawn": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "completed": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "deleted": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "deleted"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "two active contexts with one label keep the smaller id and move its tag links",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [
+        {
+          "table": "contexts",
+          "id": "c2222222-0000-4000-8000-000000000002",
+          "fields": {
+            "label": "phone",
+            "archived": false
+          },
+          "clocks": {
+            "label": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": [
+            "archived",
+            "label"
+          ]
+        },
+        {
+          "table": "tasks",
+          "id": "11111111-1111-4111-8111-111111111111",
+          "fields": {
+            "title": "Phone the bank",
+            "notes": null,
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": null,
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        },
+        {
+          "table": "task_contexts",
+          "id": "11111111-1111-4111-8111-111111111111|c2222222-0000-4000-8000-000000000002",
+          "fields": {
+            "present": true
+          },
+          "clocks": {
+            "present": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": [
+            "present"
+          ]
+        }
+      ],
+      "incoming": [
+        {
+          "table": "contexts",
+          "id": "c1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "label": "Phone",
+            "archived": false
+          },
+          "clocks": {
+            "label": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "archived": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+        "records": [
+          {
+            "table": "contexts",
+            "id": "c1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "label": "Phone",
+              "archived": false
+            },
+            "clocks": {
+              "label": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "archived": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": []
+          },
+          {
+            "table": "contexts",
+            "id": "c2222222-0000-4000-8000-000000000002",
+            "fields": {
+              "label": "phone",
+              "archived": true
+            },
+            "clocks": {
+              "label": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "archived": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "archived",
+              "label"
+            ]
+          },
+          {
+            "table": "tasks",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "fields": {
+              "title": "Phone the bank",
+              "notes": null,
+              "status": "next_action",
+              "completed_at": null,
+              "dropped_at": null,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": null,
+              "estimate_minutes": null,
+              "updated_at": 1793329210.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": []
+          },
+          {
+            "table": "task_contexts",
+            "id": "11111111-1111-4111-8111-111111111111|c1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "present": true
+            },
+            "clocks": {
+              "present": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "present"
+            ]
+          },
+          {
+            "table": "task_contexts",
+            "id": "11111111-1111-4111-8111-111111111111|c2222222-0000-4000-8000-000000000002",
+            "fields": {
+              "present": false
+            },
+            "clocks": {
+              "present": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "present"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "labels match by ASCII case only, so a non-ASCII case difference is two labels",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [
+        {
+          "table": "contexts",
+          "id": "c2222222-0000-4000-8000-000000000002",
+          "fields": {
+            "label": "Ärzte",
+            "archived": false
+          },
+          "clocks": {
+            "label": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        }
+      ],
+      "incoming": [
+        {
+          "table": "contexts",
+          "id": "c1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "label": "ärzte",
+            "archived": false
+          },
+          "clocks": {
+            "label": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "archived": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+        "records": [
+          {
+            "table": "contexts",
+            "id": "c1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "label": "ärzte",
+              "archived": false
+            },
+            "clocks": {
+              "label": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "archived": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": []
+          },
+          {
+            "table": "contexts",
+            "id": "c2222222-0000-4000-8000-000000000002",
+            "fields": {
+              "label": "Ärzte",
+              "archived": false
+            },
+            "clocks": {
+              "label": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "not entitled to push: a task using a project this device deleted and never pushed leaves the project, with a note",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "refused_not_entitled",
+      "local": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {},
+          "clocks": {
+            "deleted": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": [
+            "deleted"
+          ]
+        }
+      ],
+      "incoming": [
+        {
+          "table": "tasks",
+          "id": "99999999-9999-4999-8999-999999999999",
+          "fields": {
+            "title": "Buy paper",
+            "notes": "bring receipts",
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": "a1111111-0000-4000-8000-000000000001",
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "notes": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "state": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "project": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "estimate": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+        "records": [
+          {
+            "table": "projects",
+            "id": "a1111111-0000-4000-8000-000000000001",
+            "fields": {},
+            "clocks": {
+              "deleted": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "deleted"
+            ]
+          },
+          {
+            "table": "tasks",
+            "id": "99999999-9999-4999-8999-999999999999",
+            "fields": {
+              "title": "Buy paper",
+              "notes": "bring receipts\n\nLekon took this task out of its project: the project was undone on this device before sync could share it.",
+              "status": "next_action",
+              "completed_at": null,
+              "dropped_at": null,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": null,
+              "estimate_minutes": null,
+              "updated_at": 1793329210.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "notes": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "project": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": [
+              "notes",
+              "project"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "clock-skew refusal: the same case stops and asks for a push first",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "refused_clock_skew",
+      "local": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {},
+          "clocks": {
+            "deleted": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": [
+            "deleted"
+          ]
+        }
+      ],
+      "incoming": [
+        {
+          "table": "tasks",
+          "id": "99999999-9999-4999-8999-999999999999",
+          "fields": {
+            "title": "Buy paper",
+            "notes": "bring receipts",
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": "a1111111-0000-4000-8000-000000000001",
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "notes": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "state": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "project": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "estimate": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "kind": "push_first",
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "a pulled tag link whose task nobody has is refused",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [
+        {
+          "table": "contexts",
+          "id": "c1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "label": "phone",
+            "archived": false
+          },
+          "clocks": {
+            "label": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        }
+      ],
+      "incoming": [
+        {
+          "table": "task_contexts",
+          "id": "99999999-9999-4999-8999-999999999999|c1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "present": true
+          },
+          "clocks": {
+            "present": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "kind": "missing_reference",
+          "table": "tasks",
+          "id": "99999999-9999-4999-8999-999999999999"
+        }
+      }
+    },
+    {
+      "name": "a rule write orders after the latest pulled clock even when the wall clock is behind",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "title": "Q4 planning",
+            "archived": false
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        },
+        {
+          "table": "tasks",
+          "id": "11111111-1111-4111-8111-111111111111",
+          "fields": {
+            "title": "Draft the budget",
+            "notes": null,
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": "a1111111-0000-4000-8000-000000000001",
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        }
+      ],
+      "incoming": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "title": "Q4 planning",
+            "archived": false
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "deleted": "1793329700000-0003-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329700000-0004-aaaaaaaa-0000-4000-8000-00000000000a",
+        "records": [
+          {
+            "table": "projects",
+            "id": "a1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "title": "Q4 planning",
+              "archived": true
+            },
+            "clocks": {
+              "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "archived": "1793329700000-0004-aaaaaaaa-0000-4000-8000-00000000000a",
+              "deleted": "1793329700000-0003-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": [
+              "archived"
+            ]
+          },
+          {
+            "table": "tasks",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "fields": {
+              "title": "Draft the budget",
+              "notes": null,
+              "status": "next_action",
+              "completed_at": null,
+              "dropped_at": null,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": "a1111111-0000-4000-8000-000000000001",
+              "estimate_minutes": null,
+              "updated_at": 1793329210.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": []
+          }
+        ]
+      }
+    }
+  ]
+}
