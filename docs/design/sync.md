@@ -1,9 +1,10 @@
 # Sync with Supabase — design
 
-> Status: **proposed**. Phases 1 to 3 of §10 (local bookkeeping, migrations
-> `v5` to `v7`; the `LekonSync` module with no network; the `supabase/`
-> server folder, tested on the local stack only) are built; nothing else is. The decision it asks
-> for is [DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person-proposed).
+> Status: **accepted** ([DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person)).
+> Phases 1 to 4 of §10 (local bookkeeping, migrations `v5` to `v7`; the
+> `LekonSync` module with no network; the `supabase/` server folder, tested on
+> the local stack only; Settings → Account with the `LekonAccount` module) are
+> built; nothing else is.
 > Written 2026-12-03 from the code at `67153af` (release 0.2.5), and revised
 > the same day with the owner's answers to the first open questions (see
 > "Decided by the owner" at the end).
@@ -545,6 +546,91 @@ stack.
     hosted API gateway's own request body limit, before PostgREST reads it;
     the owner checks that limit when setting up the project (supabase/README.md).
 
+### Details settled when phase 4 was built (2026-12-03)
+
+Settled while Settings → Account was written; items 1 and 3 were chosen for
+the owner by the coordinator of this work.
+
+1. **No `supabase-swift`.** A small module of Lekon's own, `LekonAccount`,
+   talks to Supabase Auth over `URLSession`: sign-up, password sign-in, the
+   refresh grant, `PUT /user` for a new password, and `logout?scope=local`,
+   plus the `id_token` grant the iPhone app will use for Sign in with Apple.
+   It adds no dependency (the Swift SDK would bring about six packages for
+   plain HTTP; phase 5's `sync_push` and `sync_pull` are plain POSTs too). It
+   builds for iOS, so the iPhone app signs in with the same code. Its errors
+   are typed (`AccountError`), so phase 5 can react to each one.
+2. **Refresh.** Supabase rotates the refresh token on each use. Only one
+   refresh runs at a time; a second caller waits for its result instead of
+   spending the token again. Only a refusal of the token itself ends the
+   session: a 400, 401 or 403 from the grant (such as
+   `refresh_token_already_used`, `refresh_token_not_found` or
+   `session_expired`). The session is removed from the Keychain and the state
+   becomes signed out. Any other answer keeps the session to try again later:
+   a rate limit (429), another 4xx (a proxy's 407, a timeout's 408, a 404 or
+   409 from something in between), a server error (5xx), or no network. A refresh belongs to the session it started from: if a sign-in or
+   sign-out replaced that session while it ran, its result is dropped and the
+   current session wins (phase 5's loop refreshes in the background). A stored session is shown as signed in at
+   launch without any call; it is refreshed only when a call needs it.
+3. **The CAPTCHA on the local stack.** The local stack runs with CAPTCHA off.
+   A **debug** build whose project URL is strictly loopback (`127.0.0.1`,
+   `::1` or `localhost`) skips the Turnstile sheet; the skip is compiled only
+   into debug builds, and a release build, or any other host, always shows
+   the check. Debug builds may use plain `http` only to a loopback host.
+4. **Configuration.** An official release reads `LekonSupabaseURL` and
+   `LekonSupabasePublishableKey` from its `Info.plist` (written by
+   `scripts/release.sh` in phase 6). A debug build reads
+   `LEKON_SUPABASE_URL` and `LEKON_SUPABASE_ANON_KEY` from the environment
+   first. With neither, Settings → Account says "Sync is available in
+   official Lekon releases.", the app reads no Keychain item and makes no
+   network call.
+5. **The Keychain item** is a generic password, not synchronizable, under the
+   service `<bundle id>.sync-session` (plus `.e2e.<instance>` for an e2e
+   instance) with the project URL as the account, so a debug build on the
+   local stack never touches a release build's session. On the Mac it lives in
+   the login keychain, which never syncs to iCloud: the data protection
+   keychain needs a provisioning-profile entitlement that ad hoc and
+   Developer ID builds lack. On the iPhone it is
+   `AfterFirstUnlockThisDeviceOnly`.
+6. **Create account** needs the privacy notice (§8) and the two points above
+   accepted with one checkbox, a password of at least 10 characters with
+   letters and digits, and the password typed twice. The form is checked
+   before the CAPTCHA, and the notice is checked again in `LekonAccount`
+   before anything is sent.
+7. **Sign-out** signs out first (revoking this session when the server can be
+   reached; the Keychain item is removed either way), then: **Keep a copy**
+   clears `account_id`, the pull cursor and any staged pull, and keeps every
+   row and dirty clock for the next first sign-in. **Remove** is offered, and
+   allowed, only when every row is already in the account: the file has an
+   `account_id` and no dirty clock is left (`SyncReplica.removalRefusal()`).
+   Otherwise the question offers only Keep and says why, because removing
+   would leave the tasks only in a backup file. Until phase 5 sets
+   `account_id` at first sign-in, Remove is never offered and Keep changes
+   nothing. Remove writes `Lekon-before-sign-out-<UTC date and time>.sqlite`
+   (`VACUUM INTO`, mode `0600`) beside the database, then, on the same
+   connection, in one write transaction checks again that every row is in the
+   account and that no other process committed since the copy
+   (`PRAGMA data_version`), and empties the synced tables, proposals, the
+   capture journal and the sync bookkeeping with `applying = 1` (no tombstones
+   to push), under a fresh `device_id`. If another process (the MCP helper)
+   wrote in between, the copy is discarded and the step runs again (three
+   tries), so a write is never in neither the backup nor the store. Remove
+   runs after the sign-out, so it cannot be offered again: if it fails, the
+   file is detached as Keep does, and the message says the tasks stay here as
+   a local copy that no longer belongs to the account. Keep and Remove run off
+   the main actor, with progress shown, so the copy or a wait on another
+   process's write lock never freezes the window.
+8. **Settings → Account** is a tab of Settings titled "Account", with the
+   section "Sync (beta)". Signed in, it says that syncing starts in a coming
+   update, because the sync loop is phase 5. The privacy notice and the
+   privacy and terms links show in every configured state. Account deletion
+   arrives with its Edge Function in phase 6.
+9. **No configured release before account deletion.** The privacy notice
+   promises "Delete your account in Settings at any time". So no release may
+   carry the project URL and key (phase 6's `scripts/release.sh` change)
+   until the Delete account button and the `delete-account` Edge Function
+   ship with or before it. Until then every shipped build is unconfigured and
+   shows "Sync is available in official Lekon releases."
+
 ## 4. Accounts and sign-in
 
 Owner's decisions (2026-12-03): sign-up is **open to anyone, behind a
@@ -587,7 +673,8 @@ contact: anyone can register any address, and an existing address answers
 "already registered". Both are accepted for now and fixed when email
 confirmation arrives with SMTP.
 
-The app never stores the password. The `supabase-swift` Auth module stores the
+The app never stores the password. Lekon's own `LekonAccount` module (not
+`supabase-swift`; see "Details settled when phase 4 was built") stores the
 session (access and refresh token) in the Keychain, this device only, and
 refreshes it. Only the app process signs in and talks to the network. The MCP
 helper never reads the Keychain item and never opens a connection: sync is the
@@ -632,7 +719,8 @@ Keychain, the sync loop stops, and Lekon **asks each time**:
   is cleared, so the Mac is local-only, and the next sign-in is a first
   sign-in.
 - **Remove from this Mac.** A backup is written first (`VACUUM INTO`), then
-  the store is emptied.
+  the store is emptied. Offered only when every row is already in the account
+  (§3, "Details settled when phase 4 was built", item 7).
 
 Signed out — the default, and forever for anyone who never signs in — Lekon is
 exactly today's app: no network call, no account UI beyond a "Sign in to sync"
@@ -785,17 +873,20 @@ later.
 The owner's site is the repository `psycoder-sup/psycoder-home`: Astro, built
 to `dist/` and served as static assets by Cloudflare Workers Builds on every
 merge to its main branch (`wrangler.jsonc`, `site: 'https://psycoder.dev'`).
-That repository is **not** changed by this PR; a later phase (§10, phase 4)
-opens a PR there with:
+Phase 4 opened a PR there (`psycoder-sup/psycoder-home#6`) with:
 
-- `public/lekon/turnstile.html` → `https://psycoder.dev/lekon/turnstile.html`.
+- `public/lekon/turnstile.html`, served at `https://psycoder.dev/lekon/turnstile`
+  (Workers static assets redirect the `.html` address there with a 307, so the
+  app loads and checks the address without `.html`).
   Plain HTML, not an Astro page, so it carries none of the site's layout or any
   other script. It loads only `https://challenges.cloudflare.com/turnstile/v0/api.js`,
   renders the widget with Lekon's site key, and on success calls
   `window.webkit.messageHandlers.lekonTurnstile.postMessage({token})`; on
-  error or expiry it posts `{error}` so the app can retry. Outside the app
+  failure it posts `{error}` with one of `expired`, `timeout`, `failed` (with
+  Turnstile's `code`), `unavailable` or `not-configured`, and does not retry by
+  itself, so the app offers Try Again (except for `not-configured`). Outside the app
   (no `window.webkit`) it shows "Open this from Lekon" and nothing else.
-- `public/_headers` rules for `/lekon/turnstile.html`: a Content Security
+- `public/_headers` rules for the page: a Content Security
   Policy allowing scripts and frames only from `challenges.cloudflare.com`,
   `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, and
   `Cache-Control: no-store`. Workers static assets honour a `_headers` file;
@@ -808,7 +899,10 @@ opens a PR there with:
   secret key goes in Supabase → Authentication → Bot and Abuse Protection.
 
 The app loads the page only from that exact `https://` URL, compiled in, and
-accepts messages only while the web view's URL is that page.
+accepts messages only from the page's main frame while the web view's URL is
+that page. Its main frame never navigates elsewhere; only the Turnstile frame
+from `challenges.cloudflare.com` may load, and a link the person clicks opens
+in their browser. The web view keeps no website data.
 
 ### Rate limits
 
@@ -1067,7 +1161,7 @@ beta (§9).
 | 3 | `supabase/` folder: migrations (tables, `devices`, `entitlements` with the beta default, `sync_can_write`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with rate counters, field limits, Before User Created hook, tombstone purge job), the same vectors run in SQL. With the server's purge, clients purge `sync_tombstones` rows past the same horizon (a device that missed the window does a full resync anyway) | pgTAP isolation, entitlement (beta, pro, lapsed: reads allowed and writes refused, none), field-limit, rate-limit, sign-up stop, push block and merge tests on `supabase start`; vectors agree with Swift |
 | 4 | Accept 0012, amend `REVIEW.md` mode 6 and `MVP.md`; the Turnstile page, privacy and terms pages in a separate PR to `psycoder-sup/psycoder-home` (§7); Settings → Account: create account, sign in, privacy notice, Keychain session, set new password behind `LocalAuthentication`, sign-out with keep/remove | Session-state unit tests; no network call when signed out (URL protocol stub); the CAPTCHA token reaches the auth call; the notice must be accepted before sign-up |
 | 5 | Sync loop in the app: push, staged pull, backoff and retry-after, offline, paused, full-database, not-entitled and clock-skew states; a recovery path for an apply that keeps failing (clear the staged rows and pull again from cursor 0; if that fails too, a lasting visible error in Settings rather than silent retries); a visible error for a local row `pendingChanges` refuses; "Sync (beta)" labels; first sign-in flow with backup and merge/replace/other-account choices; Suggestions one-Mac rule | Engine against a local Supabase stack; e2e: two app instances with isolated databases sync a capture, a completion, an Undo |
-| 6 | Realtime poke, `delete-account` Edge Function, release config in `scripts/release.sh` (URL and publishable key from the maintainer's private configuration, official builds only), the owner's backup script and runbook in `docs/` | Deletion removes every row (pgTAP); a release dry run without the private configuration builds local-only; no secret in the bundle; a dump restores into the local stack |
+| 6 | Realtime poke, `delete-account` Edge Function and the Delete account button (before or with the release config, §3 "Details settled when phase 4 was built", item 9), release config in `scripts/release.sh` (URL and publishable key from the maintainer's private configuration, official builds only), the owner's backup script and runbook in `docs/` | Deletion removes every row (pgTAP); a release dry run without the private configuration builds local-only; no secret in the bundle; a dump restores into the local stack |
 | 7 | When custom SMTP is added: password recovery code, Confirm email for new accounts, confirmation for existing ones | Recovery needs CAPTCHA and a valid code |
 | later | Lekon Pro: payment provider webhooks writing `entitlements`, purchase and restore UI, beta-end notices (§9); iPhone app on the same `LekonCore` + `LekonSync`, with Sign in with Apple; Windows client from the vectors; leaked password protection with Pro; end-to-end encryption if ever decided | |
 

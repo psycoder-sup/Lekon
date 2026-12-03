@@ -5,6 +5,7 @@ import LekonAgent
 struct SuggestionsSettingsView: View {
     @ObservedObject var runtime: SuggestionsRuntime
     @ObservedObject var displays: DisplayList
+    let account: AccountModel
     @AppStorage("todayChipStyle", store: InstanceScope.current.defaults) private var todayChipStyle = "notch"
     @AppStorage(SuggestionsPreferences.choiceKey, store: InstanceScope.current.defaults) private var choiceRaw = SuggestionsChoice.off.rawValue
     @AppStorage(SuggestionsPreferences.pathKey(.claudeCode), store: InstanceScope.current.defaults) private var claudePath = ""
@@ -80,6 +81,8 @@ struct SuggestionsSettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("Display", systemImage: "display") }
+            AccountSettingsView(model: account)
+                .tabItem { Label("Account", systemImage: "person.crop.circle") }
         }
         .frame(width: 520, height: 520)
         .onChange(of: choiceRaw) { _, _ in reapply() }

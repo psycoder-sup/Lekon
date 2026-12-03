@@ -14,7 +14,7 @@ public struct NewerSchemaError: Error, LocalizedError, Equatable, Sendable {
 
 public final class LekonStore: @unchecked Sendable {
     let pool: DatabasePool
-    private let knownMigrations: Set<String>
+    let knownMigrations: Set<String>
     let origin: String
     let now: @Sendable () -> Date
     let dates: DateResolver

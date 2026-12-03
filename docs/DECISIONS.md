@@ -22,7 +22,9 @@ requirements are the same.
 
 ## 0002 — Native Swift/SwiftUI, Mac first, iOS later
 
-**Status:** Accepted
+**Status:** Accepted; amended by
+[0012](#0012--sync-through-supabase-local-first-one-account-per-person) (the
+sync protocol is plain JSON over HTTPS, so a Windows client can implement it).
 
 The task engine lives in a Swift package decoupled from SwiftUI views, so the
 logic is portable later without untangling it from the UI.
@@ -34,7 +36,9 @@ designed for.
 
 ## 0003 — Local-first with a sync hub
 
-**Status:** Accepted
+**Status:** Accepted; amended by
+[0012](#0012--sync-through-supabase-local-first-one-account-per-person) (a
+hybrid logical clock per device, last writer wins per field group).
 
 Device SQLite (GRDB) is the source of truth for that device. A hub is the
 meeting point, not the truth. Client-generated UUIDs, tombstones for deletes,
@@ -153,7 +157,9 @@ makes Lekon slower, never less trustworthy.
 ## 0007 — The MVP is stdio MCP only
 
 **Status:** Accepted. The "no in-app model calls" clause is superseded by
-[0010](#0010--lekon-calls-a-model-only-through-the-users-own-agent-binary).
+[0010](#0010--lekon-calls-a-model-only-through-the-users-own-agent-binary), and
+the "no hub, no sync, no iOS" clause by
+[0012](#0012--sync-through-supabase-local-first-one-account-per-person).
 
 MVP is the Mac app, the local SQLite store, and a stdio MCP server. No hub, no
 sync, no iOS, no remote MCP, no CLI.
@@ -399,12 +405,12 @@ take back.
 
 ---
 
-## 0012 — Sync through Supabase, local-first, one account per person (proposed)
+## 0012 — Sync through Supabase, local-first, one account per person
 
-**Status:** Proposed 2026-12-03, not accepted. Design in
-[design/sync.md](design/sync.md). When accepted it supersedes the "no hub, no
-sync, no iOS" clause of 0007, amends 0003 and 0002, and `REVIEW.md` failure
-mode 6 changes in the same PR.
+**Status:** Accepted 2026-12-03 (owner), with phase 4 of the design. Design in
+[design/sync.md](design/sync.md). It supersedes the "no hub, no sync, no iOS"
+clause of 0007, amends 0003 and 0002, and `REVIEW.md` failure mode 6 changed
+in the same PR.
 
 The owner wants each person's tasks on their other Macs, a future iPhone app,
 and the planned Windows app, through one Supabase project in Seoul
@@ -445,8 +451,7 @@ open to anyone, and Row Level Security keeps every user's rows apart.
   being blocked. Sign in with Apple
   comes with the iPhone app; a Developer ID Mac app cannot use it natively.
 - Open sign-up is protected by a CAPTCHA page served from the owner's site
-  (`psycoder.dev/lekon/turnstile.html`, added to `psycoder-sup/psycoder-home`
-  in a later phase), auth and sync rate limits, field size limits, a sign-up
+  (`psycoder.dev/lekon/turnstile`, in `psycoder-sup/psycoder-home`), auth and sync rate limits, field size limits, a sign-up
   stop at 400 MB and a push block at 450 MB, and account deletion in the app.
   There is no per-user quota, no storage monitoring policy, and inactive
   accounts are never deleted automatically.
