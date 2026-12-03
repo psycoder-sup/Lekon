@@ -529,6 +529,88 @@
         },
         "deleted": false
       }
+    },
+    {
+      "name": "meta join with nulls: a null updated_at loses to a number, and a null source sorts before the empty string",
+      "table": "tasks",
+      "current": {
+        "table": "tasks",
+        "id": "11111111-1111-4111-8111-111111111111",
+        "fields": {
+          "updated_at": null,
+          "created_at": 1793329200.0,
+          "source": ""
+        },
+        "clocks": {
+          "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+        }
+      },
+      "incoming": {
+        "table": "tasks",
+        "id": "11111111-1111-4111-8111-111111111111",
+        "fields": {
+          "updated_at": 1793329220.0,
+          "created_at": 1793329200.0,
+          "source": null
+        },
+        "clocks": {
+          "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+        }
+      },
+      "expect": {
+        "table": "tasks",
+        "id": "11111111-1111-4111-8111-111111111111",
+        "fields": {
+          "updated_at": 1793329220.0,
+          "created_at": 1793329200.0,
+          "source": null
+        },
+        "clocks": {
+          "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+        },
+        "deleted": false
+      }
+    },
+    {
+      "name": "meta join with nulls: a null created_at sorts after any number, and two null updated_at stay null",
+      "table": "tasks",
+      "current": {
+        "table": "tasks",
+        "id": "11111111-1111-4111-8111-111111111111",
+        "fields": {
+          "updated_at": null,
+          "created_at": null,
+          "source": "mac_app"
+        },
+        "clocks": {
+          "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+        }
+      },
+      "incoming": {
+        "table": "tasks",
+        "id": "11111111-1111-4111-8111-111111111111",
+        "fields": {
+          "updated_at": null,
+          "created_at": 1793329200.0,
+          "source": "mcp:claude"
+        },
+        "clocks": {
+          "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+        }
+      },
+      "expect": {
+        "table": "tasks",
+        "id": "11111111-1111-4111-8111-111111111111",
+        "fields": {
+          "updated_at": null,
+          "created_at": 1793329200.0,
+          "source": "mcp:claude"
+        },
+        "clocks": {
+          "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+        },
+        "deleted": false
+      }
     }
   ]
 }

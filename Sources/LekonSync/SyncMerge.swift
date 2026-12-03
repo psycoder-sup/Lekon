@@ -4,7 +4,8 @@ import Foundation
 /// Hybrid logical clocks (docs/design/sync.md §3, "Clock"). The text form is fixed width, so string order is time order.
 public enum SyncClock {
     /// The next clock this device stamps, after `previous` and never behind the wall clock.
-    public static func next(after previous: String?, device: String, now: Date) -> String { HLC.next(after: previous, device: device, now: now) }
+    /// Throws on a `previous` that is not a valid clock rather than fall back to the wall clock and go backwards.
+    public static func next(after previous: String?, device: String, now: Date) throws -> String { try HLC.next(after: previous, device: device, now: now) }
     /// The later of two clocks. A device takes the latest clock it pulls as its `last_hlc`, so its next write orders after everything it has seen.
     public static func latest(_ a: String?, _ b: String?) -> String? {
         guard let a else { return b }
@@ -55,13 +56,22 @@ public enum SyncMerge {
             return
         }
         result.clocks[group.name] = max(mine, theirs)
-        if let a = result.fields["updated_at"]?.number, let b = incoming.fields["updated_at"]?.number { result.fields["updated_at"] = .number(max(a, b)) }
-        else if result.fields["updated_at"] == nil { result.fields["updated_at"] = incoming.fields["updated_at"] }
-        let first = (result.fields["created_at"]?.number ?? .infinity, result.fields["source"]?.text ?? "")
-        let second = (incoming.fields["created_at"]?.number ?? .infinity, incoming.fields["source"]?.text ?? "")
-        if second < first {
-            result.fields["created_at"] = incoming.fields["created_at"]
-            result.fields["source"] = incoming.fields["source"]
+        let latest = [result.fields["updated_at"]?.number, incoming.fields["updated_at"]?.number].compactMap { $0 }.max()
+        result.fields["updated_at"] = latest.map { .number($0) } ?? .null
+        // Total order, so the join commutes: a missing created_at sorts last, and a null source before any text, the empty string included.
+        // Text compares by UTF-8 bytes, as every implementation can.
+        func precedes(_ a: SyncRow, _ b: SyncRow) -> Bool {
+            let (x, y) = (a.fields["created_at"]?.number ?? .infinity, b.fields["created_at"]?.number ?? .infinity)
+            if x != y { return x < y }
+            switch (a.fields["source"]?.text, b.fields["source"]?.text) {
+            case (nil, nil), (.some, nil): return false
+            case (nil, .some): return true
+            case (.some(let p), .some(let q)): return p.utf8.lexicographicallyPrecedes(q.utf8)
+            }
+        }
+        if precedes(incoming, result) {
+            result.fields["created_at"] = incoming.fields["created_at"] ?? .null
+            result.fields["source"] = incoming.fields["source"] ?? .null
         }
     }
 }

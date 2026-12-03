@@ -201,3 +201,43 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
     }
     #expect(try mac.dump() == air.dump())
 }
+
+/// The reviewer's sequence: Air removes the project through a pulled tombstone, then pulls the task that uses it before Phone pushes its revival.
+@Test func aTaskPulledAfterItsProjectsTombstoneKeepsTheProject() throws {
+    let server = FakeServer(), mac = try Device("mac"), air = try Device("air"), phone = try Device("phone")
+    let receipt = try mac.store.apply(CommandPlan(steps: [.createProject(title: "Garden")]))
+    try settle(server, [mac, air, phone])
+    let project = try #require(try phone.store.projects().first?.id)
+    let task = try clarify(phone.store, "Buy seeds", project: .existing(project))
+    try mac.store.undo(receipt.undo)
+    try mac.sync(with: server)
+    try air.sync(with: server)
+    #expect(try air.store.projects().isEmpty && air.store.syncRead { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM projects")! } == 0, "Air removed the project")
+    try phone.sync(with: server)
+    #expect(try phone.sync.pendingChanges().contains { $0.key == SyncKey("projects", project) }, "Phone brought the project back but has not pushed that yet")
+    try air.sync(with: server)
+    let onAir = try air.store.show(task.id).task
+    #expect(onAir.project == project && onAir.notes == nil, "Air brought the project back from the columns it kept")
+    try settle(server, [mac, air, phone])
+    for device in [mac, air, phone] {
+        let kept = try device.store.show(task.id).task
+        #expect(kept.project == project && kept.notes == nil, "\(device.name)")
+    }
+    #expect(try mac.dump() == air.dump() && air.dump() == phone.dump())
+}
+
+@Test func aMalformedPulledRowIsRefusedBeforeItIsStaged() throws {
+    let device = try Device("mac")
+    let kept = try device.store.saveProject(title: "Keep")
+    let clock = "1793329200000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+    let crafted = SyncRow(table: "projects WHERE 1 = 1; --", id: kept.id, clocks: ["deleted": clock])
+    let unsplit = SyncRow(table: "task_contexts", id: "11111111-1111-4111-8111-111111111111", fields: ["present": .bool(true)], clocks: ["present": clock])
+    let huge = SyncRow(table: "tasks", id: "11111111-1111-4111-8111-111111111111", fields: ["estimate_minutes": .number(1e300)], clocks: ["estimate": clock])
+    let fine = SyncRow(table: "projects", id: "22222222-2222-4222-8222-222222222222", fields: ["title": .text("Fine"), "archived": .bool(false)], clocks: ["title": clock, "archived": clock])
+    for bad in [crafted, unsplit, huge] {
+        #expect(throws: SyncInputError.self) { try device.sync.stage([PulledRow(row: fine, serverSeq: 1), PulledRow(row: bad, serverSeq: 2)]) }
+    }
+    #expect(try device.sync.pullCursor() == 0, "nothing from a bad page is staged")
+    try device.sync.applyStaged(lastPush: .accepted)
+    #expect(try device.store.projects().map(\.id) == [kept.id])
+}

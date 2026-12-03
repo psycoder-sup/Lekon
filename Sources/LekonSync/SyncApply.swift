@@ -42,14 +42,16 @@ public struct SyncApplyResult: Equatable, Sendable {
 /// After the merge, the rules run until nothing changes. Each rule writes like a local edit: one fresh clock per pass, the groups it changes marked dirty,
 /// so the next push sends them and every device ends with the same rows.
 /// 1. A tombstoned task removes its tag links and commitments, and clears `merged_into` on tasks merged into it.
-/// 2. A tombstoned project or context that a live row still uses comes back archived.
-///    When this device deleted it and never pushed the tombstone, there is no copy to bring back: after a clock-skew refusal the apply stops (`pushFirst`);
-///    otherwise the task leaves the project, with a line in its notes saying why, and a tag link to such a context is removed.
+/// 2. A tombstoned project or context that a live row still uses comes back archived, from the columns the pulled tombstone carried
+///    (`SyncReplica` keeps them after the row is gone). With no columns: when this device deleted the row and its tombstone is still dirty
+///    (never pushed), after a clock-skew refusal the apply stops (`pushFirst`); otherwise the task leaves the project, with a line in its notes
+///    saying why, and a tag link to such a context is removed. A tombstone with no columns that is not dirty stops the apply (`missingReference`).
 /// 3. Active contexts that share a label (ASCII case folded) keep the smallest id; the others are archived and their tag links move to it.
 public enum SyncApply {
     public static let projectRemovedNote = "Lekon took this task out of its project: the project was undone on this device before sync could share it."
 
     public static func run(local: [SyncRecord], incoming: [SyncRow], device: String, lastClock: String?, now: Date, lastPush: LastPush) throws -> SyncApplyResult {
+        for row in incoming { try SyncValidation.check(row) }
         let before = Dictionary(local.map { ($0.key, $0) }, uniquingKeysWith: { $1 })
         var remote: [SyncKey: SyncRow] = [:]
         for row in incoming { remote[row.key] = SyncMerge.merge(remote[row.key], row) }
@@ -94,15 +96,15 @@ private struct Rules {
     private func live(_ table: String) -> [SyncRecord] { records.values.filter { $0.key.table == table && $0.row.isLive }.sorted { $0.key < $1.key } }
     private func isLive(_ key: SyncKey) -> Bool { records[key]?.row.isLive == true }
 
-    private mutating func tick() -> String {
+    private mutating func tick() throws -> String {
         if let stamp { return stamp }
-        let next = SyncClock.next(after: clock, device: device, now: now)
+        let next = try SyncClock.next(after: clock, device: device, now: now)
         stamp = next; clock = next
         return next
     }
 
-    private mutating func set(_ key: SyncKey, _ group: String, _ values: [String: SyncValue]) {
-        let clock = tick()
+    private mutating func set(_ key: SyncKey, _ group: String, _ values: [String: SyncValue]) throws {
+        let clock = try tick()
         var record = records[key] ?? SyncRecord(row: SyncRow(table: key.table, id: key.id))
         for (column, value) in values { record.row.fields[column] = value }
         record.row.clocks[group] = clock
@@ -110,8 +112,8 @@ private struct Rules {
         records[key] = record
     }
 
-    private mutating func tombstone(_ key: SyncKey) {
-        let clock = tick()
+    private mutating func tombstone(_ key: SyncKey) throws {
+        let clock = try tick()
         guard var record = records[key] else { return }
         record.row.clocks[SyncTable.deleted] = clock
         record.dirty = [SyncTable.deleted]
@@ -124,33 +126,33 @@ private struct Rules {
         // 1. Children of tombstoned tasks.
         for link in live("task_contexts") where !tasks.contains(link.key.parts[0]) {
             try requireRecord(SyncKey("tasks", link.key.parts[0]))
-            set(link.key, "present", ["present": .bool(false)])
+            try set(link.key, "present", ["present": .bool(false)])
         }
         for commitment in live("commitments") where !tasks.contains(commitment.key.parts[0]) {
             try requireRecord(SyncKey("tasks", commitment.key.parts[0]))
-            tombstone(commitment.key)
+            try tombstone(commitment.key)
         }
         for task in live("tasks") {
             guard let target = task.row.text("merged_into"), !tasks.contains(target) else { continue }
             try requireRecord(SyncKey("tasks", target))
             var state = SyncMerge.group("state", of: task.row).values
             state["merged_into"] = .null
-            set(task.key, "state", state)
+            try set(task.key, "state", state)
         }
 
         // 2. Projects and contexts a live row still uses.
         for task in live("tasks") {
             guard let project = task.row.text("project_id"), !isLive(SyncKey("projects", project)) else { continue }
             if try revive(SyncKey("projects", project)) { continue }
-            set(task.key, "project", ["project_id": .null])
-            let notes = [task.row.text("notes"), SyncApply.projectRemovedNote].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            set(task.key, "notes", ["notes": .text(notes.joined(separator: "\n\n"))])
+            try set(task.key, "project", ["project_id": .null])
+            let notes = task.row.text("notes").map { $0.isEmpty ? SyncApply.projectRemovedNote : $0 + "\n\n" + SyncApply.projectRemovedNote } ?? SyncApply.projectRemovedNote
+            try set(task.key, "notes", ["notes": .text(notes)])
         }
         for link in live("task_contexts") {
             let context = SyncKey("contexts", link.key.parts[1])
             guard !isLive(context) else { continue }
             if try revive(context) { continue }
-            set(link.key, "present", ["present": .bool(false)])
+            try set(link.key, "present", ["present": .bool(false)])
         }
 
         // 3. One active context per label.
@@ -158,11 +160,11 @@ private struct Rules {
         for (_, same) in Dictionary(grouping: active, by: { SyncLabel.fold($0.row.text("label") ?? "") }).sorted(by: { $0.key < $1.key }) where same.count > 1 {
             let keep = same.min { $0.key.id < $1.key.id }!.key.id
             for other in same where other.key.id != keep {
-                set(other.key, "archived", ["archived": .bool(true)])
+                try set(other.key, "archived", ["archived": .bool(true)])
                 for link in live("task_contexts") where link.key.parts[1] == other.key.id {
-                    set(link.key, "present", ["present": .bool(false)])
+                    try set(link.key, "present", ["present": .bool(false)])
                     let moved = SyncKey("task_contexts", "\(link.key.parts[0])|\(keep)")
-                    if !isLive(moved) { set(moved, "present", ["present": .bool(true)]) }
+                    if !isLive(moved) { try set(moved, "present", ["present": .bool(true)]) }
                 }
             }
         }
@@ -176,9 +178,12 @@ private struct Rules {
     private mutating func revive(_ key: SyncKey) throws -> Bool {
         guard let record = records[key] else { throw SyncApplyError.missingReference(key) }
         if !record.row.fields.isEmpty {
-            set(key, "archived", ["archived": .bool(true)])
+            try set(key, "archived", ["archived": .bool(true)])
             return true
         }
+        // Only a tombstone this device made and never pushed may cost the reference. Any other row without columns is one this device
+        // should have a copy of, so nothing is guessed.
+        guard record.dirty.contains(SyncTable.deleted) else { throw SyncApplyError.missingReference(key) }
         guard lastPush != .refusedClockSkew else { throw SyncApplyError.pushFirst(key) }
         return false
     }

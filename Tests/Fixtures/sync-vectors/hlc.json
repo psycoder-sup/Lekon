@@ -36,6 +36,40 @@
       "expect": "1793329200001-0000-aaaaaaaa-0000-4000-8000-00000000000a"
     }
   ],
+  "next_rejects": [
+    {
+      "name": "an unreadable previous clock is refused, never replaced by the wall clock",
+      "previous": "1793329200000-00G0-aaaaaaaa-0000-4000-8000-00000000000a",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329201000
+    }
+  ],
+  "invalid": [
+    {
+      "name": "uppercase hex counter",
+      "clock": "1793329200000-000A-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "plus sign in the counter",
+      "clock": "1793329200000-+00a-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "plus sign in the milliseconds",
+      "clock": "+1793329200000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "twelve-digit milliseconds",
+      "clock": "179332920000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "no device id",
+      "clock": "1793329200000-0000-"
+    },
+    {
+      "name": "device id that is not a lowercase UUID",
+      "clock": "1793329200000-0000-MAC"
+    }
+  ],
   "order": [
     {
       "name": "later millisecond",

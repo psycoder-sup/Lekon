@@ -955,6 +955,272 @@
       }
     },
     {
+      "name": "a tombstone pulled earlier kept its columns, so a task pulled later that uses the project brings it back archived",
+      "device": "bbbbbbbb-0000-4000-8000-00000000000b",
+      "last_hlc": "1793329220000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "accepted",
+      "local": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {
+            "title": "Q4 planning",
+            "archived": false
+          },
+          "clocks": {
+            "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "archived": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "deleted": "1793329220000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        }
+      ],
+      "incoming": [
+        {
+          "table": "tasks",
+          "id": "99999999-9999-4999-8999-999999999999",
+          "fields": {
+            "title": "Buy paper",
+            "notes": "bring receipts",
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": "a1111111-0000-4000-8000-000000000001",
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "notes": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "state": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "project": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "estimate": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+            "meta": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329300000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+        "records": [
+          {
+            "table": "projects",
+            "id": "a1111111-0000-4000-8000-000000000001",
+            "fields": {
+              "title": "Q4 planning",
+              "archived": true
+            },
+            "clocks": {
+              "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "archived": "1793329300000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "deleted": "1793329220000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "archived"
+            ]
+          },
+          {
+            "table": "tasks",
+            "id": "99999999-9999-4999-8999-999999999999",
+            "fields": {
+              "title": "Buy paper",
+              "notes": "bring receipts",
+              "status": "next_action",
+              "completed_at": null,
+              "dropped_at": null,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": "a1111111-0000-4000-8000-000000000001",
+              "estimate_minutes": null,
+              "updated_at": 1793329210.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "notes": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "project": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "meta": "1793329215000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "a pushed tombstone with no columns is never a reason to drop a reference: the apply stops",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "refused_not_entitled",
+      "local": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {},
+          "clocks": {
+            "deleted": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": []
+        }
+      ],
+      "incoming": [
+        {
+          "table": "tasks",
+          "id": "99999999-9999-4999-8999-999999999999",
+          "fields": {
+            "title": "Buy paper",
+            "notes": "bring receipts",
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": "a1111111-0000-4000-8000-000000000001",
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "notes": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "state": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "project": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "estimate": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "error": {
+          "kind": "missing_reference",
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "the note replaces empty notes instead of following a blank line",
+      "device": "aaaaaaaa-0000-4000-8000-00000000000a",
+      "last_hlc": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+      "now_ms": 1793329300000,
+      "last_push": "refused_conflict",
+      "local": [
+        {
+          "table": "projects",
+          "id": "a1111111-0000-4000-8000-000000000001",
+          "fields": {},
+          "clocks": {
+            "deleted": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+          },
+          "dirty": [
+            "deleted"
+          ]
+        }
+      ],
+      "incoming": [
+        {
+          "table": "tasks",
+          "id": "99999999-9999-4999-8999-999999999999",
+          "fields": {
+            "title": "Buy paper",
+            "notes": "",
+            "status": "next_action",
+            "completed_at": null,
+            "dropped_at": null,
+            "merged_into": null,
+            "waiting_on": null,
+            "waiting_since": null,
+            "due_day": null,
+            "due_at": null,
+            "due_timezone": null,
+            "project_id": "a1111111-0000-4000-8000-000000000001",
+            "estimate_minutes": null,
+            "updated_at": 1793329210.0,
+            "created_at": 1793329200.0,
+            "source": "mac_app"
+          },
+          "clocks": {
+            "title": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "notes": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "state": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "project": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "estimate": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+            "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+          }
+        }
+      ],
+      "expect": {
+        "last_hlc": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+        "records": [
+          {
+            "table": "projects",
+            "id": "a1111111-0000-4000-8000-000000000001",
+            "fields": {},
+            "clocks": {
+              "deleted": "1793329230000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+            },
+            "dirty": [
+              "deleted"
+            ]
+          },
+          {
+            "table": "tasks",
+            "id": "99999999-9999-4999-8999-999999999999",
+            "fields": {
+              "title": "Buy paper",
+              "notes": "Lekon took this task out of its project: the project was undone on this device before sync could share it.",
+              "status": "next_action",
+              "completed_at": null,
+              "dropped_at": null,
+              "merged_into": null,
+              "waiting_on": null,
+              "waiting_since": null,
+              "due_day": null,
+              "due_at": null,
+              "due_timezone": null,
+              "project_id": null,
+              "estimate_minutes": null,
+              "updated_at": 1793329210.0,
+              "created_at": 1793329200.0,
+              "source": "mac_app"
+            },
+            "clocks": {
+              "title": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "notes": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "state": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "project": "1793329300000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+              "estimate": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b",
+              "meta": "1793329220000-0000-bbbbbbbb-0000-4000-8000-00000000000b"
+            },
+            "dirty": [
+              "notes",
+              "project"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "a rule write orders after the latest pulled clock even when the wall clock is behind",
       "device": "aaaaaaaa-0000-4000-8000-00000000000a",
       "last_hlc": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",

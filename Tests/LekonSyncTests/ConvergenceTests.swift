@@ -97,7 +97,9 @@ private func check(_ device: Device, _ context: String) throws {
 
 /// Interleaved offline edits on three devices through one server: some offline, one with a skewed clock, one lapsed for a while.
 /// After everyone syncs, every device and the server hold the same rows, and every store invariant held after every apply.
-@Test(arguments: Array(UInt64(1)...UInt64(12)))
+/// `SEED_BASE` shifts the seeds, so a longer hunt can run other ones: `SEED_BASE=1000 swift test --filter threeReplicasConverge`.
+private let seedBase = UInt64(ProcessInfo.processInfo.environment["SEED_BASE"] ?? "") ?? 0
+@Test(arguments: Array((seedBase + 1)...(seedBase + 12)))
 func threeReplicasConverge(seed: UInt64) throws {
     var rng = Seeded(state: seed)
     let server = FakeServer()

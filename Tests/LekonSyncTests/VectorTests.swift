@@ -26,7 +26,11 @@ private struct VectorRow: Decodable {
 private struct HLCVectors: Decodable {
     struct Next: Decodable { var name: String; var previous: String?; var device: String; var now_ms: Int64; var expect: String }
     struct Order: Decodable { var name: String; var earlier: String; var later: String }
+    struct Reject: Decodable { var name: String; var previous: String; var device: String; var now_ms: Int64 }
+    struct Invalid: Decodable { var name: String; var clock: String }
     var next: [Next]
+    var next_rejects: [Reject]
+    var invalid: [Invalid]
     var order: [Order]
 }
 
@@ -48,8 +52,14 @@ private func date(_ millis: Int64) -> Date { Date(timeIntervalSince1970: Double(
     let file = try load("hlc.json", as: HLCVectors.self)
     #expect(!file.next.isEmpty && !file.order.isEmpty)
     for vector in file.next {
-        #expect(SyncClock.next(after: vector.previous, device: vector.device, now: date(vector.now_ms)) == vector.expect, "\(vector.name)")
+        #expect(try SyncClock.next(after: vector.previous, device: vector.device, now: date(vector.now_ms)) == vector.expect, "\(vector.name)")
     }
+    for vector in file.next_rejects {
+        #expect(throws: (any Error).self, "\(vector.name)") { try SyncClock.next(after: vector.previous, device: vector.device, now: date(vector.now_ms)) }
+    }
+    #expect(!file.invalid.isEmpty)
+    for vector in file.invalid { #expect(!SyncValidation.isClock(vector.clock), "\(vector.name)") }
+    for vector in file.next { #expect(SyncValidation.isClock(vector.expect), "\(vector.name) is valid") }
     for vector in file.order { #expect(vector.earlier < vector.later, "\(vector.name)") }
 }
 
@@ -82,5 +92,24 @@ private func date(_ millis: Int64) -> Date { Date(timeIntervalSince1970: Double(
         let actual = result.records.values.sorted { $0.key < $1.key }
         #expect(actual.map(\.key) == expected.map(\.key), "\(vector.name), rows")
         for (got, want) in zip(actual, expected) { #expect(got == want, "\(vector.name), \(want.key)") }
+    }
+}
+
+private struct InputVectors: Decodable {
+    struct Case: Decodable { var name: String; var row: SyncRow }
+    var valid: [SyncRow]
+    var invalid: [Case]
+}
+
+@Test func inputVectors() throws {
+    let file = try load("invalid.json", as: InputVectors.self)
+    #expect(!file.valid.isEmpty && !file.invalid.isEmpty)
+    for row in file.valid { #expect(throws: Never.self, "\(row.key)") { try SyncValidation.check(row) } }
+    for vector in file.invalid {
+        #expect(throws: SyncInputError.self, "\(vector.name)") { try SyncValidation.check(vector.row) }
+        // The apply refuses it too, rather than crash or write it.
+        #expect(throws: SyncInputError.self, "\(vector.name), apply") {
+            try SyncApply.run(local: [], incoming: [vector.row], device: "aaaaaaaa-0000-4000-8000-00000000000a", lastClock: nil, now: Date(), lastPush: .accepted)
+        }
     }
 }

@@ -356,8 +356,12 @@ them for the SQL and Windows implementations.
    deduplicates and pushes again. A client sends all of its dirty contexts in
    one call (past the per-call limit if it must), or the context kept by a
    dedupe and the one it archives could land in different calls and be
-   refused forever. The server keeps a tombstoned row's columns, so a pulled
-   tombstone carries the data a client needs to bring the row back archived.
+   refused forever. **Phase 3's `sync_push` must therefore accept all of a
+   client's dirty contexts in one call, even past its per-call change limit.**
+   The server keeps a tombstoned row's columns, so a pulled tombstone carries
+   the data a client needs to bring the row back archived, and the client keeps
+   those columns after the row is gone (`sync_tombstones`, migration `v6`): a
+   task pulled later that still uses the project brings it back archived.
 2. **Push before pull, and a reference to a row this device deleted but never
    pushed.** The client always pushes before it applies a pull, so its own
    tombstones reach the server first and come back with their columns. If the
@@ -365,7 +369,8 @@ them for the SQL and Windows implementations.
    using such a row stops with "push first" and keeps the staged pages.
    Otherwise, and in particular when the account is **not entitled** to write
    (the owner's decision B2: reading never stops for a lapsed account), the
-   apply goes ahead: a task that uses such a project leaves the project and
+   apply goes ahead: a task that uses such a project (and only one whose
+   tombstone is still dirty, never pushed) leaves the project and
    gets the line "Lekon took this task out of its project: the project was
    undone on this device before sync could share it." in its notes; a tag link
    to such a context is removed. Today only Undo of a quick capture command
@@ -390,7 +395,13 @@ Found while building it:
   collation, so a case-only rename of a project title or context label
   (`NOCASE`) changed the row without stamping its group, and devices kept
   different spellings. `v6` recreates the update triggers with exact
-  (`BINARY`) comparison.
+  (`BINARY`) comparison (`v5` still creates its triggers exactly as shipped)
+  and adds `sync_tombstones`, the last columns of projects and contexts a
+  pulled tombstone removed.
+- **Strict input.** Every pulled row is checked before it is staged (table,
+  id parts, groups, fields, clocks, value kinds; the vectors' README lists the
+  rules); a bad row refuses its page. Clocks parse strictly, and the next clock
+  is never made from an unreadable previous one.
 - **Push order.** A push lists rows parents first (projects, contexts, tasks,
   tag links, commitments), so a push split over several calls never leaves a
   child on the server without its parent.
