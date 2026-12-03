@@ -1,8 +1,8 @@
 # Sync with Supabase — design
 
-> Status: **proposed**. Phases 1 and 2 of §10 (local bookkeeping, migrations
-> `v5` and `v6`; the `LekonSync` module with no network) are built; nothing
-> else is. The decision it asks
+> Status: **proposed**. Phases 1 to 3 of §10 (local bookkeeping, migrations
+> `v5` to `v7`; the `LekonSync` module with no network; the `supabase/`
+> server folder, tested on the local stack only) are built; nothing else is. The decision it asks
 > for is [DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person-proposed).
 > Written 2026-12-03 from the code at `67153af` (release 0.2.5), and revised
 > the same day with the owner's answers to the first open questions (see
@@ -147,8 +147,8 @@ id another user owns would get a conflict, which leaks that the id exists.
 | `contexts` | `label`, `archived`; active labels unique with ASCII-only case folding (§3, phase 2 item 6), checked at the end of each `sync_push` call | `(user_id, id)` |
 | `task_contexts` | `task_id`, `context_id`, `present boolean` | `(user_id, task_id, context_id)` |
 | `commitments` | `task_id`, `local_day`, `time_zone`, `committed_at`, `withdrawn_at`, `completed_at` | `(user_id, task_id, local_day)` |
-| `devices` | `name`, `suggestions_on`, `last_seen_at` (synced like the others, for §5) | `(user_id, id)` |
-| `sync_heads` | `last_seq bigint`, rate counters (§7); written only by `sync_push`/`sync_pull` | `(user_id)` |
+| `devices` | `name`, `suggestions_on`, `last_seen_at` (for §5); not part of the sync protocol, see §3 "Details settled when phase 3 was built", item 2 | `(user_id, id)` |
+| `sync_heads` | `last_seq bigint`, `purged_seq bigint`; written only by `sync_push` and the purge job. The rate counters (§7) live in `private.sync_counters`, so counting a pull does not poke the account's devices through Realtime | `(user_id)` |
 
 Not synced, and why:
 
@@ -197,11 +197,12 @@ grant select, insert, update on tasks to authenticated;
   always pull their own rows.
 - Reports say projects created after 2026-05-30 (and free projects from
   2026-10-30) no longer expose new tables to the Data API by default; the
-  migrations grant explicitly either way. Verify against Supabase's changelog
-  when phase 3 starts.
-- Direct PostgREST writes to the tables are possible for a signed-in user and
-  can only touch their own rows. They skip merge, so a client should never use
-  them; the price of a misbehaving client is its own data only.
+  migrations grant explicitly either way (phase 3 revokes Supabase's default
+  grants and grants exactly what is listed here).
+- Direct PostgREST writes to the synced tables are refused by a guard trigger
+  (phase 3, §3 "Details settled when phase 3 was built", item 1): they would
+  skip merge, the input rules, the rate limits, the push block and the change
+  sequence.
 
 ### Local SQLite (migration `v5`, phase 1)
 
@@ -420,6 +421,59 @@ Found while building it:
   proposals and clears it from the capture journal, which are not synced; a
   pulled task change makes a pending proposal stale by the same rule as
   `persist`.
+
+### Details settled when phase 3 was built (2026-12-03)
+
+Agreed with the owner while `supabase/` was written. `supabase/README.md`
+lists the refusal codes; `supabase/tests/run.sh` runs every check on the local
+stack.
+
+1. **Synced rows change only through `sync_push`.** The grants and RLS write
+   policies of §2 stay (they are the second check on entitlement), and a guard
+   trigger on every synced table and `sync_heads` refuses any insert, update or
+   delete by the API roles (`anon`, `authenticated`) that is not made inside
+   `sync_push`. `sync_push` sets a transaction-local marker
+   (`set_config('lekon.sync_push', 'on', true)`) for the length of its own body
+   and clears it before it returns, so a later statement in the same
+   transaction cannot use it. No function the API exposes can set it; pgTAP and
+   the API checks prove both. `sync_heads` and the rate counters are written
+   only by helpers that run as their owner. The purge job, account deletion's
+   cascade and the service role are not limited.
+2. **`devices` is a plain table**, outside the sync protocol (its groups are not
+   defined and the client's validation refuses unknown tables). The app reads
+   and writes its own rows directly. A lapsed account keeps pulling, so it may
+   still register and update its devices: only a cap of 20 devices per account
+   and the field limits apply, not the plan.
+3. **Clients purge `sync_tombstones`** past the same 180-day horizon. Migration
+   `v7` adds `stored_at` (rows kept before `v7` count from the migration), and
+   `SyncReplica.purgeTombstones()` removes the old ones; phase 5's sync loop
+   calls it.
+4. **A refusal refuses the whole call** and changes nothing, so a refused parent
+   never leaves its child on the server. The error names the change precisely
+   (its `index` in the call, `table`, `id`, and the `field` or `group` at
+   fault), so phase 5 can hold back that row and send the rest. Codes:
+   `not_signed_in`, `not_entitled`, `invalid_input`, `field_too_long`,
+   `clock_skew`, `duplicate_label`, `too_many_changes`, `rate_limited` (with
+   `retry_after`), `database_full`. Every answer and refusal carries the
+   server's time (`server_time_ms`); phase 5 uses it to bound clock skew.
+5. **The 450 MB push block** refuses a change that creates a row or makes a
+   stored row larger. Tombstones, and changes that shrink a row or keep its
+   size, pass.
+6. **The purge** deletes rows whose tombstone is older than 180 days, and tag
+   links with `present = false` older than 180 days, but keeps a tombstone that
+   a live row still refers to (a project a live task uses, a context a present
+   tag link uses, a task a live commitment, present tag link or merge refers
+   to). `sync_heads.purged_seq` records the highest sequence removed, and a
+   pull from a nonzero cursor below it, or past the account's `last_seq`,
+   answers `resync_required`: the device pulls again from 0.
+7. **Field limits count Unicode code points.** Besides §7's limits, `source`,
+   `due_timezone`, `time_zone` and `due_day` are capped at 100.
+8. **The SQL tests run `merge.json`, `invalid.json` and `hlc.json`**, and every
+   `invalid.json` row through `sync_push` as well. `apply.json` is not run: the
+   server runs no apply rules.
+9. **Rate limits:** 500 changes a call, not counting contexts (a client's dirty
+   contexts always travel in one call); 60 push and 120 pull calls a minute;
+   20,000 changes a UTC day. A refused call does not count.
 
 ## 4. Accounts and sign-in
 
@@ -691,9 +745,9 @@ accepts messages only while the web view's URL is that page.
 - **Auth** (Authentication → Rate Limits): sign-ups and password sign-ins
   about 10 per 5 minutes per IP; token refreshes left at the default. CAPTCHA
   already gates sign-up and sign-in.
-- **Sync**, enforced inside `sync_push` and `sync_pull` using counters in the
-  user's `sync_heads` row (they run under that user's lock, so no new
-  service is needed): at most 500 changes per push call, 60 push calls and
+- **Sync**, enforced inside `sync_push` and `sync_pull` using the user's
+  counter row in `private.sync_counters` (locked per user, so no new service
+  is needed; kept out of `sync_heads` so counting never pokes Realtime): at most 500 changes per push call, 60 push calls and
   120 pull calls per minute, and 20,000 changes per day. Over a limit the call
   fails with a "slow down" error that carries a retry-after; the app backs off.
   Normal use is far below all of them.

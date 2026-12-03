@@ -253,7 +253,7 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     try old.close()
     let store = try fresh(url)
     #expect(try store.pool.read(dump) == before)
-    #expect(try store.pool.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier") } == ["v1", "v2", "v3", "v4", "v5", "v6"])
+    #expect(try store.pool.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier") } == ["v1", "v2", "v3", "v4", "v5", "v6", "v7"])
     #expect(try clocks(store).isEmpty, "first sign-in marks existing rows, not the migration")
     #expect(try store.pool.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
     #expect(try store.show("t1").task.tags == ["c1", "c2"])
@@ -279,7 +279,7 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     _ = try store.capture(Capture(title: "kept"))
     let olderBuild = Set(LekonStore.migrator().migrations.filter { $0 <= "v4" })
     let error = #expect(throws: NewerSchemaError.self) { try store.pool.read { try LekonStore.refuseNewerSchema($0, known: olderBuild) } }
-    #expect(error?.unknownMigrations == ["v5", "v6"])
+    #expect(error?.unknownMigrations == ["v5", "v6", "v7"])
 }
 
 @Test func carryOverMarksOnlyTheCommitmentsItCreates() throws {
@@ -298,4 +298,18 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     // One new commitment row, every group stamped; no task, Monday commitment or withdrawn row is touched.
     #expect(changed == groups("commitments", "\(open.id)|2026-11-03", ["committed", "withdrawn", "completed"]))
     #expect(try marks(tuesday) { _ = try tuesday.carryOverToToday() }.isEmpty, "a second run changes nothing")
+}
+
+@Test func version7DatesTheTombstoneColumnsAVersion6DatabaseKept() throws {
+    let url = databaseURL()
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let old = try DatabaseQueue(path: url.path)
+    try LekonStore.migrator().migrate(old, upTo: "v6")
+    try old.write { try $0.execute(sql: "INSERT INTO sync_tombstones(tbl,row_id,body) VALUES ('projects','p1','{\"title\":\"Garden\",\"archived\":false}')") }
+    try old.close()
+    let before = Date().timeIntervalSince1970
+    let store = try fresh(url)
+    let storedAt = try store.pool.read { try Double.fetchOne($0, sql: "SELECT stored_at FROM sync_tombstones WHERE row_id = 'p1'") }
+    // Kept before v7, so its purge horizon counts from the migration.
+    #expect(try #require(storedAt) >= before - 1 && storedAt! <= Date().timeIntervalSince1970 + 1)
 }

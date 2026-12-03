@@ -1,8 +1,9 @@
 # Sync test vectors
 
 Shared cases for Lekon's sync rules (`docs/design/sync.md` §3). The Swift client
-(`Tests/LekonSyncTests/VectorTests.swift`) runs them now; the Postgres
-`sync_push` (phase 3) and the Windows client must pass the same files. Nothing
+(`Tests/LekonSyncTests/VectorTests.swift`) and the Postgres server
+(`supabase/tests/database/05_vectors.test.sql`, run by `supabase/tests/run.sh`)
+run them; the Windows client must pass the same files. Nothing
 here depends on Swift: plain JSON, UTF-8, no comments.
 
 ## Values

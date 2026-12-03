@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""End-to-end checks of the sync server through the real local API (Auth, PostgREST), run by supabase/tests/run.sh.
+
+The pgTAP tests prove the database rules; this proves they hold through the HTTP routes a client actually has: sign-up (and the
+Before User Created hook), the two RPCs, and direct table writes. It talks only to the LOCAL stack, whose URL and throwaway
+anon key run.sh reads from `supabase status`; nothing here is a secret or a hosted project. Standard library only.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+API = os.environ["LEKON_API_URL"].rstrip("/")
+ANON = os.environ["LEKON_ANON_KEY"]
+DB_CONTAINER = os.environ["LEKON_DB_CONTAINER"]
+if not API.startswith(("http://127.0.0.1", "http://localhost")):
+    sys.exit(f"api_check.py runs against the local stack only, not {API}")
+
+failures = []
+
+
+def check(ok, name, detail=""):
+    print(("ok     " if ok else "FAILED ") + name + (f"  ({detail})" if detail and not ok else ""))
+    if not ok:
+        failures.append(name)
+
+
+def call(method, path, body=None, token=None, headers=None):
+    request = urllib.request.Request(API + path, method=method, data=None if body is None else json.dumps(body).encode())
+    request.add_header("apikey", ANON)
+    request.add_header("Authorization", f"Bearer {token or ANON}")
+    request.add_header("Content-Type", "application/json")
+    for key, value in (headers or {}).items():
+        request.add_header(key, value)
+    try:
+        with urllib.request.urlopen(request) as response:
+            text = response.read().decode()
+            return response.status, json.loads(text) if text else None
+    except urllib.error.HTTPError as error:
+        text = error.read().decode()
+        try:
+            return error.code, json.loads(text)
+        except ValueError:
+            return error.code, text
+
+
+def sql(statement):
+    subprocess.run(["docker", "exec", "-i", DB_CONTAINER, "psql", "-X", "-q", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                   check=True, capture_output=True)
+
+
+def sign_up():
+    status, body = call("POST", "/auth/v1/signup", {"email": f"api-{uuid.uuid4().hex[:12]}@example.test", "password": uuid.uuid4().hex})
+    return status, body
+
+
+def clock(offset_ms=-60_000):
+    return f"{int(time.time() * 1000) + offset_ms:013d}-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+
+
+def project(project_id, title, at):
+    return {"table": "projects", "id": project_id, "fields": {"title": title, "archived": False}, "clocks": {"title": at, "archived": at}}
+
+
+def refusal(body):
+    """The `lekon:<code>` and details of an error body, or (None, None)."""
+    if not isinstance(body, dict):
+        return None, None
+    try:
+        details = json.loads(body.get("details") or "null")
+    except ValueError:
+        details = None
+    return body.get("message"), details
+
+
+# Sign-up works below the stop, and each account gets its own session.
+status, a = sign_up()
+check(status == 200 and a.get("access_token"), "a new account signs up", f"{status} {a}")
+status, b = sign_up()
+check(status == 200 and b.get("access_token"), "a second account signs up", f"{status} {b}")
+token_a, token_b = a["access_token"], b["access_token"]
+
+# The RPCs.
+pid = str(uuid.uuid4())
+status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(pid, "A's project", clock())]}, token_a)
+check(status == 200 and body["accepted"] == 1 and "server_time_ms" in body, "sync_push accepts a change", f"{status} {body}")
+status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 100}, token_a)
+check(status == 200 and [r["row"]["id"] for r in body["rows"]] == [pid] and "server_time_ms" in body, "sync_pull returns it", f"{status} {body}")
+status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 100}, token_b)
+check(status == 200 and body["rows"] == [], "another account's pull does not see it", f"{status} {body}")
+status, body = call("GET", f"/rest/v1/projects?id=eq.{pid}", token=token_b)
+check(status == 200 and body == [], "another account's table read does not see it", f"{status} {body}")
+status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(pid, "B's overwrite", clock(-1000))]}, token_b)
+status, body = call("GET", f"/rest/v1/projects?id=eq.{pid}&select=title", token=token_a)
+check(status == 200 and body == [{"title": "A's project"}], "another account's push of the same id leaves it alone", f"{status} {body}")
+
+# Refusals carry an HTTP status and a code, and the row at fault.
+status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(str(uuid.uuid4()), "future", clock(400_000))]}, token_a)
+message, details = refusal(body)
+check(status == 409 and message == "lekon:clock_skew" and details.get("index") == 0 and "server_time_ms" in details,
+      "a skewed clock is refused with 409 and the row", f"{status} {body}")
+status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(str(uuid.uuid4()), "x" * 1001, clock())]}, token_a)
+check(status == 400 and refusal(body)[0] == "lekon:field_too_long", "an over-long field is refused with 400", f"{status} {body}")
+
+# Direct writes through the REST API are refused; only sync_push writes synced rows.
+status, body = call("POST", "/rest/v1/projects", {"id": str(uuid.uuid4()), "title": "direct", "archived": False, "clocks": {}, "server_seq": 1}, token_a)
+check(status >= 400, "a direct insert is refused", f"{status} {body}")
+status, body = call("PATCH", f"/rest/v1/projects?id=eq.{pid}", {"server_seq": 0}, token_a, {"Prefer": "return=representation"})
+check(status >= 400, "a direct update is refused", f"{status} {body}")
+status, body = call("DELETE", f"/rest/v1/projects?id=eq.{pid}", token=token_a, headers={"Prefer": "return=representation"})
+check(status >= 400, "a direct delete is refused", f"{status} {body}")
+status, body = call("PATCH", "/rest/v1/sync_heads?last_seq=gte.0", {"last_seq": 0}, token_a, {"Prefer": "return=representation"})
+check(status >= 400, "the sync head cannot be written", f"{status} {body}")
+status, body = call("PATCH", "/rest/v1/entitlements?plan=neq.x", {"plan": "pro"}, token_a, {"Prefer": "return=representation"})
+check(status >= 400, "the entitlement cannot be written", f"{status} {body}")
+status, body = call("GET", f"/rest/v1/projects?id=eq.{pid}&select=title,server_seq", token=token_a)
+check(status == 200 and body[0]["title"] == "A's project" and body[0]["server_seq"] > 0, "the row is unchanged", f"{status} {body}")
+
+# The write marker cannot be set through the API, and the private schema is not exposed.
+status, body = call("POST", "/rest/v1/rpc/set_config", {"setting_name": "lekon.sync_push", "new_value": "on", "is_local": True}, token_a)
+check(status == 404, "set_config is not callable", f"{status} {body}")
+status, body = call("POST", "/rest/v1/rpc/sync_next_seq", {}, token_a, {"Content-Profile": "private"})
+check(status in (404, 406), "the private schema is not exposed", f"{status} {body}")
+
+# anon can do nothing.
+status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 10})
+check(status in (401, 403, 404), "anon cannot pull", f"{status} {body}")
+status, body = call("GET", "/rest/v1/tasks")
+check(status in (401, 403, 404), "anon cannot read tasks", f"{status} {body}")
+
+# Devices: written directly, own rows only.
+device = str(uuid.uuid4())
+status, body = call("POST", "/rest/v1/devices", {"id": device, "name": "MacBook Air", "suggestions_on": True}, token_a)
+check(status == 201, "an account registers its device", f"{status} {body}")
+status, body = call("GET", "/rest/v1/devices", token=token_b)
+check(status == 200 and body == [], "another account does not see it", f"{status} {body}")
+
+# The sign-up stop, through the real auth server and its Before User Created hook.
+try:
+    sql("update public.app_config set signup_stop_bytes = 0")
+    status, body = sign_up()
+    text = json.dumps(body)
+    check(status == 403 and "Lekon is not taking new accounts right now." in text, "past 400 MB a sign-up is refused", f"{status} {body}")
+finally:
+    sql("update public.app_config set signup_stop_bytes = 400 * 1024 * 1024")
+status, body = call("POST", "/rest/v1/rpc/sync_push", {"changes": [project(str(uuid.uuid4()), "still syncing", clock())]}, token_a)
+check(status == 200, "existing accounts keep syncing", f"{status} {body}")
+
+if failures:
+    sys.exit(f"{len(failures)} API check(s) failed")
+print("All API checks passed.")

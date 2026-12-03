@@ -287,3 +287,20 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
     #expect(throws: SyncLocalRowError.self) { try device.sync(with: server) }
     #expect(server.seq == 0, "nothing reached the server")
 }
+
+@Test func keptTombstoneColumnsArePurgedOnTheServersSchedule() throws {
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
+    let receipt = try mac.store.apply(CommandPlan(steps: [.createProject(title: "Garden")]))
+    try settle(server, [mac, air])
+    try mac.store.undo(receipt.undo)
+    try mac.sync(with: server)
+    try air.sync(with: server)
+    func kept() throws -> [Row] { try air.store.syncRead { try Row.fetchAll($0, sql: "SELECT tbl, stored_at FROM sync_tombstones") } }
+    #expect(try kept().map { $0["tbl"] as String } == ["projects"], "Air keeps the project's columns")
+    #expect(try air.sync.purgeTombstones() == 0, "a fresh tombstone stays")
+    air.clock.advance(SyncReplica.tombstoneHorizon - 60)
+    #expect(try air.sync.purgeTombstones() == 0, "it stays until the horizon")
+    air.clock.advance(120)
+    #expect(try air.sync.purgeTombstones() == 1, "past the horizon it goes, as on the server")
+    #expect(try kept().isEmpty)
+}

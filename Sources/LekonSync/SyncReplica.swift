@@ -95,10 +95,23 @@ public final class SyncReplica: Sendable {
             let result = try SyncApply.run(local: Array(before.values), incoming: incoming, device: state["device_id"], lastClock: state["last_hlc"], now: store.syncNow(), lastPush: lastPush)
             try db.execute(sql: "UPDATE sync_state SET applying = 1 WHERE id = 1")
             try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
-            try Self.write(db, changed: result.changed.sorted(), before: before, after: result.records)
+            try Self.write(db, changed: result.changed.sorted(), before: before, after: result.records, now: store.syncNow())
             try db.execute(sql: "UPDATE sync_state SET applying = 0, last_hlc = ?, cursor = ? WHERE id = 1", arguments: [result.lastClock, cursor])
             try db.execute(sql: "DELETE FROM sync_incoming")
             return Applied(changed: result.changed.count, cursor: cursor)
+        }
+    }
+
+    /// How long the server keeps a tombstone before its purge job removes it (docs/design/sync.md §6).
+    public static let tombstoneHorizon: TimeInterval = 180 * 24 * 60 * 60
+
+    /// Drops the kept columns (`sync_tombstones`) of rows a pulled tombstone removed more than `horizon` ago, on the server's schedule:
+    /// past it the server has purged the tombstone too, and a device whose cursor is that old resyncs from the start. Returns how many it dropped.
+    @discardableResult public func purgeTombstones(olderThan horizon: TimeInterval = SyncReplica.tombstoneHorizon) throws -> Int {
+        let cutoff = store.syncNow().timeIntervalSince1970 - horizon
+        return try store.syncWrite { db in
+            try db.execute(sql: "DELETE FROM sync_tombstones WHERE stored_at < ?", arguments: [cutoff])
+            return db.changesCount
         }
     }
 
@@ -182,7 +195,7 @@ public final class SyncReplica: Sendable {
         }
     }
 
-    private static func write(_ db: Database, changed: [SyncKey], before: [SyncKey: SyncRecord], after: [SyncKey: SyncRecord]) throws {
+    private static func write(_ db: Database, changed: [SyncKey], before: [SyncKey: SyncRecord], after: [SyncKey: SyncRecord], now: Date) throws {
         // Contexts that change are archived first, so the unique index on active labels never sees two of them in the middle of the swap.
         for key in changed where key.table == "contexts" && before[key]?.row.isLive == true {
             try db.execute(sql: "UPDATE contexts SET archived = 1 WHERE id = ?", arguments: [key.id])
@@ -201,7 +214,7 @@ public final class SyncReplica: Sendable {
             }
             // A project or context a pulled tombstone removed keeps its last columns, so a task pulled later that still uses it can bring it back archived.
             if ["projects", "contexts"].contains(key.table), !record.row.isLive, !record.row.fields.isEmpty {
-                try db.execute(sql: "INSERT INTO sync_tombstones(tbl,row_id,body) VALUES (?,?,?)", arguments: [key.table, key.id, String(decoding: try encoder.encode(record.row.fields), as: UTF8.self)])
+                try db.execute(sql: "INSERT INTO sync_tombstones(tbl,row_id,body,stored_at) VALUES (?,?,?,?)", arguments: [key.table, key.id, String(decoding: try encoder.encode(record.row.fields), as: UTF8.self), now.timeIntervalSince1970])
             }
         }
     }
