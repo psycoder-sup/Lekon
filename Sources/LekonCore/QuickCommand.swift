@@ -201,7 +201,10 @@ private final class CommandRun {
             try remember(id)
             record(.dropped, try store.applyUpdate(db, id, TaskPatch(status: .dropped), allowingInbox: true))
         case .createProject(let title):
+            let created = undo.createdProjects.count
             let id = try projectId(.create(title))
+            // A project with that title already exists, so nothing was created and nothing is reported.
+            guard undo.createdProjects.count > created else { return }
             applied.append(CommandApplied(kind: .projectCreated, title: try projectTitle(id) ?? title))
         case .renameProject(let id, let title):
             let before = try rememberProject(id)

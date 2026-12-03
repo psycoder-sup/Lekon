@@ -91,3 +91,13 @@ private func next(_ store: LekonStore, _ title: String) throws -> LekonTask {
     #expect(CommandPlan(steps: ["a", "b", "c", "d"].map { .complete(id: $0) }).needsConfirmation, "more than three existing tasks at once")
     #expect(!CommandPlan(steps: (1...6).map { .createTask(CommandNewTask(title: "t\($0)", bucket: .nextAction)) }).needsConfirmation, "new tasks are not a bulk change")
 }
+
+@Test func creatingAProjectThatExistsReusesIt() throws {
+    let store = try openStore()
+    let home = try store.saveProject(title: "Home")
+    let receipt = try store.apply(CommandPlan(steps: [.createProject(title: "home"), .createTask(CommandNewTask(title: "Fix the sink", bucket: .nextAction, project: .create("Home")))]))
+    #expect(receipt.applied.map(\.kind) == [.created])
+    #expect(try store.projects().map(\.id) == [home.id])
+    try store.undo(receipt.undo)
+    #expect(try store.projects().map(\.id) == [home.id], "undo leaves a project it did not create")
+}
