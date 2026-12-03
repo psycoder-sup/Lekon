@@ -630,6 +630,39 @@
       }
     },
     {
+      "name": "a text value with U+0000",
+      "row": {
+        "table": "tasks",
+        "id": "11111111-1111-4111-8111-111111111111",
+        "fields": {
+          "title": "Call\u0000 the bank",
+          "notes": null,
+          "status": "next_action",
+          "completed_at": null,
+          "dropped_at": null,
+          "merged_into": null,
+          "waiting_on": null,
+          "waiting_since": null,
+          "due_day": null,
+          "due_at": null,
+          "due_timezone": null,
+          "project_id": null,
+          "estimate_minutes": null,
+          "updated_at": 1793329210.0,
+          "created_at": 1793329200.0,
+          "source": "mac_app"
+        },
+        "clocks": {
+          "title": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+          "notes": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+          "state": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+          "project": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+          "estimate": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a",
+          "meta": "1793329210000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+        }
+      }
+    },
+    {
       "name": "an empty title",
       "row": {
         "table": "tasks",

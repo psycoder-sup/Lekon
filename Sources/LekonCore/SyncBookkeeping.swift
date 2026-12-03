@@ -59,6 +59,13 @@ enum SyncBookkeeping {
         try db.execute(sql: "CREATE TABLE sync_tombstones (tbl TEXT, row_id TEXT, body TEXT NOT NULL, PRIMARY KEY (tbl, row_id))")
     }
 
+    /// Migration v7: `sync_tombstones.stored_at`, when a row's columns were kept, so a device purges them past the server's tombstone horizon
+    /// (180 days, docs/design/sync.md §6). Rows kept before v7 count from the migration.
+    static func migrateV7(_ db: Database) throws {
+        try db.execute(sql: "ALTER TABLE sync_tombstones ADD COLUMN stored_at REAL NOT NULL DEFAULT 0")
+        try db.execute(sql: "UPDATE sync_tombstones SET stored_at = (julianday('now') - 2440587.5) * 86400.0")
+    }
+
     // A missing sync_state row would silently stop tracking, so it aborts the write instead.
     private static let guardRow = "SELECT RAISE(ABORT, 'Lekon sync bookkeeping is missing its sync_state row.') WHERE NOT EXISTS (SELECT 1 FROM sync_state WHERE id = 1);"
     private static let tick = "UPDATE sync_state SET last_hlc = lekon_hlc(last_hlc, device_id) WHERE id = 1;"

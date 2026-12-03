@@ -92,7 +92,8 @@ public enum SyncValidation {
         case (.flag, .bool): ok = true
         case (.flag, _): ok = false
         case (_, .null): ok = true
-        case (.text, .text(let text)): ok = !["project_id", "merged_into"].contains(column.wire) || isUUID(text)
+        // U+0000 cannot be stored as Postgres text, so a row with one could never be pushed and would hold up every push after it.
+        case (.text, .text(let text)): ok = !text.unicodeScalars.contains("\u{0}") && (!["project_id", "merged_into"].contains(column.wire) || isUUID(text))
         case (.real, .number(let number)): ok = number.isFinite
         case (.integer, .number(let number)): ok = Int64(exactly: number) != nil
         default: ok = false

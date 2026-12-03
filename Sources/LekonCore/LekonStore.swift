@@ -88,6 +88,7 @@ public final class LekonStore: @unchecked Sendable {
         }
         migrator.registerMigration("v5") { try SyncBookkeeping.migrate($0) }
         migrator.registerMigration("v6") { try SyncBookkeeping.migrateV6($0) }
+        migrator.registerMigration("v7") { try SyncBookkeeping.migrateV7($0) }
         return migrator
     }
     static func refuseNewerSchema(_ db: Database, known: Set<String>) throws {

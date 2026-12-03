@@ -177,7 +177,7 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
     try mac.store.syncWrite { try $0.execute(sql: "INSERT INTO contexts(id,label) VALUES (?, 'Desk')", arguments: [mine]) }
     try mac.sync(with: server, pushPage: 1)
     #expect(mac.lastPush == .refusedConflict, "Mac had not seen Air's context yet")
-    #expect(try mac.sync.pendingChanges(limit: 1).map(\.id) == [mine, theirs.id], "one call carries both contexts")
+    #expect(try mac.sync.pendingChanges(limit: 1).map(\.id) == [theirs.id], "the archive goes first, on its own: it can never make a duplicate")
     try mac.sync(with: server, pushPage: 1)
     #expect(mac.lastPush == .accepted)
     try settle(server, [mac, air])
@@ -286,4 +286,37 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
     #expect(error?.id == "p1")
     #expect(throws: SyncLocalRowError.self) { try device.sync(with: server) }
     #expect(server.seq == 0, "nothing reached the server")
+}
+
+@Test func keptTombstoneColumnsArePurgedOnTheServersSchedule() throws {
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
+    let receipt = try mac.store.apply(CommandPlan(steps: [.createProject(title: "Garden")]))
+    try settle(server, [mac, air])
+    try mac.store.undo(receipt.undo)
+    try mac.sync(with: server)
+    try air.sync(with: server)
+    func kept() throws -> [Row] { try air.store.syncRead { try Row.fetchAll($0, sql: "SELECT tbl, stored_at FROM sync_tombstones") } }
+    #expect(try kept().map { $0["tbl"] as String } == ["projects"], "Air keeps the project's columns")
+    #expect(try air.sync.purgeTombstones() == 0, "a fresh tombstone stays")
+    air.clock.advance(SyncReplica.tombstoneHorizon - 60)
+    #expect(try air.sync.purgeTombstones() == 0, "it stays until the horizon")
+    air.clock.advance(120)
+    #expect(try air.sync.purgeTombstones() == 1, "past the horizon it goes, as on the server")
+    #expect(try kept().isEmpty)
+}
+
+@Test func archivedContextsSplitAcrossCallsAndActiveOnesTravelTogether() throws {
+    let device = try Device("mac", on: FakeServer())
+    var archived: [String] = []
+    for label in ["old one", "old two", "old three"] {
+        let context = try device.store.saveContext(label: label)
+        try device.store.archiveContext(context.id)
+        archived.append(context.id)
+    }
+    let active = try ["home", "phone", "desk"].map { try device.store.saveContext(label: $0).id }
+    let first = try device.sync.pendingChanges(limit: 2)
+    #expect(first.map(\.id) == archived.sorted().prefix(2).map { $0 }, "archived contexts go first and split by the limit")
+    try device.sync.acknowledge(first)
+    let second = try device.sync.pendingChanges(limit: 2)
+    #expect(second.map(\.id) == archived.sorted().suffix(1) + active.sorted(), "the active contexts all travel in one call, past the limit")
 }
