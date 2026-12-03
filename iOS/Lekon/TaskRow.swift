@@ -33,6 +33,10 @@ struct TaskRow: View {
                     if !details.isEmpty {
                         Text(details).font(.footnote).foregroundStyle(Theme.inkSoft).lineLimit(2)
                     }
+                    if !done, let carried = model.carriedFlag(for: task) {
+                        IconText(text: carried, symbol: "arrow.uturn.forward")
+                            .font(.footnote).foregroundStyle(Theme.accentText)
+                    }
                     if let due = task.due {
                         IconText(text: DueFormat.text(due), symbol: "calendar")
                             .font(.footnote.weight(model.isMust(task) ? .semibold : .regular))

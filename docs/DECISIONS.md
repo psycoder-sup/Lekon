@@ -469,7 +469,7 @@ Pro starts, the payment provider for the Mac and Windows, and price (design,
 
 ---
 
-## 0012 — An iPhone app starts on local data, ahead of sync
+## 0013 — An iPhone app starts on local data, ahead of sync
 
 **Status:** Accepted (owner, 2026-12-03)
 
@@ -481,10 +481,18 @@ through `LekonStore`, by way of the `LekonMobile` view models.
 - Version one keeps its own database in the app's sandbox. It does not see the
   Mac's data yet. Sync, accounts and auth stay deferred under 0007 and arrive
   as their own design, behind `LekonStore`, so no screen changes for them.
-- Screens: Today with its three bands (0004) and the Mac's carried-over list,
-  Inbox, the clarified lists, projects with archive, a task screen that
-  clarifies or edits, and plain quick capture to Inbox (a + button, a Home
-  Screen quick action, and a Shortcuts action).
+- Screens: Today with its three bands (0004), Inbox, the clarified lists,
+  projects with archive, a task screen that clarifies or edits, and plain quick
+  capture to Inbox (a + button, a Home Screen quick action, and a Shortcuts
+  action).
+- Unfinished Today items carry over to the next day's Today on their own
+  (owner, 2026-12-03). When the phone loads Today it commits the unfinished
+  next actions from the last day with any commitment, through
+  `LekonStore.carryOverToToday()`, in one transaction, and marks them "Carried
+  since". A task the user already removed from today is not put back. This
+  amends 0004's nightly expiry for the phone only: the Mac still lets
+  commitments lapse and offers them in its morning window, where the user adds
+  them back one by one. Aligning the Mac is a separate change.
 - No AI. Suggestions and quick capture commands (0010, 0011) run the user's own
   `claude` or `codex` binary, which cannot run on an iPhone. Once sync exists,
   the Mac can make proposals for inbox items captured on the phone, and the

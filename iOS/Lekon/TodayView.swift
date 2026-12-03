@@ -3,11 +3,12 @@ import LekonCore
 import LekonMobile
 
 /// Today's three bands, as on the Mac: Must fills itself, Committed is what the user chose, Available is what they can pull in.
-/// Unfinished commitments from the last day with any sit on top until the user adds or skips them.
+/// Unfinished commitments carry over to today on their own (`LekonModel.reload()`), so they show under Committed with a "Carried since" flag.
 struct TodayView: View {
     @Environment(LekonModel.self) private var model
 
     var body: some View {
+        ScrollViewReader { proxy in
         List {
             Section {} header: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -24,21 +25,26 @@ struct TodayView: View {
                 }
                 .textCase(nil)
             }
-            if !model.carried.isEmpty {
-                Section {
-                    ForEach(model.carried, id: \.task.id) { carried in CarriedRow(carried: carried) }
-                } header: {
-                    BandHeader(title: "Carried over", subtitle: "Unfinished commitments. They return only if you add them.")
-                }
-            }
             band("Must", subtitle: "Due today and overdue", tasks: model.today?.must ?? [], empty: "Nothing due. You have room to choose.")
-            band("Committed", subtitle: "What you chose for today", tasks: model.today?.committed ?? [], empty: "Swipe left on a next action, or tap Today, to commit it.")
+            band("Committed", subtitle: "What you chose for today. Unfinished ones carry over to tomorrow.", tasks: model.today?.committed ?? [], empty: "Swipe left on a next action, or tap Today, to commit it.")
             band("Available", subtitle: "Next actions you can choose now", tasks: model.today?.available ?? [], empty: "No next actions yet. Clarify something in your inbox.")
+            Color.clear.frame(height: 0).listRowBackground(Color.clear).id(Self.end)
         }
         .lekonList()
         .navigationTitle("Today")
         .accessibilityIdentifier("screen.today")
+        #if DEBUG
+        // `-LekonScrollToEnd YES` opens Today at its last row, so a screenshot shows it clear of the capture button.
+        .task {
+            guard UserDefaults.standard.bool(forKey: "LekonScrollToEnd") else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            proxy.scrollTo(Self.end, anchor: .bottom)
+        }
+        #endif
+        }
     }
+
+    private static let end = "today.end"
 
     private func band(_ title: String, subtitle: String, tasks: [LekonTask], empty: String) -> some View {
         Section {
@@ -60,32 +66,5 @@ struct BandHeader: View {
         }
         .textCase(nil)
         .padding(.bottom, 2)
-    }
-}
-
-/// A task carried from an earlier day. Add commits it to today; Skip hides it until tomorrow.
-private struct CarriedRow: View {
-    @Environment(LekonModel.self) private var model
-    let carried: CarriedTask
-
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(carried.task.title).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
-                Text(model.carriedFlag(carried))
-                    .font(.footnote).foregroundStyle(Theme.accentText)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .rowLink(.task(carried.task.id))
-            Button { model.commit(carried.task.id) } label: { IconText(text: "Add", symbol: "plus") }
-                .buttonStyle(PillButtonStyle(on: true))
-                .accessibilityLabel("Add \(carried.task.title) to today")
-                .accessibilityIdentifier("carried.add.\(carried.task.id)")
-        }
-        .padding(.vertical, 4)
-        .swipeActions(edge: .trailing) {
-            Button { model.skipCarried(carried.task.id) } label: { Label("Skip", systemImage: "forward") }.tint(Theme.inkSoft)
-        }
-        .lekonRow()
     }
 }

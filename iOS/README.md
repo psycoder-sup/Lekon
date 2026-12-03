@@ -1,7 +1,7 @@
 # Lekon for iPhone
 
 The iPhone app for Lekon, a todo management app that works with your own AI agent. It shares the Swift package at the repo
-root with the Mac app and is decided in [DECISIONS.md](../docs/DECISIONS.md) 0012.
+root with the Mac app and is decided in [DECISIONS.md](../docs/DECISIONS.md) 0013.
 
 Version one works on local data only: it keeps its own SQLite database in the app's sandbox and does not see the Mac's data
 until sync exists.
@@ -32,11 +32,11 @@ xcrun simctl launch <udid> app.lekon.ios
 
 Or open `iOS/LekonPhone.xcodeproj` in Xcode and run the LekonPhone scheme. Debug builds accept two launch arguments:
 `-LekonDemo YES` opens a separate demo database that is reseeded on every launch, and `-LekonScreen <name>` opens one of
-`today`, `inbox`, `clarify`, `lists`, `waiting`, `projects`, `project`, `task` or `capture`. Release builds do not compile them.
+`today`, `inbox`, `clarify`, `lists`, `waiting`, `projects`, `project`, `task` or `capture`. `-LekonScrollToEnd YES` opens Today at its last row. Release builds do not compile them.
 
 ## Tests
 
-- `swift test --scratch-path /tmp/lekon-build` at the repo root runs `LekonMobileTests` (view models, drafts, carry-over,
+- `swift test --scratch-path /tmp/lekon-build` at the repo root runs `LekonMobileTests` (view models, drafts, automatic carry-over,
   palette contrast) with everything else, on the Mac.
 - `iOS/scripts/test-on-simulator.sh <udid>` runs `LekonCoreTests` and `LekonMobileTests` on an iOS simulator.
   `xcodebuild test -scheme LekonPhone -destination 'platform=iOS Simulator,id=<udid>'` runs the same bundles when Xcode can drive
@@ -45,8 +45,8 @@ Or open `iOS/LekonPhone.xcodeproj` in Xcode and run the LekonPhone scheme. Debug
 
 ## Screens
 
-- **Today**: the date and commitment progress, then *Carried over* (unfinished commitments from the last day with any; Add
-  commits one again, swipe to Skip it for today), *Must*, *Committed* and *Available*. The Today pill or a swipe left commits or
+- **Today**: the date and commitment progress, then *Must*, *Committed* and *Available*. Unfinished commitments from the last
+  day with any carry over into Committed on their own, flagged "Carried since". The Today pill or a swipe left commits or
   uncommits; the ring or a swipe right completes.
 - **Inbox**: captured items. Opening one clarifies it into a list, with project, due date, estimate and contexts.
 - **Lists**: Next, Waiting, Scheduled, Someday and Done.

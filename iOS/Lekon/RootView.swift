@@ -56,7 +56,9 @@ struct RootView: View {
                 .overlay(alignment: .top) {
                     if let error = model.error { ErrorBanner(message: error) { model.error = nil }.padding(.top, 6) }
                 }
-                .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+                // The button floats over the list; the extra bottom margin lets the last row, and its trailing pill, scroll fully above it.
+                .contentMargins(.bottom, CaptureButton.clearance, for: .scrollContent)
+                .overlay(alignment: .bottomTrailing) {
                     if navigator.paths[tab]?.isEmpty ?? true { CaptureButton().padding(.trailing, 20).padding(.bottom, 12) }
                 }
         }
@@ -65,6 +67,9 @@ struct RootView: View {
 
 /// The round terracotta + that opens quick capture from every list.
 struct CaptureButton: View {
+    /// The button's height, its bottom padding, and a gap above it.
+    static let clearance: CGFloat = 58 + 12 + 16
+
     var body: some View {
         Button { Navigator.shared.capturing = true } label: {
             Image(systemName: "plus")

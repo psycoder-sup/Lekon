@@ -328,3 +328,18 @@ private func seoulDay(_ offset: Int) -> Date { instant("2026-11-30T00:00:00Z").a
     #expect(carried.map(\.since) == ["2026-12-03"])
     #expect(carried.map(\.day) == [2], "December 2's withdrawal broke the run, so no third-day Split prompt")
 }
+@Test func carryOverCommitsUnfinishedWorkOnceAndLeavesCarriedUnchanged() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite")
+    let monday = try LekonStore.open(databaseURL: url, origin: "tests", now: { instant("2026-11-02T01:00:00Z") }, timeZone: zone)
+    let open = try monday.clarify(try monday.capture(Capture(title: "open")).id, as: Clarification(disposition: .nextAction))
+    let withdrawn = try monday.clarify(try monday.capture(Capture(title: "withdrawn later")).id, as: Clarification(disposition: .nextAction))
+    for task in [open, withdrawn] { _ = try monday.commitToday(task.id) }
+    let tuesday = try LekonStore.open(databaseURL: url, origin: "tests", now: { instant("2026-11-03T01:00:00Z") }, timeZone: zone)
+    // carried() only reads; the Mac's morning window relies on that.
+    #expect(Set(try tuesday.carried().map(\.task.id)) == [open.id, withdrawn.id])
+    #expect(try tuesday.today().committed.isEmpty)
+    _ = try tuesday.commitToday(withdrawn.id); _ = try tuesday.uncommitToday(withdrawn.id)
+    #expect(try tuesday.carryOverToToday().map(\.id) == [open.id])
+    #expect(try tuesday.carryOverToToday().isEmpty)
+    #expect(try tuesday.today().committed.map(\.id) == [open.id])
+}

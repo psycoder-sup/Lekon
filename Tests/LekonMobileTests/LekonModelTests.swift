@@ -14,14 +14,8 @@ private func databaseURL() -> URL {
 private func store(_ url: URL, now: Date) throws -> LekonStore {
     try .open(databaseURL: url, origin: "ios_app", now: { now }, timeZone: zone)
 }
-private func defaults() -> UserDefaults {
-    let name = "lekon-mobile-tests-\(UUID().uuidString)"
-    let value = UserDefaults(suiteName: name)!
-    value.removePersistentDomain(forName: name)
-    return value
-}
-@MainActor private func model(_ url: URL, now: Date, defaults: UserDefaults = defaults()) throws -> LekonModel {
-    let value = LekonModel(store: try store(url, now: now), defaults: defaults, timeZone: zone, now: { now })
+@MainActor private func model(_ url: URL, now: Date) throws -> LekonModel {
+    let value = LekonModel(store: try store(url, now: now), timeZone: zone, now: { now })
     value.reload()
     return value
 }
@@ -75,33 +69,43 @@ private func nextAction(_ store: LekonStore, _ title: String, project: ProjectSe
         #expect(model.inbox.count == 1)
     }
 
-    @Test func unfinishedCommitmentsCarryOverAndCanBeAddedOrSkipped() throws {
+    @Test func unfinishedTodayItemsStayInTodayOnTheirOwn() throws {
         let url = databaseURL()
         let yesterday = try store(url, now: monday)
         let kept = try nextAction(yesterday, "Draft the plan")
-        let skipped = try nextAction(yesterday, "Clean the desk")
+        let withdrawn = try nextAction(yesterday, "Clean the desk")
         let finished = try nextAction(yesterday, "Send invoice")
-        for task in [kept, skipped, finished] { _ = try yesterday.commitToday(task.id) }
+        let dropped = try nextAction(yesterday, "Old idea")
+        for task in [kept, withdrawn, finished, dropped] { _ = try yesterday.commitToday(task.id) }
         _ = try yesterday.complete(finished.id)
+        _ = try yesterday.update(dropped.id, with: TaskPatch(status: .dropped))
 
-        let journal = defaults()
-        let model = try model(url, now: tuesday, defaults: journal)
-        // Both were committed at the same instant, so their order is the store's tie-break, not part of this test.
-        #expect(Set(model.carried.map(\.task.id)) == [kept.id, skipped.id])
-        #expect(model.carried.first?.day == 2)
-        #expect(model.carriedFlag(model.carried[0]).hasPrefix("since "))
-        // Nothing is committed again until the user adds it.
-        #expect(model.today?.committed.isEmpty == true)
+        let model = try model(url, now: tuesday)
+        // Unfinished next actions are committed to today without the user adding them; finished and dropped ones are not.
+        #expect(Set(model.today?.committed.map(\.id) ?? []) == [kept.id, withdrawn.id])
+        #expect(model.isCommitted(kept))
+        #expect(model.carriedFlag(for: kept)?.hasPrefix("Carried since ") == true)
+        #expect(model.carriedFlag(for: finished) == nil)
 
-        model.commit(kept.id)
-        #expect(model.carried.map(\.task.id) == [skipped.id])
+        // Removing one from today sticks: the next reload does not carry it back.
+        model.uncommit(withdrawn.id)
+        model.reload()
         #expect(model.today?.committed.map(\.id) == [kept.id])
+        #expect(model.today?.available.map(\.id).contains(withdrawn.id) == true)
+    }
 
-        model.skipCarried(skipped.id)
-        #expect(model.carried.isEmpty)
-        // A skip lasts for the day it was made.
-        #expect(CarriedSkips(defaults: journal).skipped(on: "2026-11-03") == [skipped.id])
-        #expect(CarriedSkips(defaults: journal).skipped(on: "2026-11-04").isEmpty)
+    @Test func carryingOverIsIdempotentAndKeepsTheRunGoing() throws {
+        let url = databaseURL()
+        let first = try store(url, now: monday)
+        let task = try nextAction(first, "Long one")
+        _ = try first.commitToday(task.id)
+        let second = try store(url, now: tuesday)
+        #expect(try second.carryOverToToday().map(\.id) == [task.id])
+        #expect(try second.carryOverToToday().isEmpty)
+        // Wednesday sees Tuesday's automatic commitment, so the task is on its third day.
+        let model = try model(url, now: instant("2026-11-04T01:00:00Z"))
+        #expect(model.today?.committed.map(\.id) == [task.id])
+        #expect(model.carriedFlag(for: task)?.hasSuffix(" · 3rd day") == true)
     }
 
     @Test func carriedFlagCountsTheDaysRunning() throws {

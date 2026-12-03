@@ -21,9 +21,11 @@ $SIMCTL install "$UDID" "$DERIVED/Build/Products/Debug-iphonesimulator/Lekon.app
 $SIMCTL status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 2>/dev/null || true
 for appearance in light dark; do
     $SIMCTL ui "$UDID" appearance "$appearance"
-    for screen in today inbox clarify lists waiting projects project task capture; do
+    for screen in today today-end inbox clarify lists waiting projects project task capture; do
         $SIMCTL terminate "$UDID" app.lekon.ios 2>/dev/null || true
-        $SIMCTL launch "$UDID" app.lekon.ios -LekonDemo YES -LekonScreen "$screen" >/dev/null
+        # "<screen>-end" opens <screen> scrolled to its last row.
+        end=NO; [[ "$screen" == *-end ]] && end=YES
+        $SIMCTL launch "$UDID" app.lekon.ios -LekonDemo YES -LekonScreen "${screen%-end}" -LekonScrollToEnd "$end" >/dev/null
         sleep 3
         $SIMCTL io "$UDID" screenshot "$OUT/$screen-$appearance.png" >/dev/null 2>&1
         printf 'Wrote %s\n' "$OUT/$screen-$appearance.png"

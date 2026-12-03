@@ -7,7 +7,7 @@ import LekonCore
 @MainActor @Observable
 public final class LekonModel {
     public private(set) var today: TodaySnapshot?
-    /// Unfinished commitments from the last day with any, not yet added again today or skipped. Adding one commits it again, as the Mac's morning window does.
+    /// Unfinished commitments from the last day with any. `reload()` commits them to today on their own, so they sit in Committed with a "since" flag.
     public private(set) var carried: [CarriedTask] = []
     /// Every task except dropped ones, in capture order.
     public private(set) var tasks: [LekonTask] = []
@@ -18,20 +18,21 @@ public final class LekonModel {
     public var error: String?
 
     @ObservationIgnored public let store: LekonStore
-    @ObservationIgnored private let skips: CarriedSkips
     @ObservationIgnored private let dates: DateResolver
     @ObservationIgnored private let now: () -> Date
 
-    public init(store: LekonStore, defaults: UserDefaults = .standard, timeZone: TimeZone = .autoupdatingCurrent, now: @escaping () -> Date = Date.init) {
+    public init(store: LekonStore, timeZone: TimeZone = .autoupdatingCurrent, now: @escaping () -> Date = Date.init) {
         self.store = store
-        self.skips = CarriedSkips(defaults: defaults)
         self.dates = DateResolver(timeZone: timeZone)
         self.now = now
     }
 
     public var day: String { dates.day(now()) }
 
+    /// Carries yesterday's unfinished commitments into today first, so Today never needs the user to add them back. A carry that fails still lets the rest load.
     public func reload() {
+        var failure: String?
+        do { try store.carryOverToToday() } catch { failure = "Could not carry unfinished tasks over to today. \(error.localizedDescription)" }
         do {
             let snapshot = try store.today()
             let day = day
@@ -40,13 +41,13 @@ public final class LekonModel {
             for task in snapshot.must where task.status == .nextAction || task.status == .done {
                 if try store.show(task.id).commitments.contains(where: { $0.localDay == day && $0.withdrawnAt == nil }) { committed.insert(task.id) }
             }
-            let skipped = skips.skipped(on: day)
             tasks = try store.tasks(with: [.inbox, .nextAction, .waitingFor, .scheduled, .someday, .done])
             projects = try store.projects()
             contexts = try store.contexts()
-            carried = try store.carried().filter { !committed.contains($0.task.id) && !skipped.contains($0.task.id) }
+            carried = try store.carried()
             committedToday = committed
             today = snapshot
+            if let failure { self.error = failure }
         } catch {
             self.error = "Could not read Lekon. \(error.localizedDescription)"
         }
@@ -93,14 +94,19 @@ public final class LekonModel {
 
     public func task(_ id: String) -> LekonTask? { tasks.first { $0.id == id } }
 
-    /// "since Mon", or "since Mon · 3rd day" once a task has been carried more than once, worded as the Mac's morning window words it.
+    /// The carried flag for a task in Today, or nil when it was not carried from an earlier day.
+    public func carriedFlag(for task: LekonTask) -> String? {
+        carried.first { $0.task.id == task.id }.map(carriedFlag)
+    }
+
+    /// "Carried since Mon", or "Carried since Mon · 3rd day" once a task has been carried more than once, counted as the Mac's morning window counts it.
     public func carriedFlag(_ item: CarriedTask) -> String {
         guard let since = try? dates.date(item.since) else { return "" }
         let days = dates.calendar.dateComponents([.day], from: since, to: dates.calendar.startOfDay(for: now())).day ?? 0
         var style = Date.FormatStyle.dateTime
         style.timeZone = dates.timeZone
         let label = days < 7 ? since.formatted(style.weekday(.abbreviated)) : since.formatted(style.month(.abbreviated).day())
-        return item.day >= 3 ? "since \(label) · \(Self.ordinal(item.day)) day" : "since \(label)"
+        return item.day >= 3 ? "Carried since \(label) · \(Self.ordinal(item.day)) day" : "Carried since \(label)"
     }
 
     static func ordinal(_ n: Int) -> String {
@@ -140,12 +146,6 @@ public final class LekonModel {
     @discardableResult
     public func toggleCommit(_ task: LekonTask) -> Bool { isCommitted(task) ? uncommit(task.id) : commit(task.id) }
 
-    /// Hides a carried task for the rest of today without touching the store, like Skip in the Mac's morning window.
-    public func skipCarried(_ id: String) {
-        skips.skip(id, on: day)
-        reload()
-    }
-
     @discardableResult
     public func createProject(_ title: String) -> Bool { perform { _ = try $0.saveProject(title: title) } }
     @discardableResult
@@ -164,23 +164,6 @@ public final class LekonModel {
             reload()
             return error.localizedDescription
         }
-    }
-}
-
-/// The carried tasks the user skipped today. A record for another day reads as empty, so skips expire at the day rollover.
-struct CarriedSkips {
-    static let key = "carriedSkips"
-    private struct Record: Codable { var day: String; var ids: [String] }
-    let defaults: UserDefaults
-
-    func skipped(on day: String) -> Set<String> {
-        guard let data = defaults.data(forKey: Self.key), let record = try? JSONDecoder().decode(Record.self, from: data), record.day == day else { return [] }
-        return Set(record.ids)
-    }
-
-    func skip(_ id: String, on day: String) {
-        let ids = skipped(on: day).union([id]).sorted()
-        if let data = try? JSONEncoder().encode(Record(day: day, ids: ids)) { defaults.set(data, forKey: Self.key) }
     }
 }
 
