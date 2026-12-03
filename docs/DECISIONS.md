@@ -387,9 +387,9 @@ sync, no iOS" clause of 0007, amends 0003 and 0002, and `REVIEW.md` failure
 mode 6 changes in the same PR.
 
 The owner wants each person's tasks on their other Macs, a future iPhone app,
-and the planned Windows app, through a Supabase project on the free plan.
-Friends each have their own account (Supabase Auth), and Row Level Security
-keeps every user's rows apart.
+and the planned Windows app, through one Supabase project in Seoul
+(`ap-northeast-2`), on the free plan first and Pro when users grow. Sign-up is
+open to anyone, and Row Level Security keeps every user's rows apart.
 
 - The local SQLite file stays the working store. The app, the notch, quick
   capture, Glance, the MCP helper and the agent runner read and write it as
@@ -403,26 +403,39 @@ keeps every user's rows apart.
   rules change: writes are ordered by a hybrid logical clock per device, not by
   `updated_at` (Undo writes an old `updated_at` back, so it would never sync),
   and last-writer-wins applies per field group, not per row, so two devices
-  editing different parts of a task both keep their edit. SQLite triggers stamp
-  the clocks, so writes from the MCP helper sync too.
+  editing different parts of a task both keep their edit. Notes edited on two
+  devices offline: the newest wins. SQLite triggers stamp the clocks, so
+  writes from the MCP helper sync too.
 - Only the app process talks to Supabase. The MCP helper and the agent get no
   network access and never see the session. The session lives in the Keychain,
   never in SQLite (0006). The app ships the publishable key only, never the
   service role key.
-- Sign-in is an emailed one-time code. Native Sign in with Apple is not
-  available to a Developer ID Mac app; it comes with the iPhone app.
+- Accounts are email and password behind a Cloudflare Turnstile CAPTCHA, with
+  Confirm email off, so no auth email is sent and no SMTP provider is needed
+  yet. Password reset by email waits for one; until then a signed-in device
+  can set a new password after the Mac's own login check, and a user who loses
+  it everywhere starts a new account from a Mac's local copy. Sign-out asks
+  each time and keeps a detached local copy by default. Sign in with Apple
+  comes with the iPhone app; a Developer ID Mac app cannot use it natively.
+- Open sign-up is protected by auth and sync rate limits, per-user size and
+  row quotas, a sign-up cap before the free database fills, account deletion
+  in the app, and deletion of accounts unused for 12 months.
+- Proposals stay per device, and Suggestions runs on one Mac per account.
 - **Amends 0002.** The protocol is plain JSON over HTTPS so the Windows (Tauri)
   client can implement it from the shared test vectors.
-- 0008 stays open: task text is plaintext in the hosted Postgres, readable by
-  the project owner, and the design keeps field groups as the unit so values
-  can be encrypted later.
+- Data is plaintext in the hosted Postgres, and the app says plainly that the
+  project owner can read it. No end-to-end encryption for now; 0008 stays
+  open, and field groups stay the unit so values can be encrypted later.
 
 **Why.** Using Lekon from more than one device needs a meeting point, which
 0003 always planned and 0007 only deferred. Supabase gives Postgres, auth and
 RLS in one free service, and a protocol of our own keeps GRDB, the store's
 invariants, and the option to leave.
 
-**Open before acceptance:** the owner's answers to the open questions at the
-end of the design (sign-up policy, sign-in methods, privacy of friends' data,
-Suggestions on several Macs, sign-out, notes conflicts, paid plan, email
-provider, region).
+**Decided by the owner, 2026-12-03:** open sign-up with CAPTCHA; email and
+password with Confirm email off; plaintext with a notice; Seoul; Suggestions on
+one Mac; sign-out asks and keeps a copy by default; newest notes edit wins;
+free plan first. **Still open before acceptance:** the new questions at the
+end of the design (where the CAPTCHA page lives, inactive-account deletion,
+quota size, privacy policy and contact, setting a password while signed in,
+confirming older accounts once email exists).
