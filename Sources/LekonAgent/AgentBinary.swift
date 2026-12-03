@@ -124,6 +124,8 @@ public struct AgentManifest: Decodable, Sendable {
         public var requestTimeoutSeconds: Double
         /// The morning request reads the whole next-action list, so it gets longer than one clarification.
         public var morningTimeoutSeconds: Double
+        /// A quick capture command waits in the open capture bar, so it gets less than the morning request.
+        public var commandTimeoutSeconds: Double
         public var idleExitSeconds: Double
     }
     public var backends: [String: Backend]

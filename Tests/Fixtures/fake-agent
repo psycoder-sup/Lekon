@@ -17,6 +17,7 @@ FAKE_AGENT_SCENARIO picks the behavior:
   error          answer with the result event in FAKE_AGENT_RESULT
 FAKE_AGENT_DELAY is the think time in seconds before an ok answer.
 FAKE_AGENT_OUTPUT replaces the ok structured output with this JSON.
+A quick capture command (a payload with text and tasks) gets the plan from command_plan.
 FAKE_AGENT_STATE names a marker file. With it, rate_limited and crash misbehave once, then answer ok.
 FAKE_AGENT_RETRY_SECONDS is the rate-limit delay the fake states, relative to now.
 FAKE_AGENT_IGNORE_SIGNALS=1 ignores SIGINT and SIGTERM.
@@ -110,6 +111,23 @@ if sys.argv[1:2] == ["exec"]:
     except KeyboardInterrupt:
         sys.exit(130)
 
+def command_plan(payload):
+    """Archives a listed project the text names when it says archive, completes a listed task it names after "done:", and otherwise adds one next action per "; " part."""
+    text = payload["text"]
+    blank = {key: None for key in ["task_id", "project_id", "new_project", "title", "notes", "bucket", "due", "waiting_on", "estimate_minutes", "today", "context_ids"]}
+    lowered = text.lower()
+    if "archive" in lowered:
+        named = [p for p in payload["projects"] if p["title"].lower() in lowered]
+        if named:
+            return {"steps": [{**blank, "op": "archive_project", "project_id": named[0]["id"]}]}
+    if lowered.startswith("done:"):
+        named = [t for t in payload["tasks"] if t["title"].lower() in lowered]
+        if named:
+            return {"steps": [{**blank, "op": "complete", "task_id": named[0]["id"]}]}
+    project = payload["projects"][0]["id"] if payload["projects"] else None
+    return {"steps": [{**blank, "op": "create_task", "title": part.strip(), "bucket": "next_action", "project_id": project} for part in text.split("; ") if part.strip()]}
+
+
 try:
     line = sys.stdin.readline()
     if not line:
@@ -118,7 +136,9 @@ try:
     payload = json.loads(content[content.index("{"):])
     # A morning request lists candidates instead of one item; the fake picks the first with a fixed reason.
     morning = "candidates" in payload
-    title = "morning" if morning else payload["item"]["title"]
+    # A quick capture command carries the typed text and the task list; the fake answers with command_plan below.
+    command = "text" in payload and "tasks" in payload
+    title = "morning" if morning else payload["text"] if command else payload["item"]["title"]
     note("start", title=title)
     emit({"type": "system", "subtype": "init", "model": "fake-haiku", "tools": ["StructuredOutput"], "mcp_servers": []})
 
@@ -154,6 +174,8 @@ try:
         output = os.environ.get("FAKE_AGENT_OUTPUT")
         if output:
             structured = json.loads(output)
+        elif command:
+            structured = command_plan(payload)
         elif morning:
             structured = {"picks": [{"task_id": c["id"], "reason": "Quick, and it has waited."} for c in payload["candidates"][:1]]}
         else:
