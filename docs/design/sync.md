@@ -1,6 +1,7 @@
 # Sync with Supabase — design
 
-> Status: **proposed**, design only. Nothing here is built. The decision it asks
+> Status: **proposed**. Phase 1 of §10 (local bookkeeping, migration `v5`) is
+> built; nothing else is. The decision it asks
 > for is [DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person-proposed).
 > Written 2026-12-03 from the code at `67153af` (release 0.2.5), and revised
 > the same day with the owner's answers to the first open questions (see
@@ -223,18 +224,47 @@ CREATE TABLE sync_incoming (tbl TEXT, row_id TEXT, body TEXT, server_seq INTEGER
 ```
 
 Triggers on every synced table, `AFTER INSERT/UPDATE/DELETE ... WHEN
-(SELECT applying FROM sync_state) = 0`: for each field group whose columns
-changed (`OLD.x IS NOT NEW.x`), upsert `sync_clocks` with `hlc =
-lekon_hlc()` and `dirty = 1`; on delete, the group `deleted`. `lekon_hlc()` is
+(SELECT applying FROM sync_state) IS NOT 1`: for each field group whose columns
+changed (`OLD.x IS NOT NEW.x`), upsert `sync_clocks` with the new clock and
+`dirty = 1`; on delete, the group `deleted`. A write first advances the clock
+once, `UPDATE sync_state SET last_hlc = lekon_hlc(last_hlc, device_id)`, and
+stamps every group it changed with that `last_hlc`, so the clock is monotonic
+across processes through the database itself. `lekon_hlc(previous, device)` is
 a SQL function `LekonStore` registers on every connection
-(`Configuration.prepareDatabase`), so the app, the MCP helper and the probe all
-stamp writes the same way, and a tool that writes the file without
-`LekonStore` fails loudly instead of writing an unclocked change. Triggers keep
-working while signed out, so the clocks are already right on first sign-in.
+(`Configuration.prepareDatabase`), with wall time from the store's clock, so
+the app, the MCP helper and the probe all stamp writes the same way, and a tool
+or test harness that writes the file without registering it fails with "no
+such function" instead of writing an unclocked change. A missing `sync_state`
+row aborts the write for the same reason. Triggers keep working while signed
+out, so the clocks are already right on first sign-in.
 
-`persist` currently deletes and reinserts all `task_contexts`; phase 1 changes
-it to insert and delete only the difference, so an edit to a title does not
-churn tag clocks.
+Details settled when phase 1 was built (2026-12-03):
+
+1. **Composite row ids.** `sync_clocks.row_id` is the row's id, or for the
+   two-part keys `<task_id>|<context_id>` (`task_contexts`) and
+   `<task_id>|<local_day>` (`commitments`). No UUID or day contains `|`.
+2. **Tag links.** Inserting or deleting a `task_contexts` row marks its
+   `present` group only, never `deleted`; the server row carries
+   `present = false`.
+3. **`commitments.time_zone`** belongs to the `committed` group, with
+   `committed_at`.
+4. **Undo restores commitments by difference** (update changed rows, delete
+   extra ones, insert missing ones), like `persist` with tags, so commitments a
+   plan left alone keep their clocks.
+5. **Context labels.** The index keeps only active labels unique, so sync can
+   apply an archived duplicate, but `saveContext` still refuses a label any
+   context holds, archived included, so nothing user-visible changes.
+6. **`lekon_hlc` takes `(previous, device)`** and is called once per row write,
+   as above, rather than as a zero-argument function that would read and write
+   `sync_state` from inside the trigger's own statement.
+7. **Setup.** `v5` inserts the single `sync_state` row with a fresh lowercase
+   UUID `device_id` and no `account_id`, and does not seed clocks for existing
+   rows (first sign-in marks them, §5). An insert marks every data group of its
+   table, not `deleted`.
+
+`persist` used to delete and reinsert all `task_contexts`; phase 1 changes it to
+insert and delete only the difference, so an edit to a title does not churn tag
+clocks.
 
 ## 3. Conflict rules
 

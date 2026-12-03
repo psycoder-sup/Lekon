@@ -157,6 +157,7 @@ Inside one:
 - `LekonAgent` reads `AgentManifest.json` from its SwiftPM resource bundle, `Lekon_LekonAgent.bundle`. An app bundle that links `LekonAgent` must copy that bundle.
 - Do not log to helper stdout or silently truncate search, review, or list results.
 - A store refuses a database whose `grdb_migrations` lists an identifier this build does not register (`NewerSchemaError`), at open and again inside every write transaction, because a helper can outlive an app update. The MCP helper still connects and answers every call with that message. Never rename or remove a shipped migration identifier.
+- Migration `v5` adds sync bookkeeping (`docs/design/sync.md`, phase 1): triggers on `tasks`, `projects`, `contexts`, `task_contexts` and `commitments` stamp each changed field group in `sync_clocks` through the SQL function `lekon_hlc`, which `LekonStore` registers on every connection. Any other connection that writes those tables, a test harness included, must register it too (`SyncBookkeeping.clockFunction`), or the write fails with "no such function". Write through the difference, never delete and reinsert rows, or every clock churns.
 - `build/Lekon.app` is a development bundle. The build script signs ad hoc; distribution signing is the maintainer's private step (see `docs/RELEASING.md`).
 
 ## Things to get right

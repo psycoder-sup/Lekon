@@ -94,6 +94,38 @@ def identifiers(items):
     return {item["id"] for item in items}
 
 
+TASK_GROUPS = {"title", "notes", "state", "project", "estimate", "meta"}
+
+
+class Clocks:
+    """Reads the sync bookkeeping the helper's triggers write (docs/design/sync.md, phase 1)."""
+
+    def __init__(self, database):
+        self.database = database
+        self.before = self.read()
+
+    def read(self):
+        connection = sqlite3.connect(self.database)
+        try:
+            rows = connection.execute("SELECT tbl, row_id, grp, hlc, dirty FROM sync_clocks").fetchall()
+        finally:
+            connection.close()
+        assert all(row[4] == 1 for row in rows), rows
+        return {(table, row.split("|")[0], group): hlc for table, row, group, hlc, _ in rows}
+
+    def marked(self):
+        """The (table, row, group) clocks stamped since the last call. Commitments and tag links are keyed by their task."""
+        after = self.read()
+        changed = {key for key, value in after.items() if self.before.get(key) != value}
+        assert all(after[key] > self.before.get(key, "") for key in changed), changed
+        self.before = after
+        return changed
+
+
+def groups(table, row, names):
+    return {(table, row, name) for name in names}
+
+
 def exercise(binary, database):
     clients = []
     try:
@@ -107,6 +139,7 @@ def exercise(binary, database):
         resources = first.request("resources/list")["resources"]
         assert {item["uri"] for item in resources} == {"lekon://projects", "lekon://contexts"}
         first.resource("lekon://contexts")
+        clocks = Clocks(database)
         arguments = {"title": "mom bday", "notes": "smoke needle", "client_ref": "one"}
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             captures = list(pool.map(lambda client: client.tool("capture", arguments), clients))
@@ -115,6 +148,7 @@ def exercise(binary, database):
         assert captures[1]["id"] == task_id, captures
         assert task["status"] == "inbox", task
         assert "lekon-smoke" in json.dumps(task["source"]), task
+        assert clocks.marked() == groups("tasks", task_id, TASK_GROUPS)
         first.tool("capture", dict(arguments, title="different request"), error=True)
         first.tool("capture", {"title": "spoof", "source": "someone else"}, error=True)
         first.tool("update", {"id": task_id, "title": "cannot skip clarification"}, error=True)
@@ -127,22 +161,29 @@ def exercise(binary, database):
                               "create_project": "also roll back",
                               "estimate_minutes": -1}, error=True)
         assert first.resource("lekon://projects") == projects
+        assert clocks.marked() == set(), "refused writes roll back their clocks too"
         clarified = first.tool("clarify", {
             "id": task_id, "status": "next_action", "title": "Call bakery",
             "create_project": "Celebrate birthday", "estimate_minutes": 10,
         })
         assert clarified["status"] == "next_action", clarified
         assert len(first.resource("lekon://projects")) == len(projects) + 1
+        assert clocks.marked() == groups("tasks", task_id, {"title", "state", "project", "estimate", "meta"}) | groups("projects", clarified["project"], {"title", "archived"})
         assert second.tool("show", {"id": task_id})["task"]["id"] == task_id
         first.tool("commit_today", {"id": task_id})
+        assert clocks.marked() == groups("commitments", task_id, {"committed", "withdrawn", "completed"})
         first.tool("commit_today", {"id": task_id})
+        assert clocks.marked() == set()
         today = first.tool("today")
         assert task_id in identifiers(today["committed"]), today
         assert task_id not in identifiers(today["available"]), today
         first.tool("uncommit_today", {"id": task_id})
+        assert clocks.marked() == groups("commitments", task_id, {"withdrawn"})
         assert task_id in identifiers(first.tool("today")["available"])
         first.tool("commit_today", {"id": task_id})
+        assert clocks.marked() == groups("commitments", task_id, {"withdrawn"})
         first.tool("update", {"id": task_id, "due": "today"})
+        assert clocks.marked() == groups("tasks", task_id, {"state", "meta"})
         today = first.tool("today")
         assert task_id in identifiers(today["must"]), today
         assert task_id not in identifiers(today["committed"] + today["available"]), today
@@ -155,7 +196,9 @@ def exercise(binary, database):
         assert task_id not in identifiers(before_eight["items"]), before_eight
         first.tool("update", {"id": task_id, "due": None})
         first.tool("update", {"id": task_id, "status": "scheduled"}, error=True)
+        clocks.marked()
         done = first.tool("complete", {"id": task_id})
+        assert clocks.marked() == groups("tasks", task_id, {"state", "meta"}) | groups("commitments", task_id, {"completed"})
         assert done["status"] == "done", done
         assert first.tool("complete", {"id": task_id}) == done
         assert first.tool("show", {"id": task_id})["commitments"]
@@ -169,6 +212,11 @@ def exercise(binary, database):
         first.tool("update", {"id": waiting["id"], "status": "dropped"})
         assert first.tool("show", {"id": waiting["id"]})["task"]["status"] == "dropped"
         first.tool("complete", {"id": waiting["id"]}, error=True)
+        keep = first.tool("clarify", {"id": first.tool("capture", {"title": "Book the venue"})["id"], "status": "next_action"})
+        duplicate = first.tool("clarify", {"id": first.tool("capture", {"title": "Reserve a hall", "notes": "for 30"})["id"], "status": "next_action"})
+        clocks.marked()
+        first.tool("merge", {"id": duplicate["id"], "into": keep["id"]})
+        assert clocks.marked() == groups("tasks", keep["id"], {"notes", "meta"}) | groups("tasks", duplicate["id"], {"state", "meta"})
         for index in range(4):
             first.tool("capture", {"title": f"pagination {index}"})
         literal = first.tool("capture", {"title": "100% chores"})
@@ -193,7 +241,9 @@ def exercise(binary, database):
         project = next(item for item in first.resource("lekon://projects") if item["title"] == "Celebrate birthday")
         first.tool("archive_project", {"id": project["title"]}, error=True)
         first.tool("archive_project", {"id": "no-such-project"}, error=True)
+        clocks.marked()
         archived = first.tool("archive_project", {"id": project["id"]})
+        assert clocks.marked() == groups("projects", project["id"], {"archived"})
         assert archived == {"id": project["id"], "title": "Celebrate birthday", "archived": True}, archived
         assert first.tool("archive_project", {"id": project["id"]}) == archived
         assert project["id"] not in identifiers(first.resource("lekon://projects"))
@@ -220,6 +270,13 @@ def exercise(binary, database):
         running = clients[0]
         count = len(running.tool("list", {"status": "inbox"})["items"])
         connection = sqlite3.connect(database)
+        # A writer that does not register lekon_hlc cannot leave a change unclocked.
+        try:
+            connection.execute("UPDATE tasks SET title = 'unclocked'")
+            raise AssertionError("a write without lekon_hlc succeeded")
+        except sqlite3.OperationalError as error:
+            assert "lekon_hlc" in str(error), error
+        connection.rollback()
         connection.execute("INSERT INTO grdb_migrations(identifier) VALUES ('v999')")
         connection.commit()
         refused = running.tool("capture", {"title": "written by an old helper"}, error=True)
@@ -235,7 +292,7 @@ def exercise(binary, database):
         assert len(running.tool("list", {"status": "inbox"})["items"]) == count
         print("PASS. Thirteen tools, two resources, concurrent startup and capture, provenance,")
         print("validation, project atomicity, project archiving, Today, commitment history, paging, literal search,")
-        print("disk persistence, reconnect idempotency, experimental client capabilities,")
+        print("disk persistence, reconnect idempotency, experimental client capabilities, sync clocks per field group,")
         print("refusal to write to a newer schema, and clean EOF shutdown.")
     finally:
         for client in clients:
