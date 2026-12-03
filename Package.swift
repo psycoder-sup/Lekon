@@ -14,10 +14,12 @@ if hasE2EKit && !FileManager.default.fileExists(atPath: e2eKitPath + "/Package.s
 
 let package = Package(
     name: "Lekon",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v18)],
     products: [
         .library(name: "LekonCore", targets: ["LekonCore"]),
         .library(name: "LekonAgent", targets: ["LekonAgent"]),
+        // The iPhone app's view models (iOS/), kept here so `swift test` covers them on the Mac too.
+        .library(name: "LekonMobile", targets: ["LekonMobile"]),
         .executable(name: "LekonMCP", targets: ["LekonMCP"]),
         .executable(name: "LekonApp", targets: ["LekonApp"]),
         .executable(name: "LekonAgentProbe", targets: ["LekonAgentProbe"]),
@@ -30,6 +32,7 @@ let package = Package(
     ] + (hasE2EKit ? [.package(name: "macos-e2e-kit", path: e2eKitPath)] : []),
     targets: [
         .target(name: "LekonCore", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
+        .target(name: "LekonMobile", dependencies: ["LekonCore"]),
         .target(name: "LekonAgent", dependencies: ["LekonCore"], resources: [.copy("AgentManifest.json")]),
         .executableTarget(name: "LekonMCP", dependencies: ["LekonCore", .product(name: "MCP", package: "swift-sdk"), .product(name: "Logging", package: "swift-log")]),
         .executableTarget(
@@ -40,6 +43,7 @@ let package = Package(
         ),
         .executableTarget(name: "LekonAgentProbe", dependencies: ["LekonAgent", "LekonCore"]),
         .testTarget(name: "LekonCoreTests", dependencies: ["LekonCore"]),
+        .testTarget(name: "LekonMobileTests", dependencies: ["LekonMobile", "LekonCore"]),
         .testTarget(name: "LekonAgentTests", dependencies: ["LekonAgent", "LekonCore", "LekonAgentProbe"]),
         .testTarget(name: "LekonAppTests", dependencies: ["LekonApp", "LekonAgent", "LekonCore"]),
     ]
