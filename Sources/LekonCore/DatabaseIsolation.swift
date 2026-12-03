@@ -5,7 +5,7 @@ public enum DatabaseIsolation {
     public struct Refusal: Error, Equatable, Sendable { public let message: String }
 
     /// On success the returned URL is the symlink-resolved path the store must open, so a symlink swapped after this check cannot redirect it.
-    public static func verify(environment: [String: String], home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Result<URL, Refusal> {
+    public static func verify(environment: [String: String], home: URL = StoreLocation.userHome) -> Result<URL, Refusal> {
         guard let instance = environment["E2E_INSTANCE"], !instance.isEmpty else { return .failure(Refusal(message: "E2E_INSTANCE is unset or empty")) }
         guard let path = environment["LEKON_DATABASE_PATH"], !path.isEmpty else { return .failure(Refusal(message: "LEKON_DATABASE_PATH is unset, so the app would open the real database")) }
         let requested = URL(fileURLWithPath: path)
@@ -13,7 +13,7 @@ public enum DatabaseIsolation {
         return .success(requested.resolvingSymlinksInPath().standardizedFileURL)
     }
 
-    public static func refusesRealDatabase(_ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+    public static func refusesRealDatabase(_ url: URL, home: URL = StoreLocation.userHome) -> Bool {
         [StoreLocation.developmentDataFolder, StoreLocation.releaseDataFolder].contains { sameFile(url, StoreLocation.databaseURL(dataFolder: $0, home: home)) }
     }
 

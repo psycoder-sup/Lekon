@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="100 100 824 824">
+<!-- The iPhone icon: Resources/AppIcon.svg's glyph on a full-bleed square, since iOS applies its own mask. Regenerate with iOS/Icon/make-icon.sh. -->
+<defs>
+<linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FDF9EE"/><stop offset="1" stop-color="#F4EAD3"/></linearGradient>
+<linearGradient id="hl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.55"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient>
+<linearGradient id="brown" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5A3D2A"/><stop offset="1" stop-color="#3F2A1D"/></linearGradient>
+<linearGradient id="navy" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3A4566"/><stop offset="1" stop-color="#27304A"/></linearGradient>
+<linearGradient id="terra" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#D2713F"/><stop offset="1" stop-color="#B8552F"/></linearGradient>
+<linearGradient id="ivory" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FDF9EE"/><stop offset="1" stop-color="#F4EAD3"/></linearGradient>
+<filter id="ds" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur in="SourceAlpha" stdDeviation="18"/><feOffset dy="16"/><feComponentTransfer><feFuncA type="linear" slope="0.28"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<filter id="soft" x="-30%" y="-30%" width="160%" height="170%"><feGaussianBlur in="SourceAlpha" stdDeviation="9"/><feOffset dy="8"/><feComponentTransfer><feFuncA type="linear" slope="0.22"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<clipPath id="clip"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+
+</defs>
+<rect x="100" y="100" width="824" height="824" fill="url(#body)"/>
+<g filter="url(#soft)">
+<path d="M364 236 a68 68 0 0 1 68 68 V652 H680 a68 68 0 0 1 0 136 H364 a68 68 0 0 1 -68 -68 V304 a68 68 0 0 1 68 -68 Z" fill="url(#brown)"/>
+</g>
+<circle cx="606" cy="482" r="106" fill="url(#terra)" filter="url(#soft)"/>
+</svg>

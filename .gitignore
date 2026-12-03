@@ -31,3 +31,6 @@ release-signer*
 .agents/
 # Written by the local-review skill; read by .agents/hooks/review-status-check.py.
 .local-code-review-status.csv
+
+# Xcode per-user state for iOS/LekonPhone.xcodeproj.
+xcuserdata/

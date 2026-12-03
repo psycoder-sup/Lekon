@@ -163,7 +163,16 @@ public enum StoreLocation {
         return databaseURL(dataFolder: EnclosingBundle.current?.dataFolder)
     }
 
-    public static func databaseURL(dataFolder: String?, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+    /// The user's home on macOS. On iOS it is the app's sandbox container, so the database lands in the app's own Library/Application Support.
+    public static var userHome: URL {
+        #if os(macOS)
+        FileManager.default.homeDirectoryForCurrentUser
+        #else
+        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        #endif
+    }
+
+    public static func databaseURL(dataFolder: String?, home: URL = StoreLocation.userHome) -> URL {
         home.appendingPathComponent("Library/Application Support/\(dataFolder ?? developmentDataFolder)/lekon.sqlite")
     }
 

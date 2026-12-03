@@ -28,7 +28,7 @@ Design is settled before code. Read in this order:
 
 ## Stack
 
-Swift 6.4.2 and Xcode 27.2, Swift Package Manager, SwiftUI and AppKit, GRDB 7.11.1, official MCP Swift SDK 0.12.1, and swift-log 1.16.2 (declared for the MCP transport wrapper). The package deployment target is macOS 14. Python 3 runs the black-box MCP smoke script.
+Swift 6.4.2 and Xcode 27.2, Swift Package Manager, SwiftUI and AppKit, GRDB 7.11.1, official MCP Swift SDK 0.12.1, and swift-log 1.16.2 (declared for the MCP transport wrapper). The package deployment targets are macOS 14 and, for the iPhone app in `iOS/`, iOS 18. Python 3 runs the black-box MCP smoke script.
 
 ## Setup
 
@@ -58,6 +58,9 @@ The feedback loop. Run these before claiming a change works.
 | Lint and format | No formatter or linter is configured. Match surrounding Swift. |
 | Type check | Included in `swift build --scratch-path /tmp/lekon-build` |
 | Run locally | `./scripts/build-app.sh` then `open build/Lekon.app` |
+| iPhone app build | `xcodebuild -project iOS/LekonPhone.xcodeproj -scheme LekonPhone -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/lekon-ios-dd CODE_SIGNING_ALLOWED=NO build` (see `iOS/README.md`) |
+| iPhone tests on a simulator | `iOS/scripts/test-on-simulator.sh <udid>` runs LekonCoreTests and LekonMobileTests on iOS |
+| iPhone screenshots | `iOS/scripts/screenshots.sh <udid> [dir]` captures every screen, light and dark, headless with demo data |
 | MCP bundle launcher check | `python3 scripts/mcpb_smoke.py /tmp/lekon-build/debug/LekonMCP` (add `--bundle <file>` to test a packed bundle) |
 | Release rehearsal | `./scripts/release.sh --dry-run` (release build, ad hoc signing unless `LEKON_RELEASE_SIGNER` is set, disk image, verification; no Sparkle signature or upload). See `docs/RELEASING.md`. |
 | Install alpha | `./scripts/install-alpha.sh` (release build to `/Applications/(alpha) Lekon.app`; `NO_LAUNCH=1` skips relaunch) |

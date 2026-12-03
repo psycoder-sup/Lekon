@@ -1,0 +1,407 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		11FAD50DCD734A21B8D37823 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4317F7C17037673A394C8F4 /* InboxView.swift */; };
+		4CD1375EFCB9CE402F959934 /* DebugLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04BCA610EC3F558AF2558864 /* DebugLaunch.swift */; };
+		4D3E527C8989D140D6D7D9EA /* LekonMobile in Frameworks */ = {isa = PBXBuildFile; productRef = 06D122B7789525AE01B61595 /* LekonMobile */; };
+		50D6FCA4B226EFA355549B9A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F49803646B312732E555DE8D /* Assets.xcassets */; };
+		56D92FEFA4B579AD0A70080B /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B58BE130EC2E0B761AF5DFF8 /* TaskDetailView.swift */; };
+		5D75D4D2BFC193E9E0173D72 /* ListsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BDBA0A43AB876959F3B9B36 /* ListsView.swift */; };
+		5D95578CC8BF65AB162B2203 /* LekonPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4F7C89D97A34A07323BC062 /* LekonPhoneApp.swift */; };
+		61A4EAEDE3B28A3C87DD95F8 /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3B909C6307D87722B9B7C1 /* TodayView.swift */; };
+		6927405278D5B77C00929651 /* ProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D1997CDEFA7824155D35385 /* ProjectsView.swift */; };
+		7FD3AE4F9C91A0850656F2CD /* TaskRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA86AED43B41DB82CA803882 /* TaskRow.swift */; };
+		87AF8414B0F06A9124D00DC4 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0212C8ABAA72BEBD0AE73D50 /* RootView.swift */; };
+		97ADC2AEBF75FE6EB78C77C2 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F937943059D52BB866EE4501 /* Theme.swift */; };
+		C4146359CAC05FA08664B80D /* LekonCore in Frameworks */ = {isa = PBXBuildFile; productRef = EA73B168866BBA59D0AE2C31 /* LekonCore */; };
+		FCDB56572DDF28C1CB491092 /* CaptureIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FB8A239FB8C31AC63DFB775 /* CaptureIntent.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0212C8ABAA72BEBD0AE73D50 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		04BCA610EC3F558AF2558864 /* DebugLaunch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugLaunch.swift; sourceTree = "<group>"; };
+		1F4386B37457D090A49DCDCE /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		1FB8A239FB8C31AC63DFB775 /* CaptureIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureIntent.swift; sourceTree = "<group>"; };
+		2D1997CDEFA7824155D35385 /* ProjectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsView.swift; sourceTree = "<group>"; };
+		3C3B909C6307D87722B9B7C1 /* TodayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayView.swift; sourceTree = "<group>"; };
+		4BDBA0A43AB876959F3B9B36 /* ListsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListsView.swift; sourceTree = "<group>"; };
+		A9B6F1FD4C8F9C327EDF15A1 /* LekonPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LekonPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B58BE130EC2E0B761AF5DFF8 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
+		BA34E946AC205615814F9876 /* nursehound */ = {isa = PBXFileReference; lastKnownFileType = folder; name = nursehound; path = ..; sourceTree = SOURCE_ROOT; };
+		C4F7C89D97A34A07323BC062 /* LekonPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LekonPhoneApp.swift; sourceTree = "<group>"; };
+		DA86AED43B41DB82CA803882 /* TaskRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskRow.swift; sourceTree = "<group>"; };
+		F4317F7C17037673A394C8F4 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
+		F49803646B312732E555DE8D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F937943059D52BB866EE4501 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		C258C25B9749424AC69AB8D3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C4146359CAC05FA08664B80D /* LekonCore in Frameworks */,
+				4D3E527C8989D140D6D7D9EA /* LekonMobile in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AD5C78089B21E177B58DB11C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A9B6F1FD4C8F9C327EDF15A1 /* LekonPhone.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		CF8BABA5118D7AA2A1802C89 /* Lekon */ = {
+			isa = PBXGroup;
+			children = (
+				F49803646B312732E555DE8D /* Assets.xcassets */,
+				1FB8A239FB8C31AC63DFB775 /* CaptureIntent.swift */,
+				04BCA610EC3F558AF2558864 /* DebugLaunch.swift */,
+				F4317F7C17037673A394C8F4 /* InboxView.swift */,
+				1F4386B37457D090A49DCDCE /* Info.plist */,
+				C4F7C89D97A34A07323BC062 /* LekonPhoneApp.swift */,
+				4BDBA0A43AB876959F3B9B36 /* ListsView.swift */,
+				2D1997CDEFA7824155D35385 /* ProjectsView.swift */,
+				0212C8ABAA72BEBD0AE73D50 /* RootView.swift */,
+				B58BE130EC2E0B761AF5DFF8 /* TaskDetailView.swift */,
+				DA86AED43B41DB82CA803882 /* TaskRow.swift */,
+				F937943059D52BB866EE4501 /* Theme.swift */,
+				3C3B909C6307D87722B9B7C1 /* TodayView.swift */,
+			);
+			path = Lekon;
+			sourceTree = "<group>";
+		};
+		DD1234DB9FE21F3DC8BDB26D /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				BA34E946AC205615814F9876 /* nursehound */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		E3C9282B01FD7E17EC6261B5 = {
+			isa = PBXGroup;
+			children = (
+				CF8BABA5118D7AA2A1802C89 /* Lekon */,
+				DD1234DB9FE21F3DC8BDB26D /* Packages */,
+				AD5C78089B21E177B58DB11C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		7DF68A3E33EA92F0B472F114 /* LekonPhone */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C08D5F3807964CE3B67BCEA9 /* Build configuration list for PBXNativeTarget "LekonPhone" */;
+			buildPhases = (
+				5A507E56AE67585C5F494473 /* Sources */,
+				A8969F9F04B60568CBD6C7F1 /* Resources */,
+				C258C25B9749424AC69AB8D3 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LekonPhone;
+			packageProductDependencies = (
+				EA73B168866BBA59D0AE2C31 /* LekonCore */,
+				06D122B7789525AE01B61595 /* LekonMobile */,
+			);
+			productName = LekonPhone;
+			productReference = A9B6F1FD4C8F9C327EDF15A1 /* LekonPhone.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		0050181EC035915D022CFF99 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+			};
+			buildConfigurationList = 3F43464DD682FF868D65DB3E /* Build configuration list for PBXProject "LekonPhone" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = E3C9282B01FD7E17EC6261B5;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A7DE4B40F429AFDEA2236CB8 /* XCLocalSwiftPackageReference ".." */,
+			);
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7DF68A3E33EA92F0B472F114 /* LekonPhone */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A8969F9F04B60568CBD6C7F1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				50D6FCA4B226EFA355549B9A /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5A507E56AE67585C5F494473 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FCDB56572DDF28C1CB491092 /* CaptureIntent.swift in Sources */,
+				4CD1375EFCB9CE402F959934 /* DebugLaunch.swift in Sources */,
+				11FAD50DCD734A21B8D37823 /* InboxView.swift in Sources */,
+				5D95578CC8BF65AB162B2203 /* LekonPhoneApp.swift in Sources */,
+				5D75D4D2BFC193E9E0173D72 /* ListsView.swift in Sources */,
+				6927405278D5B77C00929651 /* ProjectsView.swift in Sources */,
+				87AF8414B0F06A9124D00DC4 /* RootView.swift in Sources */,
+				56D92FEFA4B579AD0A70080B /* TaskDetailView.swift in Sources */,
+				7FD3AE4F9C91A0850656F2CD /* TaskRow.swift in Sources */,
+				97ADC2AEBF75FE6EB78C77C2 /* Theme.swift in Sources */,
+				61A4EAEDE3B28A3C87DD95F8 /* TodayView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		37E488E2980921E1F602D16A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Lekon/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Lekon;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.lekon.ios;
+				PRODUCT_NAME = Lekon;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		3E067576EB442AEB6C184D16 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		D465B6D8174111CD86123F8E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Lekon/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Lekon;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.lekon.ios;
+				PRODUCT_NAME = Lekon;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		FD62067836CA89207B1615C6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		3F43464DD682FF868D65DB3E /* Build configuration list for PBXProject "LekonPhone" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FD62067836CA89207B1615C6 /* Debug */,
+				3E067576EB442AEB6C184D16 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C08D5F3807964CE3B67BCEA9 /* Build configuration list for PBXNativeTarget "LekonPhone" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				37E488E2980921E1F602D16A /* Debug */,
+				D465B6D8174111CD86123F8E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A7DE4B40F429AFDEA2236CB8 /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		06D122B7789525AE01B61595 /* LekonMobile */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LekonMobile;
+		};
+		EA73B168866BBA59D0AE2C31 /* LekonCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LekonCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 0050181EC035915D022CFF99 /* Project object */;
+}

@@ -466,3 +466,34 @@ No storage monitoring policy; after a lapse, data stays readable and only
 pushes stop. **Deferred until payments are built:** what beta users get when
 Pro starts, the payment provider for the Mac and Windows, and price (design,
 "Deferred decisions"). Nothing else is open.
+
+---
+
+## 0012 — An iPhone app starts on local data, ahead of sync
+
+**Status:** Accepted (owner, 2026-12-03)
+
+The owner asked for an iPhone app now, before the hub exists. It is built in
+`iOS/` on the same Swift package: `LekonCore` builds for iOS 18 unchanged except
+for where the home folder comes from, and the screens read and write only
+through `LekonStore`, by way of the `LekonMobile` view models.
+
+- Version one keeps its own database in the app's sandbox. It does not see the
+  Mac's data yet. Sync, accounts and auth stay deferred under 0007 and arrive
+  as their own design, behind `LekonStore`, so no screen changes for them.
+- Screens: Today with its three bands (0004) and the Mac's carried-over list,
+  Inbox, the clarified lists, projects with archive, a task screen that
+  clarifies or edits, and plain quick capture to Inbox (a + button, a Home
+  Screen quick action, and a Shortcuts action).
+- No AI. Suggestions and quick capture commands (0010, 0011) run the user's own
+  `claude` or `codex` binary, which cannot run on an iPhone. Once sync exists,
+  the Mac can make proposals for inbox items captured on the phone, and the
+  phone shows and accepts them under 0005.
+
+**Why.** Starting now lets the phone's screens and store be proven on local data
+while the sync design is settled, and keeping every read and write behind
+`LekonStore` means the sync work does not reach into the UI.
+
+**Consequence.** Until sync lands, the phone and the Mac are two separate
+Lekons. The app is not distributed yet: no App ID, profile or TestFlight build
+exists. The MVP table's "iOS app" row now points here.

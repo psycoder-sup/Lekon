@@ -43,7 +43,7 @@ system loses trust. Lekon's bet is that this step belongs in a conversation.
 | --- | --- |
 | The hub (Postgres, accounts, sync) | Several times the work. Nothing in the core loop needs it. |
 | Remote MCP over HTTPS + OAuth | Requires the hub. This is what unlocks ChatGPT and Grok. |
-| iOS app | Requires the hub to be useful. |
+| iOS app on shared data | Requires the hub. A local-only iPhone app is being built ahead of it under [DECISIONS.md](DECISIONS.md) 0012. |
 | A `lekon` CLI | The MCP server already covers the Claude Code story. |
 | Recurrence | Real, but not needed to test the thesis. Design before building. |
 | Weekly review UI | The `review` MCP tool gives the same thing in chat for far less work. |
