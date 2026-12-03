@@ -24,7 +24,7 @@ requirements are the same.
 
 **Status:** Accepted
 
-The GTD engine lives in a Swift package decoupled from SwiftUI views, so the
+The task engine lives in a Swift package decoupled from SwiftUI views, so the
 logic is portable later without untangling it from the UI.
 
 **Consequence:** no cross-platform reuse today. Windows and Android are not
@@ -136,7 +136,7 @@ sync, no iOS, no remote MCP, no CLI.
 Clarifying happens in the user's own assistant, which pays for its own
 inference. Lekon provides the store and the tools.
 
-**Why:** it tests the thesis — *is processing a GTD inbox through your own
+**Why:** it tests the thesis — *is processing an inbox through your own
 assistant good enough to keep doing?* — without building a server, and with zero
 exposure to vendor AI policy. If the answer is no, the model layer would have
 been wasted work.
@@ -166,7 +166,7 @@ stdio MCP server, verified by connecting Claude Code and running the real loop.
 The Mac app starts only after that passes. Build order is in
 [MVP.md](MVP.md#build-order).
 
-**Why:** 0007 says the MVP exists to answer whether processing a GTD inbox
+**Why:** 0007 says the MVP exists to answer whether processing an inbox
 through your own assistant is good enough to keep doing. A UI with no MCP server
 cannot answer that question at all. An MCP server with no UI can, because
 capture, clarify and list cover the whole loop.

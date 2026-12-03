@@ -5,13 +5,13 @@
 
 ## What Lekon is
 
-A GTD todo app for macOS whose AI surface is an MCP server, so the user drives
-it with the assistant they already pay for.
+A todo management app for macOS that works with your own AI agent (Claude
+Code, Codex, Claude Desktop) through an MCP server.
 
 The thesis in one line: **capture from anywhere you already talk, clarify with
 your own assistant, and open the Mac to one honest answer about today.**
 
-GTD fails for most people at the *clarify* step — turning "mom bday" into a real
+A todo system fails for most people at the *clarify* step — turning "mom bday" into a real
 next action is tedious enough that people stop, the lists go stale, and the
 system loses trust. Lekon's bet is that this step belongs in a conversation.
 
@@ -24,7 +24,7 @@ system loses trust. Lekon's bet is that this step belongs in a conversation.
 
 ## In scope
 
-- **Mac app** (SwiftUI): quick capture, the three-band Today view, the GTD lists,
+- **Mac app** (SwiftUI): quick capture, the three-band Today view, the task lists,
   a manual clarify card, projects and contexts.
 - **Local store**: SQLite via GRDB, on-device source of truth.
 - **stdio MCP server**: the full tool contract in [MCP_CONTRACT.md](MCP_CONTRACT.md),
@@ -47,7 +47,7 @@ system loses trust. Lekon's bet is that this step belongs in a conversation.
 
 ## What the MVP proves or disproves
 
-**Is processing a GTD inbox through your own assistant actually good enough to
+**Is processing an inbox through your own assistant actually good enough to
 keep doing?** If yes, an on-device model later is a convenience. If no, building
 the model layer first would have been wasted. This is the cheap way to find out.
 
@@ -65,7 +65,7 @@ See [DECISIONS.md](DECISIONS.md) 0009 for why the MCP server comes before the UI
 | --- | --- | --- |
 | 1 | Repo scaffold. SwiftPM package layout, one failing test, a test command, CI. Fill the Commands table in `AGENT.md`. | CI green |
 | 2 | Schema and migrations. The `Task`, `Project` and `Tag` types. | A task round-trips through the store |
-| 3 | Engine operations: capture, clarify, update, complete, commit_today. | Unit test per GTD rule, rejection paths included (`waiting_for` without `waiting_on` is refused) |
+| 3 | Engine operations: capture, clarify, update, complete, commit_today. | Unit test per engine rule, rejection paths included (`waiting_for` without `waiting_on` is refused) |
 | 4 | The stdio MCP server and its eleven tools. | Claude Code connects and runs the real loop: capture, clarify, list |
 | 5 | `today()` and `review()` as computed queries. | A fixture database produces the three bands and a stalled-project list |
 

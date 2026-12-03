@@ -60,7 +60,7 @@ enum ToolCatalog {
     }
 
     static let tools: [Tool] = [
-        tool("capture", "Capture freely: anything the user mentions can go into inbox without deciding what it means. Always creates an inbox item; use clarify later to choose a GTD bucket. client_ref makes a retry idempotent for this MCP client; reuse it only with the original title and notes. Provenance comes from the connected client identity, never an argument.", [
+        tool("capture", "Capture freely: anything the user mentions can go into inbox without deciding what it means. Always creates an inbox item; use clarify later to choose a bucket. client_ref makes a retry idempotent for this MCP client; reuse it only with the original title and notes. Provenance comes from the connected client identity, never an argument.", [
             "title": string("The scrap or thought to capture."),
             "notes": string("Optional supporting detail.", nullable: true),
             "client_ref": string("Optional stable idempotency key for this capture, scoped to the connected client.", nullable: true),
@@ -72,13 +72,13 @@ enum ToolCatalog {
             "into": string("The task to keep."),
         ], required: ["id", "into"]),
         tool("complete", "Mark a task done after the user says it is finished. Repeating completion is safe. Preserves its commitment history and updates today's completion counts.", ["id": id], required: ["id"]),
-        tool("commit_today", "Commit a next_action task to today ONLY when the user explicitly said in this conversation they will do it today. Never infer this intention from urgency or a due date. The commitment expires tonight without changing the task's GTD status; history is preserved.", ["id": id], required: ["id"]),
-        tool("uncommit_today", "Withdraw today's intention for this task without changing its GTD status or deleting commitment history.", ["id": id], required: ["id"]),
+        tool("commit_today", "Commit a next_action task to today ONLY when the user explicitly said in this conversation they will do it today. Never infer this intention from urgency or a due date. The commitment expires tonight without changing the task's status; history is preserved.", ["id": id], required: ["id"]),
+        tool("uncommit_today", "Withdraw today's intention for this task without changing its status or deleting commitment history.", ["id": id], required: ["id"]),
         tool("archive_project", "Remove a project from Lekon, ONLY after the user asked in this conversation to delete, remove, or archive that specific project; never archive on your own judgment, for example because review lists it as stalled. This is the same Archive the Lekon app's Projects page offers, and Lekon has no other way to delete a project. The project disappears from lekon://projects, project pickers, list filters, and review. Its tasks are NOT deleted or moved: they keep their status and still name the archived project, and no task can be newly assigned to it. Takes the exact project id from lekon://projects, never a title. Repeating it is safe. Returns the archived project.", [
             "id": string("Exact project id from lekon://projects. Titles are not accepted."),
         ], required: ["id"], destructive: true),
         tool("today", "Answer what to do now with the server's three disjoint bands: must (due today or overdue), committed (today's explicit intentions, including finished work), and available next actions. Includes total and done commitment counts, including committed must work. Today uses the user's local timezone; never assemble it from list calls.", readOnly: true),
-        tool("list", "Browse GTD lists. Defaults to all active buckets, including inbox. Results are items plus next_cursor: keep fetching with identical filters until next_cursor is absent to see the full backlog. The cursor bounds the traversal so new captures do not shift pages. Use show for commitment history.", [
+        tool("list", "Browse task lists. Defaults to all active buckets, including inbox. Results are items plus next_cursor: keep fetching with identical filters until next_cursor is absent to see the full backlog. The cursor bounds the traversal so new captures do not shift pages. Use show for commitment history.", [
             "status": status(allStatuses),
             "project": string("Filter by active project id or title."),
             "tag": string("Filter by context id or label from lekon://contexts."),
@@ -88,6 +88,6 @@ enum ToolCatalog {
         ], readOnly: true),
         tool("show", "Read every field of one task and its full per-day commitment history. Use list or search first if its id is unknown.", ["id": id], required: ["id"], readOnly: true),
         tool("search", "Find tasks by literal case-insensitive text in titles or notes, across all statuses. Returns every match without silent truncation; this does not modify the tasks.", ["query": string("Nonempty literal search text.")], required: ["query"], readOnly: true),
-        tool("review", "Guide a weekly GTD review using one complete payload: active projects with no next action, waiting_for items older than 14 days, someday items unchanged for 30 days, and seven-day commitment completion and repeated-commitment statistics. Stale someday means unchanged, not proof that the user has not reviewed it. Surface choices to the user; never drop, defer, or commit work automatically.", readOnly: true),
+        tool("review", "Guide a weekly review using one complete payload: active projects with no next action, waiting_for items older than 14 days, someday items unchanged for 30 days, and seven-day commitment completion and repeated-commitment statistics. Stale someday means unchanged, not proof that the user has not reviewed it. Surface choices to the user; never drop, defer, or commit work automatically.", readOnly: true),
     ]
 }

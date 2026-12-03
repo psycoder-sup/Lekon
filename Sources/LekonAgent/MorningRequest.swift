@@ -102,7 +102,7 @@ public struct MorningRequest: Sendable {
     """
 
     public static let systemPrompt = """
-    You help one person choose what to do today in the Lekon GTD app. They decide; you only suggest. Answer only through the structured output.
+    You help one person choose what to do today in the Lekon todo app. They decide; you only suggest. Answer only through the structured output.
 
     You get the date, what is already on today (on_today), what they left unfinished and will be offered separately (carried), and their other next actions (candidates).
 
