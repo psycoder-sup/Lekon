@@ -27,14 +27,7 @@ struct MorningView: View {
                         VStack(spacing: 8) { ForEach(model.must) { MorningRow(kind: .must, task: $0, flag: mustFlag($0), state: .added, actions: rowActions($0.id)) } }
                             .padding(.bottom, 22)
                     }
-                    if !model.carried.isEmpty {
-                        SectionHead(title: "Carried from yesterday", sub: "Unfinished commitments. They return only if you add them.")
-                        VStack(spacing: 8) {
-                            ForEach(model.carried, id: \.task.id) { item in
-                                MorningRow(kind: .carried, task: item.task, flag: carriedFlag(item), hint: item.day >= 3 ? "Offered \(Self.spelled(item.day)) days running. It may be more than one action." : nil, state: model.state(of: item.task.id), actions: rowActions(item.task.id))
-                            }
-                        }.padding(.bottom, 22)
-                    }
+                    if !model.carried.isEmpty { carriedNote.padding(.bottom, 22) }
                     picksSection
                 }
                 .padding(.horizontal, 28).padding(.top, 40).padding(.bottom, 22)
@@ -132,7 +125,7 @@ struct MorningView: View {
     }
 
     private func rowActions(_ id: String) -> MorningRow.Actions {
-        MorningRow.Actions(add: { model.add(id) }, skip: { model.skip(id) }, undoAdd: { model.undoAdd(id) }, undoSkip: { model.undoSkip(id) }, split: { actions.edit(id) })
+        MorningRow.Actions(add: { model.add(id) }, skip: { model.skip(id) }, undoAdd: { model.undoAdd(id) }, undoSkip: { model.undoSkip(id) })
     }
 
     private func mustFlag(_ task: LekonTask) -> String? {
@@ -144,21 +137,43 @@ struct MorningView: View {
         return "Overdue · due \(date.formatted(.dateTime.weekday(.abbreviated)))"
     }
 
-    private func carriedFlag(_ item: CarriedTask) -> String {
-        let resolver = DateResolver(timeZone: .autoupdatingCurrent)
-        guard let since = try? resolver.date(item.since) else { return "" }
-        let days = resolver.calendar.dateComponents([.day], from: since, to: resolver.calendar.startOfDay(for: Date())).day ?? 0
-        let label = days < 7 ? since.formatted(.dateTime.weekday(.abbreviated)) : since.formatted(.dateTime.month(.abbreviated).day())
-        return item.day >= 3 ? "since \(label) · \(Self.ordinal(item.day)) day" : "since \(label)"
+    /// Read-only: carried tasks are already on Today, so the note only says which ones came over.
+    private var carriedNote: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "arrow.uturn.forward.circle").font(.system(size: 19, weight: .light)).foregroundStyle(Theme.check).frame(width: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Self.carriedTitle(model.carried.count)).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink).accessibilityIdentifier("morning.carried.title")
+                    Text("Unfinished from your last day. Already on Today, so there is nothing to add.").font(.system(size: 12)).foregroundStyle(Theme.inkSoft)
+                }
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(model.carried, id: \.task.id) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(item.task.title).font(.system(size: 12.5)).foregroundStyle(Theme.ink).lineLimit(1)
+                        if let project = item.task.projectTitle { Text(project).font(.system(size: 11.5)).foregroundStyle(Theme.inkSoft).lineLimit(1) }
+                        Spacer(minLength: 8)
+                        // A task carried three days running may be more than one action; Split opens it in the editor.
+                        if item.day >= 3 {
+                            Button("Split…") { actions.edit(item.task.id) }.buttonStyle(.plain).underline().font(.system(size: 11.5)).foregroundStyle(Theme.accentText)
+                                .help("It may be more than one action").accessibilityIdentifier("morning.split.\(item.task.id)")
+                        }
+                        Text(CarriedFlag.text(item)).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.accentText).fixedSize()
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("morning.carried.\(item.task.id)")
+                }
+            }.padding(.leading, 32)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.sidebar))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("morning.carried")
     }
 
-    static func ordinal(_ n: Int) -> String {
-        let suffix = (11...13).contains(n % 100) ? "th" : [1: "st", 2: "nd", 3: "rd"][n % 10] ?? "th"
-        return "\(n)\(suffix)"
-    }
-
-    static func spelled(_ n: Int) -> String {
-        n < 10 ? ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"][n] : "\(n)"
+    static func carriedTitle(_ count: Int) -> String {
+        count == 1 ? "1 task carried over to Today" : "\(count) tasks carried over to Today"
     }
 }
 
@@ -194,14 +209,13 @@ private struct PillStyle: ButtonStyle {
 }
 
 struct MorningRow: View {
-    enum Kind { case must, carried, pick }
-    struct Actions { var add: () -> Void; var skip: () -> Void; var undoAdd: () -> Void; var undoSkip: () -> Void; var split: () -> Void }
+    enum Kind { case must, pick }
+    struct Actions { var add: () -> Void; var skip: () -> Void; var undoAdd: () -> Void; var undoSkip: () -> Void }
 
     var kind: Kind
     var task: LekonTask
     var flag: String? = nil
     var reason: String? = nil
-    var hint: String? = nil
     var state: MorningRowState
     var actions: Actions
 
@@ -219,13 +233,6 @@ struct MorningRow: View {
                 if let reason, state != .skipped {
                     Text(reason).font(.system(size: 12)).italic().foregroundStyle(Theme.inkSoft).padding(.top, 1).fixedSize(horizontal: false, vertical: true)
                 }
-                if let hint, state == .pending {
-                    HStack(spacing: 6) {
-                        Image(systemName: "scissors").font(.system(size: 10))
-                        Text(hint)
-                        Button("Split…", action: actions.split).buttonStyle(.plain).underline().accessibilityIdentifier("morning.split.\(task.id)")
-                    }.font(.system(size: 11.5)).foregroundStyle(Theme.accentText).padding(.top, 2).fixedSize(horizontal: false, vertical: true)
-                }
             }
             Spacer(minLength: 8)
             trailing
@@ -241,7 +248,6 @@ struct MorningRow: View {
     @ViewBuilder private var mark: some View {
         switch kind {
         case .must: Circle().stroke(Theme.check, lineWidth: 1.6).frame(width: 20, height: 20)
-        case .carried: Image(systemName: "arrow.uturn.forward.circle").font(.system(size: 19, weight: .light)).foregroundStyle(Theme.check)
         case .pick: Image(systemName: "sparkle").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accentText)
                 .frame(width: 20, height: 20).background(Circle().fill(Theme.accentSoft))
         }

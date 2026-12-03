@@ -302,6 +302,9 @@ struct MainView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(task.title).fontWeight(.medium).strikethrough(task.status == .done).foregroundStyle(task.status == .done ? Theme.inkSoft : Theme.ink)
                         HStack(spacing: 10) {
+                            if let carried = carriedFlag(task) {
+                                Label(carried, systemImage: "arrow.uturn.forward").labelStyle(MetaLabelStyle()).foregroundStyle(Theme.accentText).fontWeight(.medium)
+                            }
                             if let project = model.projectTitle(task.project) { Text(project) }
                             if let waiting = task.waitingOn { Text("Waiting on \(waiting)") }
                             if task.due != nil { Text("Due \(dueText(task.due))").foregroundStyle(isMust(task) ? Theme.accentText : Theme.inkSoft) }
@@ -334,6 +337,19 @@ struct MainView: View {
 
     private func isMust(_ task: LekonTask) -> Bool {
         model.today?.must.contains { $0.id == task.id } ?? false
+    }
+
+    /// Only an unfinished row in Committed carries the flag, wherever else the task is listed.
+    private func carriedFlag(_ task: LekonTask) -> String? {
+        guard task.status == .nextAction, let item = model.carried[task.id], model.today?.committed.contains(where: { $0.id == task.id }) == true else { return nil }
+        return CarriedFlag.text(item)
+    }
+}
+
+/// A small icon tight against its text, sized to the row's meta line.
+private struct MetaLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) { configuration.icon.font(.system(size: 10, weight: .semibold)); configuration.title }
     }
 }
 

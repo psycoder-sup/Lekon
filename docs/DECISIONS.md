@@ -66,6 +66,26 @@ signal that it is not one action.
 overwritten column, so the day-close summary and the re-commitment diagnostic
 are possible.
 
+**Amended (owner, 2026-12-03): unfinished commitments carry over.** A
+commitment no longer lapses at midnight. When the day turns, the next actions
+the user committed to on the last day with any commitment, and left unfinished,
+are committed to the new day on their own, through
+`LekonStore.carryOverToToday()` in one transaction. Finished, dropped and
+non-next-action tasks are skipped, and so is a task the user already took off
+today's list, so a removal sticks. Every surface runs it: the Mac app at launch,
+when the day changes while it runs, and on wake from sleep; the iPhone app on
+every reload; the MCP helper on its first call each day. Running it again
+changes nothing. Each day still gets its own commitment row, so the
+re-commitment diagnostic keeps working: a carried row shows "Carried since
+<day>", with "· 3rd day" once it has carried twice. The Mac's morning window no
+longer offers carried tasks to add back one by one; it lists what was carried
+over, beside Must and the AI picks.
+
+**Why.** Adding back yesterday's list every morning was a chore the owner did
+by hand anyway, and the phone and the Mac must agree on what Today holds. The
+guilt-pile risk above is kept in check by the flag, its day count and the Split
+link, not by dropping the list.
+
 ---
 
 ## 0005 — The AI proposes; it never files

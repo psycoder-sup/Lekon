@@ -98,8 +98,10 @@ unambiguous.
 
 **`commit_today(id)`** / **`uncommit_today(id)`**
 Sets or clears the Today stamp. The status does not change — a commitment is an
-intention that expires tonight, not a bucket. Description states the guardrail:
-only when the user explicitly said they would do it today.
+intention for one day, not a bucket. An unfinished one carries over to the next
+day's Today on its own (decision 0004), and `uncommit_today` takes it off for
+good. Description states the guardrail: only when the user explicitly said they
+would do it today.
 
 **`archive_project(id)`**
 Removes a project, and only after the user asked for that project to go. It is
@@ -116,7 +118,9 @@ Returns the three bands computed server-side: `must` (appointments, due today,
 overdue), `committed` (what the user picked, with done counts), `available`
 (next actions, context-filtered). One call answers "what should I do now"
 instead of making the assistant assemble it from three `list` calls and get the
-rules wrong.
+rules wrong. The first call of each local day first carries the last day's
+unfinished commitments over to today, as the apps do, so `committed` matches
+what the user sees even while the Mac app is closed.
 
 **`list(status?, project?, tag?, due_before?, limit?, cursor?)`**
 The task lists. Defaults to all active buckets. Pages with a cursor.
