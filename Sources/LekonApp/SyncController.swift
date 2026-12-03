@@ -175,6 +175,12 @@ final class SyncController: ObservableObject {
             lastPending = report.status.pending
             if report.changed > 0 { didChangeStore?() }
             if report.status.phase == .signedOut {
+                // The engine says the session is over. Trust it only when the stored session agrees; otherwise wait and retry, never restart at once.
+                if case .signedIn? = try? await session.state() {
+                    notBefore = Date().addingTimeInterval(60)
+                    await waitForNextPass(delay: 60)
+                    continue
+                }
                 // Not `stop()`, which waits for this very task.
                 loop = nil
                 watcher?.cancel()
@@ -187,8 +193,9 @@ final class SyncController: ObservableObject {
             await checkDevices()
             let lapsed = await engine.isLapsed
             let stuck: Bool = if case .stuck = report.status.phase { true } else { false }
-            let delay: TimeInterval? = lapsed || stuck ? nil : (report.retryAfter ?? pollInterval)
-            notBefore = report.retryAfter.map { Date().addingTimeInterval($0) }
+            let delay: TimeInterval? = stuck ? nil : (report.retryAfter ?? pollInterval)
+            // A lapsed account's pushes are refused anyway: local edits do not start a pass, and pulls keep their schedule (§9).
+            notBefore = lapsed ? Date().addingTimeInterval(delay ?? pollInterval) : report.retryAfter.map { Date().addingTimeInterval($0) }
             await waitForNextPass(delay: delay)
         }
     }

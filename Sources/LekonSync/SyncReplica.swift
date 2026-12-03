@@ -129,22 +129,66 @@ public final class SyncReplica: Sendable {
     /// Applies every staged row in one transaction: merge by group clock, the rules in `SyncApply`, then the domain tables and clocks, written with
     /// `applying = 1` so the triggers mark nothing. On any error nothing changes and the staged rows stay for the next try.
     /// `clockBound` is the server's time from the last pull, as for `stage`.
+    ///
+    /// Local writes must not wait on sync (docs/design/sync.md, phase 5 item 9), so the merge, which reads the whole store, runs on a read snapshot;
+    /// the write lock is held only to check that nothing changed since (every local write to a synced table moves `last_hlc`, and the staged rows,
+    /// cursor, device and account must be the same) and to write the rows that differ. If something changed, it computes again; after ten tries it
+    /// throws `ApplyBusy` and the staged rows wait for the next pass, rather than hold the write lock while it reads the store. With nothing staged
+    /// it does nothing and takes no lock.
     @discardableResult public func applyStaged(lastPush: LastPush, clockBound: Date? = nil) throws -> Applied {
-        try store.syncWrite { db in
-            let staged = try Row.fetchAll(db, sql: "SELECT body, server_seq FROM sync_incoming ORDER BY server_seq, rowid")
-            let decoder = JSONDecoder()
-            let incoming = try staged.map { try decoder.decode(SyncRow.self, from: Data(($0["body"] as String).utf8)) }
-            let state = try Row.fetchOne(db, sql: "SELECT device_id, last_hlc, cursor FROM sync_state WHERE id = 1")!
-            let cursor = max(state["cursor"] as Int64, staged.map { $0["server_seq"] as Int64 }.max() ?? 0)
-            let before = try Self.load(db)
-            let result = try SyncApply.run(local: Array(before.values), incoming: incoming, device: state["device_id"], lastClock: state["last_hlc"], now: store.syncNow(), clockBound: clockBound, lastPush: lastPush)
-            try db.execute(sql: "UPDATE sync_state SET applying = 1 WHERE id = 1")
-            try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
-            try Self.write(db, changed: result.changed.sorted(), before: before, after: result.records, now: store.syncNow())
-            try db.execute(sql: "UPDATE sync_state SET applying = 0, last_hlc = ?, cursor = ? WHERE id = 1", arguments: [result.lastClock, cursor])
-            try db.execute(sql: "DELETE FROM sync_incoming")
-            return Applied(changed: result.changed.count, cursor: cursor)
+        for _ in 0..<10 {
+            guard let plan = try store.syncRead({ try plan($0, lastPush: lastPush, clockBound: clockBound) }) else {
+                return Applied(changed: 0, cursor: try store.syncRead { try Int64.fetchOne($0, sql: "SELECT cursor FROM sync_state WHERE id = 1") ?? 0 })
+            }
+            let applied: Applied? = try store.syncWrite { db in
+                guard try Self.fingerprint(db) == plan.fingerprint else { return nil }
+                return try commit(db, plan)
+            }
+            if let applied { return applied }
         }
+        throw ApplyBusy()
+    }
+
+    /// The store kept changing while an apply was computed; the staged rows stay for the next pass.
+    public struct ApplyBusy: Error, Equatable, Sendable, LocalizedError {
+        public var errorDescription: String? { "Lekon's data kept changing while sync applied your account's changes. It tries again shortly." }
+    }
+
+    private struct Plan {
+        var fingerprint: [String?]
+        var before: [SyncKey: SyncRecord]
+        var result: SyncApplyResult
+        var cursor: Int64
+    }
+
+    /// What identifies the store's state for an apply: any local write to a synced table moves `last_hlc`.
+    private static func fingerprint(_ db: Database) throws -> [String?] {
+        let state = try Row.fetchOne(db, sql: "SELECT device_id, account_id, last_hlc, cursor FROM sync_state WHERE id = 1")!
+        let staged = try Row.fetchOne(db, sql: "SELECT COUNT(*) AS n, MAX(server_seq) AS s, MAX(rowid) AS r FROM sync_incoming")!
+        return [state["device_id"], state["account_id"], state["last_hlc"], String(state["cursor"] as Int64),
+                String(staged["n"] as Int64), (staged["s"] as Int64?).map(String.init), (staged["r"] as Int64?).map(String.init)]
+    }
+
+    private func plan(_ db: Database, lastPush: LastPush, clockBound: Date?) throws -> Plan? {
+        let staged = try Row.fetchAll(db, sql: "SELECT body, server_seq FROM sync_incoming ORDER BY server_seq, rowid")
+        guard !staged.isEmpty else { return nil }
+        let fingerprint = try Self.fingerprint(db)
+        let decoder = JSONDecoder()
+        let incoming = try staged.map { try decoder.decode(SyncRow.self, from: Data(($0["body"] as String).utf8)) }
+        let state = try Row.fetchOne(db, sql: "SELECT device_id, last_hlc, cursor FROM sync_state WHERE id = 1")!
+        let cursor = max(state["cursor"] as Int64, staged.map { $0["server_seq"] as Int64 }.max() ?? 0)
+        let before = try Self.load(db)
+        let result = try SyncApply.run(local: Array(before.values), incoming: incoming, device: state["device_id"], lastClock: state["last_hlc"], now: store.syncNow(), clockBound: clockBound, lastPush: lastPush)
+        return Plan(fingerprint: fingerprint, before: before, result: result, cursor: cursor)
+    }
+
+    private func commit(_ db: Database, _ plan: Plan) throws -> Applied {
+        try db.execute(sql: "UPDATE sync_state SET applying = 1 WHERE id = 1")
+        try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
+        try Self.write(db, changed: plan.result.changed.sorted(), before: plan.before, after: plan.result.records, now: store.syncNow())
+        try db.execute(sql: "UPDATE sync_state SET applying = 0, last_hlc = ?, cursor = ? WHERE id = 1", arguments: [plan.result.lastClock, plan.cursor])
+        try db.execute(sql: "DELETE FROM sync_incoming")
+        return Applied(changed: plan.result.changed.count, cursor: plan.cursor)
     }
 
     /// Forgets the staged pull and the cursor, so the next pull starts from the account's first change: the answer to `resync_required`, and the

@@ -168,6 +168,8 @@ public actor SyncEngine {
                 lastPurge = now()
             }
             failures = 0
+            // A smaller limit a refusal forced lasts for the pass; the next one starts from the server's own again.
+            limits = .server
             let phase: SyncStatus.Phase
             switch lastPush {
             case .refusedNotEntitled: phase = .notEntitled(betaEnded: await isBetaEnded())
@@ -187,10 +189,17 @@ public actor SyncEngine {
             case .offline: return finish(.offline, changed: 0, retryAfter: backoff())
             case .asleep: return finish(.serverAsleep, changed: 0, retryAfter: max(backoff(), 15 * 60))
             case .sessionEnded, .notSignedIn: return finish(.signedOut, changed: 0)
+            case .tokenRefused:
+                let after = max(backoff(), 60)
+                return finish(.waiting(until: now().addingTimeInterval(after), reason: .serverError("The sync server did not accept this Mac's sign-in.")), changed: 0, retryAfter: after)
             case .server(let code, let message):
                 let after = backoff()
                 return finish(.waiting(until: now().addingTimeInterval(after), reason: .serverError(message.isEmpty ? "The sync server answered with an error (\(code))." : message)), changed: 0, retryAfter: after)
             }
+        } catch let refusal as SyncRefusal where refusal.known == .rateLimited || refusal.known == .busy {
+            // From the pull (or a refresh the auth server rate limited): wait what the server asked, plus jitter, like a push.
+            let after = refusal.known == .busy ? (refusal.retryAfter ?? 1) * (1 + 4 * random()) + 5 : (refusal.retryAfter ?? 60) + random() * 5
+            return finish(.waiting(until: now().addingTimeInterval(after), reason: refusal.known == .busy ? .busy : .rateLimited), changed: 0, retryAfter: after)
         } catch let refusal as SyncRefusal {
             let after = backoff()
             return finish(.waiting(until: now().addingTimeInterval(after), reason: .serverError("The sync server refused the call (\(refusal.code)).")), changed: 0, retryAfter: after)
@@ -273,7 +282,7 @@ public actor SyncEngine {
                         }
                     case .rateLimited?: throw Stop.wait((refusal.retryAfter ?? 60) + random() * 5, .rateLimited)
                     case .busy?: throw Stop.wait((refusal.retryAfter ?? 1) * (1 + 4 * random()) + 5, .busy)
-                    case .notSignedIn?: throw SyncTransportError.sessionEnded
+                    case .notSignedIn?: throw SyncTransportError.tokenRefused
                     case nil: throw Stop.wait(backoff(), .serverError("The sync server refused the call (\(refusal.code))."))
                     }
                     restart = true

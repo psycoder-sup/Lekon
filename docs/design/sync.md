@@ -658,8 +658,9 @@ items 3 to 9.
    sets `account_id` and a fresh `device_id`, and for Merge stamps **every
    group of every live row**, a group with no clock yet included (a database
    from before `v5`). A clock more than five minutes past the wall clock
-   (written while the clock ran fast) is replaced by a fresh one and
-   `last_hlc` moves back, or the server would refuse those rows for as long as
+   (written while the clock ran fast) is replaced by a fresh one, only in the
+   group that holds it (a group in range keeps its clock, so another device's
+   newer edit to it still wins), and `last_hlc` moves back, or the server would refuse those rows for as long as
    the clock stays ahead. Use the account's tasks empties the store under
    `applying = 1` after the backup, retrying if another process wrote between
    the copy and the transaction, as Remove does.
@@ -688,13 +689,18 @@ items 3 to 9.
    encoded bytes, 500 changes besides active contexts and all dirty active
    contexts in one call, archived and deleted contexts first). `not_entitled`
    stops pushes and keeps pulling (B2); the lapsed state reads the plan's
-   `source` once to say whether the beta or a subscription ended, and stops
-   polling (§9) until Sync Now or the next launch. `database_full` stops
+   `source` once to say whether the beta or a subscription ended. A lapsed
+   Mac no longer syncs after local edits (its pushes would be refused); its
+   pulls keep the normal schedule, and Sync Now still runs a pass. `database_full` stops
    pushes and keeps pulling (`LastPush.refusedDatabaseFull` behaves as
    `refused_not_entitled` in the rules). `duplicate_label` pulls, applies the
-   dedupe and pushes again in the same pass. `not_signed_in` or a 401 refreshes
-   the session once; a refused refresh token signs the Mac out, keeping the
-   file attached to its account. Offline and server errors back off from 15
+   dedupe and pushes again in the same pass. `rate_limited` and `busy` from a
+   pull wait their `retry_after` the same way. `not_signed_in` or a 401
+   refreshes the session once; a 401 again with the fresh token is a server
+   problem that waits at least a minute and keeps the session. Only a refused
+   refresh token (which `AccountSession` removes) signs the Mac out, keeping
+   the file attached to its account, and the loop ends only when the stored
+   session is really gone, so it can never restart at once in a loop. Offline and server errors back off from 15
    seconds to 15 minutes with jitter; a paused project (HTTP 540) shows "Sync
    server is asleep".
 7. **A push that failed for a passing reason skips the pull** (busy, rate
@@ -708,7 +714,13 @@ items 3 to 9.
    in a row is the same lasting error.
 9. **Local writes are never blocked by sync.** Passes run off the main actor
    and touch the store only through `SyncReplica`'s short transactions; a
-   write made during a pass is pushed by the next one. No configured release
+   write made during a pass is pushed by the next one. A pass that pulled
+   nothing does not apply at all. An apply computes its merge on a read
+   snapshot and takes the write lock only to check that no local write came
+   in meanwhile (`last_hlc` and the staged rows are unchanged) and to write the
+   rows that differ; if one came in, it computes again, and after ten tries
+   the staged rows wait for the next pass (a test holds a capture during an
+   apply on 5,000 tasks under a quarter of a second). No configured release
    ships before phase 6 (§3, phase 4 item 9): the release build still reads
    the project only from an `Info.plist` that `scripts/release.sh` does not
    write yet.
@@ -725,7 +737,9 @@ items 3 to 9.
     significant digits and a round trip changed `updated_at` (found by the
     engine against the local stack: Undo refused after a sync). Migration
     `20261203000500_sync_exact_numbers.sql` sets `extra_float_digits = 1` on
-    both RPCs; the API checks pin it.
+    both RPCs and on the database. A later `create or replace` of either RPC
+    must repeat the setting; `07_numbers.test.sql` fails if it is lost, and
+    the API checks pin the round trip.
 12. **E2E instances keep the session in memory.** A debug e2e instance does
     not write the login keychain, because each run is a new ad hoc build that
     the keychain would ask the person at the Mac about.

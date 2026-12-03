@@ -92,8 +92,8 @@ extension SyncReplica {
 
     /// Marks rows to push and pulls clocks that run ahead back to now. With `everyLiveRow` (first sign-in), every group of every live row is marked
     /// dirty, and a group with no clock yet (a row from before migration `v5`, or one never edited since) gets one. A clock past the skew bound is
-    /// replaced: on a live row every group gets the fresh clock, so the row stays whole and live; on a deleted row its tombstone gets it and its other
-    /// group clocks go, so it stays deleted. Without `everyLiveRow`, only dirty groups are looked at. Clean clocks the server already holds are never
+    /// replaced: on a live row only that group gets the fresh clock (a group in range keeps its own, so another device's newer edit to it still wins);
+    /// on a deleted row its tombstone gets it and its other group clocks go, so it stays deleted. Without `everyLiveRow`, only dirty groups are looked at. Clean clocks the server already holds are never
     /// moved (the server accepted them, so they are not ahead).
     @discardableResult
     static func stamp(_ db: Database, device: String, now: Date, everyLiveRow: Bool) throws -> Int {
@@ -121,20 +121,23 @@ extension SyncReplica {
         for key in Set(clocks.keys).union(live.keys).sorted() {
             let groups = clocks[key] ?? [:]
             if let table = live[key] {
-                let data = table.groups.map(\.name)
-                let anyAhead = groups.contains { (everyLiveRow || $0.value.dirty) && ahead($0.value.hlc) }
-                for group in data {
-                    let old = groups[group]
-                    if anyAhead || old == nil {
-                        guard everyLiveRow || old != nil else { continue }
+                // Only a group whose own clock runs ahead (or that has none yet) gets the fresh clock. A group in range keeps its clock, so a newer
+                // edit another device made to it still wins; giving it the fresh clock would make this Mac's older value beat that edit.
+                for group in table.groups.map(\.name) {
+                    guard let old = groups[group] else {
+                        if everyLiveRow { try set(key, group, fresh, dirty: true) }
+                        continue
+                    }
+                    if (everyLiveRow || old.dirty) && ahead(old.hlc) {
                         try set(key, group, fresh, dirty: true)
-                    } else if everyLiveRow, old?.dirty == false {
-                        try set(key, group, old!.hlc, dirty: true)
+                    } else if everyLiveRow, !old.dirty {
+                        try set(key, group, old.hlc, dirty: true)
                     }
                 }
-                // An old tombstone of a live row must stay older than its data.
-                if anyAhead, groups[SyncTable.deleted] != nil {
+                // A tombstone clock that runs ahead would outrank the row's data and delete it: a live row drops it.
+                if let tombstone = groups[SyncTable.deleted], (everyLiveRow || tombstone.dirty) && ahead(tombstone.hlc) {
                     try db.execute(sql: "DELETE FROM sync_clocks WHERE tbl = ? AND row_id = ? AND grp = ?", arguments: [key.table, key.id, SyncTable.deleted])
+                    changed += 1
                 }
             } else {
                 let deleted = key.table == "task_contexts" ? "present" : SyncTable.deleted

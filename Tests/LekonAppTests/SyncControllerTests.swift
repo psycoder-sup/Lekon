@@ -18,10 +18,16 @@ private actor Server: SyncService {
     var seq: Int64 = 0
     var devicesTable: [String: DeviceRecord] = [:]
     var offline = false
+    var pushError: SyncTransportError?
+    var pushCalls = 0
+    var refuseNotEntitled = false
 
     func set(_ change: @Sendable (isolated Server) -> Void) { change(self) }
 
     func push(_ body: Data) async throws -> PushAnswer {
+        pushCalls += 1
+        if let pushError { throw pushError }
+        if refuseNotEntitled { throw SyncRefusal(code: "not_entitled", status: 403, serverTime: Date()) }
         if offline { throw SyncTransportError.offline("offline") }
         for change in try JSONDecoder().decode([SyncRow].self, from: body) {
             let merged = SyncMerge.merge(rows[change.key]?.row, change)
@@ -159,6 +165,43 @@ private func controller(_ store: LekonStore, server: Server) -> SyncController {
         await mac.signingOut()
         await air.signingOut()
         #expect(await server.devicesTable.isEmpty, "signing out takes each Mac out of the devices")
+    }
+
+    /// The engine says the session ended (or the server refuses a fresh token) while the Keychain still holds the session: sync must neither
+    /// restart at once nor sign out, and must call the server at most a couple of times a second.
+    @Test func aRefusedSessionNeverHammersTheServer() async throws {
+        for error in [SyncTransportError.sessionEnded, .tokenRefused] {
+            let server = Server(), store = try tempStore(["Pending"])
+            try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = ? WHERE id = 1", arguments: [me.id]) }
+            await server.set { $0.pushError = error }
+            let session = AccountSession(configuration: remote, store: MemorySessionStore(stored))
+            let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, pollInterval: 3600,
+                                      defaults: UserDefaults(suiteName: "lekon-sync-tests-\(UUID().uuidString)")!)
+            let account = AccountModel(session: session, replica: { SyncReplica(store: store) }, sync: sync)
+            await account.load()
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            let calls = await server.pushCalls
+            #expect(calls <= 2, "\(error): \(calls) push calls in a second")
+            #expect(account.state == .signedIn(me))
+            await sync.signingOut()
+        }
+    }
+
+    /// A lapsed account's local edits do not start passes: its pushes are refused anyway, and pulls keep their schedule.
+    @Test func aLapsedAccountDoesNotSyncAfterEveryEdit() async throws {
+        let server = Server(), store = try tempStore()
+        try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = ? WHERE id = 1", arguments: [me.id]) }
+        _ = try store.capture(Capture(title: "Before"))
+        await server.set { $0.refuseNotEntitled = true }
+        let sync = controller(store, server: server)
+        await sync.signedIn(me)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(sync.status?.phase == .notEntitled(betaEnded: true))
+        let calls = await server.pushCalls
+        _ = try store.capture(Capture(title: "After"))
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        #expect(await server.pushCalls == calls, "no pass after a local edit while lapsed")
+        await sync.signingOut()
     }
 
     @Test func everyStateHasPlainWords() {

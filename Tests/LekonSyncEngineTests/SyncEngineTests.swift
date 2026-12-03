@@ -294,3 +294,76 @@ private func clarify(_ store: LekonStore, _ title: String, project: ProjectSelec
         }
     }
 }
+
+@Suite struct SyncEngineReviewTests {
+    /// A's clock ran ahead while it edited the title; B meanwhile edited the notes. After A's clock is put right and its push is refused for
+    /// clock skew, the restamp must give a fresh clock only to the title: B's newer notes still win, on the server and on B.
+    @Test func aRestampNeverLetsStaleFieldsBeatAnotherMacsNewerEdit() async throws {
+        let (world, service, macs) = try setup()
+        let (a, b) = (macs[0], macs[1])
+        let task = try clarify(a.store, "Plan the trip")
+        await a.sync(); await b.sync()
+        a.setSkew(600)
+        _ = try a.store.update(task.id, with: TaskPatch(title: "A's title"))
+        world.advance(30)
+        _ = try b.store.update(task.id, with: { var patch = TaskPatch(); patch.notes = .set("B's notes"); return patch }())
+        #expect(await b.sync().status.phase == .upToDate)
+        a.setSkew(0)
+        #expect(await a.sync().status.phase == .upToDate)
+        await b.sync()
+        let server = try #require(await service.liveRows.first { $0.id == task.id })
+        #expect(server.text("title") == "A's title" && server.text("notes") == "B's notes")
+        #expect(try b.store.show(task.id).task.notes == "B's notes")
+        #expect(try a.store.show(task.id).task.notes == "B's notes")
+    }
+
+    @Test func aRateLimitedPullWaitsItsRetryAfter() async throws {
+        let (_, service, macs) = try setup()
+        await service.set { $0.pullScript = [SyncRefusal(code: "rate_limited", status: 429, retryAfter: 60)] }
+        let report = await macs[0].sync()
+        guard case .waiting(_, .rateLimited) = report.status.phase else { Issue.record("\(report.status.phase)"); return }
+        #expect((report.retryAfter ?? 0) >= 60)
+    }
+
+    @Test func aServerThatRefusesAFreshTokenWaitsAndKeepsTheSession() async throws {
+        let (_, service, macs) = try setup()
+        _ = try macs[0].store.capture(Capture(title: "Waits"))
+        await service.set { $0.pushError = SyncTransportError.tokenRefused }
+        let report = await macs[0].sync()
+        guard case .waiting = report.status.phase else { Issue.record("\(report.status.phase)"); return }
+        #expect((report.retryAfter ?? 0) >= 60)
+    }
+
+    /// Sync never holds SQLite's write lock for long: with 5,000 tasks, a capture made while a pull is applied waits only for the rows
+    /// that change, not for the merge that reads the whole store; and a pass with nothing pulled takes no write lock for the apply at all.
+    @Test func applyingAPullNeverHoldsUpALocalWrite() async throws {
+        let (_, _, macs) = try setup()
+        let (a, b) = (macs[0], macs[1])
+        try b.store.syncWrite { db in
+            for index in 0..<5_000 {
+                try db.execute(sql: "INSERT INTO tasks(id, title, status, source, created_at, updated_at) VALUES (?, ?, 'inbox', 'mac_app', 1796300000, 1796300000)",
+                               arguments: [UUID().uuidString.lowercased(), "Task \(index)"])
+            }
+        }
+        let fromA = try a.store.capture(Capture(title: "From A"))
+        await a.sync()
+        let pending = Task.detached { await b.sync() }
+        var slowest: TimeInterval = 0
+        // Quick captures and MCP writes now and then while the pull is applied (reading 5,000 tasks takes about half a second here).
+        for _ in 0..<4 {
+            try await Task.sleep(nanoseconds: 250_000_000)
+            let start = Date()
+            _ = try b.store.capture(Capture(title: "Local write"))
+            slowest = max(slowest, Date().timeIntervalSince(start))
+        }
+        let report = await pending.value
+        if report.status.phase != .upToDate { await b.sync() }
+        #expect(try b.store.show(fromA.id).task.title == "From A")
+        #expect(slowest < 0.25, "a local write waited \(slowest) s behind sync")
+
+        // Nothing pulled: the apply takes no lock and returns at once.
+        let start = Date()
+        let applied = try b.replica.applyStaged(lastPush: .accepted)
+        #expect(applied.changed == 0 && Date().timeIntervalSince(start) < 0.05)
+    }
+}

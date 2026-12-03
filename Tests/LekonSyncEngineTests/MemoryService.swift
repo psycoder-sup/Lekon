@@ -24,6 +24,8 @@ actor MemoryService: SyncService {
     var injected: [PulledRow] = []
     var alwaysBad = false
     var resyncOnce = false
+    /// Thrown by every push, for transport failures.
+    var pushError: SyncTransportError?
     private(set) var pushes: [[SyncRow]] = []
     private(set) var pushBodies: [Int] = []
     private(set) var pulls: [Int64] = []
@@ -36,6 +38,7 @@ actor MemoryService: SyncService {
     func push(_ body: Data) async throws -> PushAnswer {
         try reachable()
         let now = clock()
+        if let pushError { throw pushError }
         if !pushScript.isEmpty { var refusal = pushScript.removeFirst(); refusal.serverTime = now; throw refusal }
         if body.count > maxBytes { throw SyncRefusal(code: "too_large", status: 413, serverTime: now) }
         let changes = try JSONDecoder().decode([SyncRow].self, from: body)

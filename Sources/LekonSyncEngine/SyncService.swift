@@ -42,8 +42,11 @@ public enum SyncTransportError: Error, Equatable, Sendable {
     case offline(String)
     /// The hosted project is paused after a week without use (sync.md §6): "Sync server is asleep".
     case asleep
-    /// The session ended (its refresh token was refused); the account is signed out on this Mac.
+    /// The session ended (its refresh token was refused, and `AccountSession` removed it); the account is signed out on this Mac.
     case sessionEnded
+    /// The server refused the access token although a fresh one was just obtained. The session is kept: a server or clock problem, retried
+    /// with backoff. Only a refused refresh token ends a session (sync.md §3, phase 4 item 2).
+    case tokenRefused
     case notSignedIn
     /// Any other answer Lekon cannot use: a 5xx, a gateway error, a body it cannot read.
     case server(status: Int, message: String)
@@ -209,8 +212,10 @@ public struct SupabaseSyncService: SyncService {
             guard let status = (response as? HTTPURLResponse)?.statusCode else { throw SyncTransportError.offline("no HTTP response") }
             if let refusal = Self.refusal(status: status, body: data) {
                 // PostgREST's own 401 for an expired or refused JWT, or sync_pull's and sync_push's `not_signed_in`.
-                if refusal.status == 401, rejected == nil { rejected = token; continue }
-                if refusal.status == 401 { throw SyncTransportError.sessionEnded }
+                if refusal.status == 401 || refusal.known == .notSignedIn {
+                    if rejected == nil { rejected = token; continue }
+                    throw SyncTransportError.tokenRefused
+                }
                 throw refusal
             }
             if (200..<300).contains(status) { return data }
@@ -218,12 +223,12 @@ public struct SupabaseSyncService: SyncService {
             if status == 540 { throw SyncTransportError.asleep }
             if status == 401 {
                 if rejected == nil { rejected = token; continue }
-                throw SyncTransportError.sessionEnded
+                throw SyncTransportError.tokenRefused
             }
             let message = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["message"] as? String ?? ""
             throw SyncTransportError.server(status: status, message: message)
         }
-        throw SyncTransportError.sessionEnded
+        throw SyncTransportError.tokenRefused
     }
 
     /// A `{"error": {"code": ...}}` body; PostgREST's own errors (`{"code": "PGRST…"}`) are not refusals, except its 401 for the token.
