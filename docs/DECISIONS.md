@@ -376,3 +376,53 @@ runs the plan in one transaction. The agent never writes to the store.
 command is the user's own decision, which 0005 exists to protect. Undo and the
 confirmation for drops, archives and bulk changes keep a wrong plan cheap to
 take back.
+
+---
+
+## 0012 — Sync through Supabase, local-first, one account per person (proposed)
+
+**Status:** Proposed 2026-12-03, not accepted. Design in
+[design/sync.md](design/sync.md). When accepted it supersedes the "no hub, no
+sync, no iOS" clause of 0007, amends 0003 and 0002, and `REVIEW.md` failure
+mode 6 changes in the same PR.
+
+The owner wants each person's tasks on their other Macs, a future iPhone app,
+and the planned Windows app, through a Supabase project on the free plan.
+Friends each have their own account (Supabase Auth), and Row Level Security
+keeps every user's rows apart.
+
+- The local SQLite file stays the working store. The app, the notch, quick
+  capture, Glance, the MCP helper and the agent runner read and write it as
+  today. Sync is a background job in the app process, and Lekon works fully
+  offline and fully signed out.
+- The protocol is Lekon's own: two Postgres functions, `sync_push` and
+  `sync_pull`, over Supabase's Data API with the user's session, a gap-free
+  per-user change sequence as the cursor, and Realtime only as a poke.
+  PowerSync and ElectricSQL were considered and not chosen (design §1).
+- **Amends 0003.** Client UUIDs, tombstones and the server cursor stay. Two
+  rules change: writes are ordered by a hybrid logical clock per device, not by
+  `updated_at` (Undo writes an old `updated_at` back, so it would never sync),
+  and last-writer-wins applies per field group, not per row, so two devices
+  editing different parts of a task both keep their edit. SQLite triggers stamp
+  the clocks, so writes from the MCP helper sync too.
+- Only the app process talks to Supabase. The MCP helper and the agent get no
+  network access and never see the session. The session lives in the Keychain,
+  never in SQLite (0006). The app ships the publishable key only, never the
+  service role key.
+- Sign-in is an emailed one-time code. Native Sign in with Apple is not
+  available to a Developer ID Mac app; it comes with the iPhone app.
+- **Amends 0002.** The protocol is plain JSON over HTTPS so the Windows (Tauri)
+  client can implement it from the shared test vectors.
+- 0008 stays open: task text is plaintext in the hosted Postgres, readable by
+  the project owner, and the design keeps field groups as the unit so values
+  can be encrypted later.
+
+**Why.** Using Lekon from more than one device needs a meeting point, which
+0003 always planned and 0007 only deferred. Supabase gives Postgres, auth and
+RLS in one free service, and a protocol of our own keeps GRDB, the store's
+invariants, and the option to leave.
+
+**Open before acceptance:** the owner's answers to the open questions at the
+end of the design (sign-up policy, sign-in methods, privacy of friends' data,
+Suggestions on several Macs, sign-out, notes conflicts, paid plan, email
+provider, region).
