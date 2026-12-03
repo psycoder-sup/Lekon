@@ -16,8 +16,8 @@ public final class LekonStore: @unchecked Sendable {
     private let pool: DatabasePool
     private let knownMigrations: Set<String>
     private let origin: String
-    private let now: @Sendable () -> Date
-    private let dates: DateResolver
+    let now: @Sendable () -> Date
+    let dates: DateResolver
 
     public static func open(databaseURL: URL = StoreLocation.defaultDatabaseURL, origin: String = "mac_app", now: @escaping @Sendable () -> Date = { Date() }, timeZone: TimeZone = .autoupdatingCurrent) throws -> LekonStore {
         try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -88,18 +88,18 @@ public final class LekonStore: @unchecked Sendable {
         guard unknown.isEmpty else { throw NewerSchemaError(unknownMigrations: unknown) }
     }
     /// Every mutation goes through here. A helper can outlive an app update, so the schema is checked again inside each write transaction.
-    private func write<T>(_ updates: (Database) throws -> T) throws -> T {
+    func write<T>(_ updates: (Database) throws -> T) throws -> T {
         try pool.write { db in
             try Self.refuseNewerSchema(db, known: knownMigrations)
             return try updates(db)
         }
     }
-    private func text(_ value: String, field: String) throws -> String {
+    func text(_ value: String, field: String) throws -> String {
         let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { throw LekonError("\(field) cannot be empty.") }
         return clean
     }
-    private func load(_ db: Database, _ id: String) throws -> LekonTask {
+    func load(_ db: Database, _ id: String) throws -> LekonTask {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM tasks WHERE id = ?", arguments: [id]) else { throw LekonError("Task not found. Use list or search to find its id.") }
         return try task(db, row)
     }
@@ -113,7 +113,7 @@ public final class LekonStore: @unchecked Sendable {
     private func all(_ db: Database) throws -> [(Int64, LekonTask)] {
         try Row.fetchAll(db, sql: "SELECT * FROM tasks ORDER BY seq").map { (row: Row) in (row["seq"], try task(db, row)) }
     }
-    private func persist(_ db: Database, _ task: LekonTask) throws {
+    func persist(_ db: Database, _ task: LekonTask) throws {
         try db.execute(sql: """
             INSERT INTO tasks(id,title,notes,status,project,due_day,due_at,due_timezone,waiting_on,waiting_since,estimate_minutes,source,created_at,updated_at,completed_at,dropped_at,merged_into)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,notes=excluded.notes,status=excluded.status,project=excluded.project,due_day=excluded.due_day,due_at=excluded.due_at,due_timezone=excluded.due_timezone,waiting_on=excluded.waiting_on,waiting_since=excluded.waiting_since,estimate_minutes=excluded.estimate_minutes,updated_at=excluded.updated_at,completed_at=excluded.completed_at,dropped_at=excluded.dropped_at,merged_into=excluded.merged_into
@@ -147,7 +147,7 @@ public final class LekonStore: @unchecked Sendable {
         if let estimate = task.estimateMinutes, estimate <= 0 { throw LekonError("estimate_minutes must be a positive integer.") }
     }
     public func capture(_ input: Capture) throws -> LekonTask { try write { try insertCapture($0, input) } }
-    private func insertCapture(_ db: Database, _ input: Capture) throws -> LekonTask {
+    func insertCapture(_ db: Database, _ input: Capture) throws -> LekonTask {
         let title = try text(input.title,field: "Title")
         if let reference = input.clientReference {
             _ = try text(reference,field: "client_ref")
@@ -163,7 +163,7 @@ public final class LekonStore: @unchecked Sendable {
         return result
     }
     public func clarify(_ id: String, as input: Clarification) throws -> LekonTask { try write { try applyClarification($0, id, input) } }
-    private func applyClarification(_ db: Database, _ id: String, _ input: Clarification) throws -> LekonTask {
+    func applyClarification(_ db: Database, _ id: String, _ input: Clarification) throws -> LekonTask {
         var result = try load(db,id)
         guard result.status == .inbox else { throw LekonError("Only inbox tasks can be clarified. Use update to edit an already clarified task.") }
         if let title = input.title { result.title = try text(title,field: "Title") }
@@ -194,7 +194,7 @@ public final class LekonStore: @unchecked Sendable {
         throw LekonError("Nothing was clarified: '\(task.title)' looks like existing active work. Candidates: \(candidates). Show these to the user and ask whether this is the same work. If it is, call merge with id \(task.id) and into set to the matching candidate's id. If it is different work, call clarify again with confirm_distinct: true. Do not choose for the user.")
     }
     public func update(_ id: String, with patch: TaskPatch) throws -> LekonTask { try write { try applyUpdate($0, id, patch, allowingInbox: false) } }
-    private func applyUpdate(_ db: Database, _ id: String, _ patch: TaskPatch, allowingInbox: Bool) throws -> LekonTask {
+    func applyUpdate(_ db: Database, _ id: String, _ patch: TaskPatch, allowingInbox: Bool) throws -> LekonTask {
         var result = try load(db,id)
         guard allowingInbox || result.status != .inbox else { throw LekonError("This task is still in inbox. Use clarify to decide its next action.") }
         if let status = patch.status, status == .inbox { throw LekonError("update cannot return a task to inbox. Choose a clarified status.") }
@@ -239,29 +239,27 @@ public final class LekonStore: @unchecked Sendable {
     private func recordCompletion(_ db: Database, _ id: String, _ stamp: Date) throws {
         try db.execute(sql: "UPDATE commitments SET completed_at = COALESCE(completed_at,?) WHERE task_id = ? AND local_day = ? AND withdrawn_at IS NULL", arguments: [stamp.timeIntervalSince1970,id,dates.day(stamp)])
     }
-    public func complete(_ id: String) throws -> LekonTask {
-        try write { db in
-            var result = try load(db,id)
-            if result.status == .done { return result }
-            guard result.status != .dropped else { throw LekonError("This task was dropped. Use update to reactivate it before completing it.") }
-            let stamp = now(); result.status = .done; result.completedAt = stamp; result.updatedAt = stamp
-            try recordCompletion(db,id,stamp); try persist(db,result); return result
-        }
+    public func complete(_ id: String) throws -> LekonTask { try write { try applyComplete($0, id) } }
+    func applyComplete(_ db: Database, _ id: String) throws -> LekonTask {
+        var result = try load(db,id)
+        if result.status == .done { return result }
+        guard result.status != .dropped else { throw LekonError("This task was dropped. Use update to reactivate it before completing it.") }
+        let stamp = now(); result.status = .done; result.completedAt = stamp; result.updatedAt = stamp
+        try recordCompletion(db,id,stamp); try persist(db,result); return result
     }
     public func commitToday(_ id: String) throws -> LekonTask { try write { try applyCommitToday($0, id) } }
-    private func applyCommitToday(_ db: Database, _ id: String) throws -> LekonTask {
+    func applyCommitToday(_ db: Database, _ id: String) throws -> LekonTask {
         let result = try load(db,id)
         guard result.status == .nextAction else { throw LekonError("Only next_action tasks can be committed to today. Clarify or update it first.") }
         let stamp = now()
         try db.execute(sql: "INSERT INTO commitments(task_id,local_day,time_zone,committed_at) VALUES (?,?,?,?) ON CONFLICT(task_id,local_day) DO UPDATE SET withdrawn_at = NULL", arguments: [id,dates.day(stamp),dates.timeZone.identifier,stamp.timeIntervalSince1970])
         return result
     }
-    public func uncommitToday(_ id: String) throws -> LekonTask {
-        try write { db in
-            let result = try load(db,id), stamp = now()
-            try db.execute(sql: "UPDATE commitments SET withdrawn_at = COALESCE(withdrawn_at,?) WHERE task_id = ? AND local_day = ?", arguments: [stamp.timeIntervalSince1970,id,dates.day(stamp)])
-            return result
-        }
+    public func uncommitToday(_ id: String) throws -> LekonTask { try write { try applyUncommitToday($0, id) } }
+    func applyUncommitToday(_ db: Database, _ id: String) throws -> LekonTask {
+        let result = try load(db,id), stamp = now()
+        try db.execute(sql: "UPDATE commitments SET withdrawn_at = COALESCE(withdrawn_at,?) WHERE task_id = ? AND local_day = ?", arguments: [stamp.timeIntervalSince1970,id,dates.day(stamp)])
+        return result
     }
     private func commitments(_ db: Database, id: String? = nil) throws -> [Commitment] {
         let rows = try Row.fetchAll(db, sql: "SELECT * FROM commitments" + (id == nil ? "" : " WHERE task_id = ?") + " ORDER BY local_day,task_id", arguments: id.map { StatementArguments([$0]) } ?? StatementArguments())
@@ -345,12 +343,11 @@ public final class LekonStore: @unchecked Sendable {
     public func projects() throws -> [Project] { try pool.read { try projectRows($0) } }
     private func projectRows(_ db: Database) throws -> [Project] { try Row.fetchAll(db,sql:"SELECT * FROM projects WHERE archived = 0 ORDER BY title,id").map { Project(id:$0["id"],title:$0["title"],archived:false) } }
     public func contexts() throws -> [Context] { try pool.read { db in try Row.fetchAll(db,sql:"SELECT * FROM contexts WHERE archived = 0 ORDER BY label,id").map { Context(id:$0["id"],label:$0["label"],archived:false) } } }
-    public func saveProject(id: String? = nil, title: String) throws -> Project {
-        try write { db in
-            let value = Project(id:id ?? UUID().uuidString.lowercased(),title:try text(title,field:"Project title"),archived:false)
-            if id != nil { guard try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)",arguments:[value.id]) == true else { throw LekonError("Project not found.") } }
-            try db.execute(sql:"INSERT INTO projects(id,title) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title",arguments:[value.id,value.title]); return value
-        }
+    public func saveProject(id: String? = nil, title: String) throws -> Project { try write { try applySaveProject($0, id: id, title: title) } }
+    func applySaveProject(_ db: Database, id: String?, title: String) throws -> Project {
+        let value = Project(id:id ?? UUID().uuidString.lowercased(),title:try text(title,field:"Project title"),archived:false)
+        if id != nil { guard try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)",arguments:[value.id]) == true else { throw LekonError("Project not found.") } }
+        try db.execute(sql:"INSERT INTO projects(id,title) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title",arguments:[value.id,value.title]); return value
     }
     public func saveContext(id: String? = nil, label: String) throws -> Context {
         try write { db in
@@ -360,11 +357,10 @@ public final class LekonStore: @unchecked Sendable {
         }
     }
     /// Lekon's only way to remove a project, shared by the app's Archive button and the MCP archive_project tool. The row stays, so its tasks keep their project and stay in their buckets.
-    @discardableResult public func archiveProject(_ id: String) throws -> Project {
-        try write { db in
-            guard let title = try String.fetchOne(db,sql:"SELECT title FROM projects WHERE id = ?",arguments:[id]) else { throw LekonError("Project not found. Read lekon://projects and pass its exact id.") }
-            try db.execute(sql:"UPDATE projects SET archived = 1 WHERE id = ?",arguments:[id]); return Project(id:id,title:title,archived:true)
-        }
+    @discardableResult public func archiveProject(_ id: String) throws -> Project { try write { try applyArchiveProject($0, id) } }
+    func applyArchiveProject(_ db: Database, _ id: String) throws -> Project {
+        guard let title = try String.fetchOne(db,sql:"SELECT title FROM projects WHERE id = ?",arguments:[id]) else { throw LekonError("Project not found. Read lekon://projects and pass its exact id.") }
+        try db.execute(sql:"UPDATE projects SET archived = 1 WHERE id = ?",arguments:[id]); return Project(id:id,title:title,archived:true)
     }
     public func archiveContext(_ id: String) throws { try write { try $0.execute(sql:"UPDATE contexts SET archived = 1 WHERE id = ?",arguments:[id]) } }
     private func proposal(_ row: Row) throws -> Proposal {
