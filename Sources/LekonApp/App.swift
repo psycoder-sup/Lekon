@@ -64,7 +64,7 @@ struct LekonApplication: App {
                     }
                     if todayChip == nil {
                         todayChip = TodayChipController(model: model)
-                        let notch = TodayNotchController(model: model)
+                        let notch = TodayNotchController(model: model, capture: captureController?.capture)
                         let capture = captureController
                         notch.glance.actions = GlanceActions(
                             openMain: { destination in showMainWindow(at: destination) },

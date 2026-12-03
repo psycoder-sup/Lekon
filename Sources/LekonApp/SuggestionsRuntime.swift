@@ -128,6 +128,12 @@ final class SuggestionsRuntime: ObservableObject {
         return try await engine.suggestToday()
     }
 
+    /// The plan for one line typed into quick capture. Off counts as not installed; the capture bar then saves the text as typed.
+    func command(text: String) async throws -> CommandPlan {
+        guard let engine else { throw ProposalEngine.SuggestError.unavailable(.notInstalled) }
+        return try await engine.command(text: text)
+    }
+
     /// A not-ready engine is probed again first, so signing in, updating, or installing is picked up without toggling Off and On.
     func runTest() async {
         guard !isRunning, preferences.choice.kind != nil else { return }

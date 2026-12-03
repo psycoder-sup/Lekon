@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import LekonCore
 
 /// Shared between the panel and the SwiftUI view, like TodayChipLayout.
@@ -75,6 +76,8 @@ struct TodayNotchView: View {
 
     @ObservedObject var model: AppModel
     @ObservedObject var layout: TodayNotchLayout
+    /// Quick capture reports here: Suggestions at work, a plan waiting for Run, and the result with Undo.
+    @ObservedObject var capture: QuickCapture
     /// The notch's default press: closes Glance when it's open, otherwise expands or collapses the list.
     var press: () -> Void
     var toggleGlance: () -> Void
@@ -101,6 +104,10 @@ struct TodayNotchView: View {
         let shape = NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
         VStack(spacing: 0) {
             header
+            if let notice = capture.notice {
+                NotchCaptureNotice(notice: notice, capture: capture)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            }
             if layout.expanded {
                 let focus = focus
                 Group {
@@ -110,7 +117,8 @@ struct TodayNotchView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
         }
-        .frame(width: layout.expanded ? Self.expandedWidth : layout.notch.width + Self.wing(for: counts) * 2)
+        .frame(width: layout.expanded || capture.notice != nil ? Self.expandedWidth : layout.notch.width + Self.wing(for: counts) * 2)
+        .animation(Self.animation, value: capture.notice)
         // The flares sit outside the content, so the content stays between the straight sides.
         .padding(.horizontal, topRadius)
         .background(Color.black, in: shape)
@@ -128,7 +136,7 @@ struct TodayNotchView: View {
                 .rotationEffect(.degrees(layout.sunHovered ? 30 : 0))
                 .animation(.easeInOut(duration: 0.3), value: layout.sunHovered)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { layout.sunFrame = $0 }
-            if layout.expanded { Text("Today").font(.headline).transition(.opacity) }
+            if layout.expanded { Text("Today").font(.headline).transition(.opacity) } else if capture.notice != nil { Text("Lekon").font(.headline).transition(.opacity) }
             Spacer(minLength: 0)
             if layout.expanded {
                 Text("\(focus.project == nil ? remaining : focus.remaining)").font(Font(Self.countFont)).contentTransition(.numericText())
@@ -145,6 +153,68 @@ struct TodayNotchView: View {
         .accessibilityAction(.default, press)
         .accessibilityAction(named: layout.glanceOpen ? "Close the Glance panel" : "Open the Glance panel", toggleGlance)
         .accessibilityLabel("Today, \(remaining) remaining, \(model.nextActionCount) next actions").accessibilityHint(layout.expanded ? "Collapse" : "Expand")
+    }
+}
+
+/// Quick capture's report under the notch header. The notch is always dark, so it draws in white and the prototype's terracotta.
+struct NotchCaptureNotice: View {
+    let notice: QuickCaptureNotice
+    @ObservedObject var capture: QuickCapture
+    static let shownLines = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch notice {
+            case .working(let text):
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles").foregroundStyle(.orange).symbolEffect(.pulse, options: .repeating)
+                    Text("Working on “\(text)”").lineLimit(1).truncationMode(.middle)
+                }
+                .accessibilityElement(children: .combine).accessibilityIdentifier("notch.capture.working")
+            case .confirming(_, let lines):
+                Text("Run this?").font(.headline)
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(lines.prefix(Self.shownLines).enumerated()), id: \.offset) { _, line in Text("· \(line)").lineLimit(1).truncationMode(.middle) }
+                    if lines.count > Self.shownLines { Text("and \(lines.count - Self.shownLines) more").foregroundStyle(.secondary) }
+                }
+                .accessibilityElement(children: .combine).accessibilityIdentifier("notch.capture.plan")
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") { capture.cancel() }.buttonStyle(NotchButtonStyle()).accessibilityIdentifier("notch.capture.cancel")
+                    Button("Run") { capture.confirm() }.buttonStyle(NotchButtonStyle(prominent: true)).accessibilityIdentifier("notch.capture.run")
+                }
+            case .done(let result):
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: result.undone ? "arrow.uturn.backward" : "checkmark").foregroundStyle(.orange)
+                    Text(result.undone ? "Undone: \(result.summary)" : result.summary).lineLimit(2).foregroundStyle(result.undone ? .secondary : .primary)
+                        .accessibilityIdentifier("notch.capture.summary")
+                    Spacer(minLength: 4)
+                    if result.undo != nil, !result.undone {
+                        Button("Undo") { capture.undo() }.buttonStyle(NotchButtonStyle()).accessibilityIdentifier("notch.capture.undo")
+                    }
+                }
+                if let note = result.note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2).accessibilityIdentifier("notch.capture.note") }
+            case .failed(let message):
+                Label(message, systemImage: "exclamationmark.triangle").lineLimit(3).accessibilityIdentifier("notch.capture.failed")
+            }
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 12)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("notch.capture")
+    }
+}
+
+/// A small capsule for the notch: terracotta for the action, translucent white for the rest.
+struct NotchButtonStyle: ButtonStyle {
+    var prominent = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .background(prominent ? Color(Palette.accentFill) : Color.white.opacity(0.14), in: Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(Capsule())
     }
 }
 
@@ -173,6 +243,10 @@ final class TodayNotchController {
     private let model: AppModel
     let layout = TodayNotchLayout()
     let glance: GlanceController
+    let capture: QuickCapture
+    private var noticeWatch: AnyCancellable?
+    /// The notch was off and came up only to show a quick capture notice, so it goes again when the notice does.
+    private var shownForNotice = false
     private var panel: TodayNotchPanel?
     private var timer: Timer?
     private var mouseMonitors: [Any] = []
@@ -188,15 +262,35 @@ final class TodayNotchController {
     /// Asked first when the sun is clicked; true means the morning window opened instead of Glance.
     var opensMorning: (() -> Bool)?
 
-    init(model: AppModel, presentsGlance: Bool = true, loadProjects: @escaping @Sendable (LekonStore) throws -> NotchProjects = NotchProjects.load) {
+    init(model: AppModel, capture: QuickCapture? = nil, presentsGlance: Bool = true, loadProjects: @escaping @Sendable (LekonStore) throws -> NotchProjects = NotchProjects.load) {
         self.model = model
+        self.capture = capture ?? QuickCapture(app: model)
         self.loadProjects = loadProjects
         glance = GlanceController(model: model, presents: presentsGlance)
         glance.openChanged = { [weak self] open in self?.glanceChanged(open) }
         glance.ownsClick = { [weak self] window in window === self?.panel }
+        noticeWatch = self.capture.$notice.removeDuplicates().sink { [weak self] notice in
+            MainActor.assumeIsolated { self?.noticeChanged(notice) }
+        }
     }
 
-    func setVisible(_ visible: Bool) { visible ? show() : hide() }
+    func setVisible(_ visible: Bool) {
+        shownForNotice = false
+        visible ? show() : hide()
+    }
+
+    var isVisible: Bool { panel?.isVisible == true }
+
+    /// A notice shows even when the user keeps the notch off, and the quick list folds away so the two never stack.
+    private func noticeChanged(_ notice: QuickCaptureNotice?) {
+        if notice != nil {
+            if layout.expanded { collapse?.cancel(); collapse = nil; withAnimation(TodayNotchView.animation) { layout.expanded = false } }
+            if !isVisible { shownForNotice = true; show() }
+        } else if shownForNotice {
+            shownForNotice = false
+            hide()
+        }
+    }
 
     func show() {
         if panel == nil {
@@ -212,7 +306,7 @@ final class TodayNotchController {
             created.acceptsMouseMovedEvents = true
             created.ignoresMouseEvents = true
             created.mouseDown = { [weak self] point in self?.mouseDown(at: point) ?? false }
-            let view = TodayNotchHostingView(rootView: TodayNotchView(model: model, layout: layout, press: { [weak self] in self?.press() }, toggleGlance: { [weak self] in self?.toggleGlance() }, refreshProjects: { [weak self] in self?.refreshProjects() }))
+            let view = TodayNotchHostingView(rootView: TodayNotchView(model: model, layout: layout, capture: capture, press: { [weak self] in self?.press() }, toggleGlance: { [weak self] in self?.toggleGlance() }, refreshProjects: { [weak self] in self?.refreshProjects() }))
             view.sizingOptions = []
             created.contentView = view
             panel = created
@@ -300,7 +394,7 @@ final class TodayNotchController {
 
     /// The quick list never expands while Glance is open; collapsing is always allowed.
     private func toggle() {
-        if layout.glanceOpen && !layout.expanded { return }
+        if (layout.glanceOpen || capture.notice != nil) && !layout.expanded { return }
         collapse?.cancel(); collapse = nil
         if !layout.expanded { model.refreshToday(); refreshProjects() }
         withAnimation(TodayNotchView.animation) { layout.expanded.toggle() }
@@ -339,8 +433,9 @@ final class TodayNotchController {
         if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
         let onSun = !layout.glanceOpen && layout.sunContains(point)
         if layout.sunHovered != onSun { layout.sunHovered = onSun }
-        // Glance shows today's list already, so hovering doesn't expand the notch while it's open.
-        if layout.glanceOpen { return }
+        capture.hover(inside && capture.notice != nil)
+        // Glance shows today's list already, so hovering doesn't expand the notch while it's open. A quick capture notice holds the notch the same way.
+        if layout.glanceOpen || capture.notice != nil { return }
         if inside {
             collapse?.cancel(); collapse = nil
             if !layout.expanded { toggle() }
