@@ -60,10 +60,12 @@ public actor AccountSession {
     /// expired or already used ends the session here: it is removed from the Keychain and the state becomes signed out.
     /// A refresh belongs to the session it started from: if a sign-in or sign-out replaced that session while it ran, its result (a new pair
     /// or the end of the old session) is dropped and the current state wins.
-    public func validSession() async throws -> AuthSession {
+    /// `rejecting` is an access token a server refused (HTTP 401) although this Mac's clock says it is still good, for example because the clock
+    /// is wrong: if it is still the current one, the session is refreshed anyway. The sync loop passes it after its RPC calls are refused.
+    public func validSession(rejecting rejected: String? = nil) async throws -> AuthSession {
         let client = try configured()
         guard case .signedIn = try state(), let session = current else { throw AccountError.notSignedIn }
-        guard session.needsRefresh(now: now()) else { return session }
+        guard session.needsRefresh(now: now()) || (rejected != nil && rejected == session.accessToken) else { return session }
         let task: Task<AuthSession, Error>
         if let refreshing, refreshing.token == session.refreshToken {
             task = refreshing.task
@@ -78,7 +80,7 @@ public actor AccountSession {
         guard current?.refreshToken == session.refreshToken else {
             // Stale: the session this refresh started from is gone.
             guard current != nil else { throw AccountError.notSignedIn }
-            return try await validSession()
+            return try await validSession(rejecting: rejected)
         }
         switch result {
         case .success(let fresh):

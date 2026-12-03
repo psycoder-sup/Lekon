@@ -22,6 +22,7 @@ let package = Package(
         .library(name: "LekonMobile", targets: ["LekonMobile"]),
         .library(name: "LekonSync", targets: ["LekonSync"]),
         .library(name: "LekonAccount", targets: ["LekonAccount"]),
+        .library(name: "LekonSyncEngine", targets: ["LekonSyncEngine"]),
         .executable(name: "LekonMCP", targets: ["LekonMCP"]),
         .executable(name: "LekonApp", targets: ["LekonApp"]),
         .executable(name: "LekonAgentProbe", targets: ["LekonAgentProbe"]),
@@ -39,11 +40,14 @@ let package = Package(
         .target(name: "LekonSync", dependencies: ["LekonCore", .product(name: "GRDB", package: "GRDB.swift")]),
         // The sync account (docs/design/sync.md, phase 4): Supabase Auth over plain HTTP and the session in the Keychain. Builds for iOS too.
         .target(name: "LekonAccount"),
+        // The sync loop (docs/design/sync.md, phase 5): sync_push and sync_pull over PostgREST, the push batches, holds, backoff and first sign-in's
+        // network side. Builds for iOS too.
+        .target(name: "LekonSyncEngine", dependencies: ["LekonSync", "LekonAccount", "LekonCore", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "LekonAgent", dependencies: ["LekonCore"], resources: [.copy("AgentManifest.json")]),
         .executableTarget(name: "LekonMCP", dependencies: ["LekonCore", .product(name: "MCP", package: "swift-sdk"), .product(name: "Logging", package: "swift-log")]),
         .executableTarget(
             name: "LekonApp",
-            dependencies: ["LekonCore", "LekonAgent", "LekonAccount", "LekonSync", .product(name: "Sparkle", package: "Sparkle")] + (hasE2EKit ? [.product(name: "E2EBridge", package: "macos-e2e-kit")] : []),
+            dependencies: ["LekonCore", "LekonAgent", "LekonAccount", "LekonSync", "LekonSyncEngine", .product(name: "Sparkle", package: "Sparkle")] + (hasE2EKit ? [.product(name: "E2EBridge", package: "macos-e2e-kit")] : []),
             // Sparkle ships as a framework, which the app bundle keeps in Contents/Frameworks.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
@@ -52,7 +56,8 @@ let package = Package(
         .testTarget(name: "LekonMobileTests", dependencies: ["LekonMobile", "LekonCore"]),
         .testTarget(name: "LekonSyncTests", dependencies: ["LekonSync", "LekonCore", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "LekonAccountTests", dependencies: ["LekonAccount"]),
+        .testTarget(name: "LekonSyncEngineTests", dependencies: ["LekonSyncEngine", "LekonSync", "LekonAccount", "LekonCore", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "LekonAgentTests", dependencies: ["LekonAgent", "LekonCore", "LekonAgentProbe"]),
-        .testTarget(name: "LekonAppTests", dependencies: ["LekonApp", "LekonAgent", "LekonCore", "LekonAccount", "LekonSync"]),
+        .testTarget(name: "LekonAppTests", dependencies: ["LekonApp", "LekonAgent", "LekonCore", "LekonAccount", "LekonSync", "LekonSyncEngine"]),
     ]
 )

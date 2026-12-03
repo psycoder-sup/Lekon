@@ -128,7 +128,8 @@ is `incoming`).
 
 Input: the device id, its `last_hlc`, the wall clock `now_ms`, the outcome of
 the push that ran just before (`last_push`: `accepted`, `refused_clock_skew`,
-`refused_not_entitled`, `refused_conflict`), the local model (`local`: every
+`refused_not_entitled`, `refused_conflict`, `refused_database_full`, which the
+rules treat as `refused_not_entitled`), the local model (`local`: every
 row the device knows, each with `dirty`, the groups not yet acknowledged by the
 server; a row the device deleted carries only its `deleted` clock) and the
 pulled rows (`incoming`, in server order).

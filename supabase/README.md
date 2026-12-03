@@ -15,6 +15,7 @@ Supabase stack in Docker; nothing here links or talks to a hosted project.
 | `migrations/…_sync_tables.sql` | `tasks`, `projects`, `contexts`, `task_contexts`, `commitments`, `devices` (20 per account; a new one at the cap replaces the one seen longest ago, never the Suggestions Mac), `sync_heads`, `entitlements`, `app_config`; RLS, grants, the write guard, the new-account trigger |
 | `migrations/…_sync_rpc.sql` | `sync_push`, `sync_pull`, rate limits, the push block |
 | `migrations/…_sync_jobs.sql` | The Before User Created hook (sign-up stop) and the daily tombstone purge (`pg_cron`) |
+| `migrations/…_sync_exact_numbers.sql` | `extra_float_digits = 1` on both RPCs: the hosted Postgres prints doubles with 15 digits otherwise, and a round trip would change timestamps |
 | `config.toml` | Local stack settings. Ports are moved to `544xx` so they do not clash with other local tools; the hook is enabled |
 | `tests/database/*.test.sql` | pgTAP: isolation, entitlements, limits, stops and purge, the shared vectors, the protocol |
 | `tests/api_check.py` | The same rules through the real local HTTP API (Auth, PostgREST and GraphQL) |

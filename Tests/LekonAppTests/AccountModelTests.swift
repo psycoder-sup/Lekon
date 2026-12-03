@@ -5,6 +5,7 @@ import Testing
 @testable import LekonAccount
 @_spi(Sync) import LekonCore
 import LekonSync
+import LekonSyncEngine
 @testable import LekonApp
 
 private let remote = AccountConfiguration(projectURL: URL(string: "https://example.supabase.co")!, publishableKey: "sb_publishable_test")
@@ -189,7 +190,7 @@ extension LekonStore {
         let (afterSignOut, _) = try model(http: http)
         await afterSignOut.load()
         afterSignOut.status = "Signed out. Your tasks stay on this Mac."
-        let shots: [(String, AnyView, CGSize)] = [
+        var shots: [(String, AnyView, CGSize)] = [
             ("1-unavailable", AnyView(AccountSettingsView(model: unconfigured)), CGSize(width: 520, height: 300)),
             ("2-sign-in", AnyView(AccountSettingsView(model: signedOut, email: "me@example.com")), CGSize(width: 520, height: 760)),
             ("3-sign-in-error", AnyView(AccountSettingsView(model: failed, email: "me@example.com")), CGSize(width: 520, height: 780)),
@@ -199,12 +200,55 @@ extension LekonStore {
             ("7-signed-out-kept", AnyView(AccountSettingsView(model: afterSignOut)), CGSize(width: 520, height: 780)),
             ("8-turnstile-failed", AnyView(TurnstileSheet(purpose: "create your account", completion: { _ in }, failure: .unavailable)), CGSize(width: 380, height: 280)),
         ]
+        // Phase 5: the sync states, each on a signed-in model whose loop is stopped, so nothing changes while it renders.
+        let now = Date()
+        let held = [HeldChange(key: SyncKey("tasks", "1"), title: "Task “" + String(repeating: "Plan the garden ", count: 6) + "”", reason: "Its title is longer than sync allows (1000 characters). Shorten it, and sync sends it."),
+                    HeldChange(key: SyncKey("task_contexts", "1|2"), title: "Context “phone” on “Plan the garden…”", reason: "It needs task “Plan the garden…” that is held back too.")]
+        let states: [(String, SyncStatus?, SyncController.Setup, String?)] = [
+            ("10-sync-up-to-date", SyncStatus(phase: .upToDate, lastSynced: now), .none, nil),
+            ("11-sync-syncing", SyncStatus(phase: .syncing, lastSynced: now.addingTimeInterval(-300), pending: 3), .none, nil),
+            ("12-sync-offline", SyncStatus(phase: .offline, lastSynced: now.addingTimeInterval(-3600), pending: 2), .none, nil),
+            ("13-sync-server-asleep", SyncStatus(phase: .serverAsleep, lastSynced: now.addingTimeInterval(-86400), pending: 1), .none, nil),
+            ("14-sync-busy", SyncStatus(phase: .waiting(until: now.addingTimeInterval(8), reason: .busy), lastSynced: now, pending: 1), .none, nil),
+            ("15-sync-rate-limited", SyncStatus(phase: .waiting(until: now.addingTimeInterval(40), reason: .rateLimited), lastSynced: now, pending: 12), .none, nil),
+            ("16-sync-paused-beta-ended", SyncStatus(phase: .notEntitled(betaEnded: true), lastSynced: now, pending: 4), .none, nil),
+            ("17-sync-paused-subscription", SyncStatus(phase: .notEntitled(betaEnded: false), lastSynced: now, pending: 4), .none, nil),
+            ("18-sync-server-full", SyncStatus(phase: .databaseFull, lastSynced: now, pending: 2), .none, nil),
+            ("19-sync-clock-wrong", SyncStatus(phase: .clockSkew(offset: 720), lastSynced: now.addingTimeInterval(-600), pending: 1, clockOffset: 720), .none, nil),
+            ("20-sync-stuck", SyncStatus(phase: .stuck("Lekon could not apply the changes from your account, even after fetching them all again (A pulled change refers to tasks/…, which this Mac does not have. Nothing was applied.). Your tasks on this Mac are unchanged and keep working. Choose Sync Now to try again."), lastSynced: now.addingTimeInterval(-7200)), .none, nil),
+            ("21-sync-held-back", SyncStatus(phase: .upToDate, lastSynced: now, pending: 2, held: held), .none, nil),
+            ("22-sync-too-many-contexts", SyncStatus(phase: .upToDate, lastSynced: now, pending: 1001, held: [HeldChange(key: SyncKey("contexts", "c"), title: "Context “desk 1001”", reason: SyncText.tooManyContexts)]), .none, nil),
+            ("23-sync-suggestions-moved", SyncStatus(phase: .upToDate, lastSynced: now), .none, "Suggestions moved to MacBook Air. Turn them on here to move them back."),
+            ("24-first-sign-in-merge", nil, .askMerge, nil),
+            ("25-first-sign-in-other-account", nil, .otherAccount, nil),
+            ("26-first-sign-in-confirm-add", nil, .confirmAdd, nil),
+            ("27-first-sign-in-checking", nil, .checking, nil),
+            ("28-first-sign-in-failed", nil, .failed("Lekon could not reach the sync server. Check the network, then try again."), nil),
+        ]
+        for (name, status, setup, note) in states {
+            let account = try await syncingModel()
+            account.sync?.preview(status: status, setup: setup, note: note)
+            shots.append((name, AnyView(AccountSettingsView(model: account)), CGSize(width: 520, height: 1000)))
+        }
         for (name, view, size) in shots {
             for dark in [false, true] {
                 let data = try render(view, size: size, dark: dark)
                 try data.write(to: directory.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
             }
         }
+    }
+
+    /// A signed-in model with a sync controller whose server is unreachable, its loop stopped.
+    private func syncingModel() async throws -> AccountModel {
+        let store = try tempStore()
+        try store.syncWriteAccount(me.id)
+        let session = AccountSession(configuration: remote, store: MemorySessionStore(session))
+        let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in Unreachable() }, pollInterval: 3600,
+                                  defaults: UserDefaults(suiteName: "lekon-shots-\(UUID().uuidString)")!)
+        let account = AccountModel(session: session, replica: { SyncReplica(store: store) }, sync: sync)
+        await account.load()
+        await sync.stop()
+        return account
     }
 
     private func render(_ view: AnyView, size: CGSize, dark: Bool) throws -> Data {
@@ -223,4 +267,15 @@ extension LekonStore {
         window.close()
         return try #require(rep.representation(using: .png, properties: [:]))
     }
+}
+
+/// A sync server that never answers.
+private struct Unreachable: SyncService {
+    func push(_ body: Data) async throws -> PushAnswer { throw SyncTransportError.offline("offline") }
+    func pull(after cursor: Int64, maxRows: Int) async throws -> PullAnswer { throw SyncTransportError.offline("offline") }
+    func devices() async throws -> [DeviceRecord] { throw SyncTransportError.offline("offline") }
+    func save(device: DeviceRecord) async throws { throw SyncTransportError.offline("offline") }
+    func setSuggestions(device id: String, on: Bool) async throws { throw SyncTransportError.offline("offline") }
+    func deleteDevice(_ id: String) async throws { throw SyncTransportError.offline("offline") }
+    func entitlement() async throws -> Entitlement? { nil }
 }

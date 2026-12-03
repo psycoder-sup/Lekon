@@ -3,8 +3,8 @@ import LekonAccount
 import LekonCore
 import LekonSync
 
-/// Settings → Account (docs/design/sync.md §4, phase 4): sign-up, sign-in, a new password and sign-out. There is no sync loop yet (phase 5),
-/// so being signed in changes nothing else in the app. Unconfigured builds never read the Keychain or open a connection.
+/// Settings → Account (docs/design/sync.md §4, phases 4 and 5): sign-up, sign-in, a new password and sign-out. Signed in, `sync` runs first
+/// sign-in and the sync loop. Unconfigured builds never read the Keychain or open a connection.
 @MainActor
 final class AccountModel: ObservableObject {
     enum LocalCopy: Sendable { case keep, remove }
@@ -15,30 +15,40 @@ final class AccountModel: ObservableObject {
     /// A plain sentence about the last thing that finished, such as where the sign-out backup went.
     @Published var status: String?
     /// Whether sign-out may offer "Remove from this Mac": only when every row here is already in the account (`SyncReplica.removalRefusal()`).
-    /// Until phase 5's first sign-in no file belongs to an account, so it is never offered.
     @Published private(set) var removalOffered = false
 
     let session: AccountSession
     private let replica: @MainActor () throws -> SyncReplica
     private let owner: OwnerCheck
+    /// The sync loop and first sign-in; nil only in tests of the account alone.
+    let sync: SyncController?
     /// Called after the local store was emptied, so the windows reload.
-    var didChangeStore: (@MainActor () -> Void)?
+    var didChangeStore: (@MainActor () -> Void)? {
+        didSet { sync?.didChangeStore = didChangeStore }
+    }
 
-    init(session: AccountSession, replica: @escaping @MainActor () throws -> SyncReplica, owner: OwnerCheck = LocalOwnerCheck()) {
+    init(session: AccountSession, replica: @escaping @MainActor () throws -> SyncReplica, owner: OwnerCheck = LocalOwnerCheck(), sync: SyncController? = nil) {
         self.session = session
         self.replica = replica
         self.owner = owner
+        self.sync = sync
         self.state = session.configuration == nil ? .unconfigured : .signedOut
+        sync?.didEndSession = { [weak self] in await self?.load() }
     }
 
     /// The account of this build: the project from the Info.plist (or, in a debug build, the environment), the session in the Keychain under
     /// this app's bundle id and e2e instance.
     static func live(store: @escaping @MainActor () throws -> LekonStore) -> AccountModel {
         let configuration = AccountConfiguration.current()
+        // A debug e2e instance keeps its session in memory: each run is a fresh ad hoc build, and the login keychain would ask the person at the
+        // Mac whether that new build may read the item an earlier one wrote.
         let sessions: SessionStore = configuration.map {
-            KeychainSessionStore(bundleIdentifier: Bundle.main.bundleIdentifier ?? "app.lekon.mac", instance: keychainInstance(), configuration: $0)
+            AccountConfiguration.isDebugBuild && InstanceScope.current.isolated ? MemorySessionStore() as SessionStore
+                : KeychainSessionStore(bundleIdentifier: Bundle.main.bundleIdentifier ?? "app.lekon.mac", instance: keychainInstance(), configuration: $0)
         } ?? MemorySessionStore()
-        return AccountModel(session: AccountSession(configuration: configuration, store: sessions), replica: { SyncReplica(store: try store()) })
+        let session = AccountSession(configuration: configuration, store: sessions)
+        let replica: @MainActor () throws -> SyncReplica = { SyncReplica(store: try store()) }
+        return AccountModel(session: session, replica: replica, sync: SyncController(configuration: configuration, session: session, replica: replica))
     }
 
     private static func keychainInstance(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
@@ -50,8 +60,14 @@ final class AccountModel: ObservableObject {
     /// False only for a debug build pointed at the local stack (sync.md §4, "Details settled when phase 4 was built").
     var needsCaptcha: Bool { !(session.configuration?.skipsCaptcha() ?? false) }
 
+    /// The state from the Keychain; signed in, sync starts (or first sign-in asks its question).
     func load() async {
         do { state = try await session.state() } catch { show(error) }
+        await startSync()
+    }
+
+    private func startSync() async {
+        if case .signedIn(let user) = state { await sync?.signedIn(user) }
     }
 
     /// What stops the form before the CAPTCHA, or nil.
@@ -76,7 +92,9 @@ final class AccountModel: ObservableObject {
         return done
     }
 
+    /// Before the sign-out question: one last pass sends what is waiting, so Remove is offered whenever it can be.
     func checkRemoval() async {
+        if sync?.isRunning == true { _ = await sync?.syncNowAndWait() }
         do { removalOffered = try replica().removalRefusal() == nil } catch { removalOffered = false }
     }
 
@@ -102,6 +120,7 @@ final class AccountModel: ObservableObject {
                 return
             }
         }
+        await sync?.signingOut()
         let signedOut = await run { _ = try await self.session.signOut() }
         guard signedOut else { return }
         removalOffered = false
@@ -138,6 +157,12 @@ final class AccountModel: ObservableObject {
         }
     }
 
+    /// First sign-in's "Cancel" for a file of another account (sync.md §5): sign out and leave the file as it is, still that account's.
+    func cancelFirstSignIn() async {
+        await sync?.signingOut()
+        _ = await run { _ = try await self.session.signOut() }
+    }
+
     private func run(_ body: @escaping () async throws -> Void) async -> Bool {
         busy = true
         error = nil
@@ -146,6 +171,7 @@ final class AccountModel: ObservableObject {
         do {
             try await body()
             state = try await session.state()
+            await startSync()
             return true
         } catch {
             show(error)

@@ -1,0 +1,180 @@
+import Foundation
+import AppKit
+import SwiftUI
+import Testing
+@testable import LekonAccount
+@_spi(Sync) import LekonCore
+import LekonSync
+import LekonSyncEngine
+@testable import LekonApp
+
+private let remote = AccountConfiguration(projectURL: URL(string: "https://example.supabase.co")!, publishableKey: "sb_publishable_test")
+private let me = AccountUser(id: "6f1b6a7e-0000-4000-8000-000000000001", email: "me@example.com")
+private let stored = AuthSession(accessToken: "access-0", refreshToken: "refresh-0", expiresAt: Date(timeIntervalSince1970: 4_000_000_000), user: me)
+
+/// The sync server in memory, enough for the controller: pushes merge, pulls page, and a devices table.
+private actor Server: SyncService {
+    var rows: [SyncKey: (row: SyncRow, seq: Int64)] = [:]
+    var seq: Int64 = 0
+    var devicesTable: [String: DeviceRecord] = [:]
+    var offline = false
+
+    func set(_ change: @Sendable (isolated Server) -> Void) { change(self) }
+
+    func push(_ body: Data) async throws -> PushAnswer {
+        if offline { throw SyncTransportError.offline("offline") }
+        for change in try JSONDecoder().decode([SyncRow].self, from: body) {
+            let merged = SyncMerge.merge(rows[change.key]?.row, change)
+            guard merged != rows[change.key]?.row else { continue }
+            seq += 1
+            rows[change.key] = (merged, seq)
+        }
+        return PushAnswer(accepted: 1, lastSeq: seq, serverTime: Date())
+    }
+    func pull(after cursor: Int64, maxRows: Int) async throws -> PullAnswer {
+        if offline { throw SyncTransportError.offline("offline") }
+        let newer = rows.values.filter { $0.seq > cursor }.sorted { $0.seq < $1.seq }.map { PulledRow(row: $0.row, serverSeq: $0.seq) }
+        let page = Array(newer.prefix(maxRows))
+        return PullAnswer(rows: page, hasMore: newer.count > maxRows, cursor: page.last?.serverSeq ?? cursor, lastSeq: seq, serverTime: Date())
+    }
+    func devices() async throws -> [DeviceRecord] {
+        if offline { throw SyncTransportError.offline("offline") }
+        return devicesTable.values.sorted { $0.id < $1.id }
+    }
+    func save(device: DeviceRecord) async throws { devicesTable[device.id] = device }
+    func setSuggestions(device id: String, on: Bool) async throws { devicesTable[id]?.suggestionsOn = on }
+    func deleteDevice(_ id: String) async throws { devicesTable[id] = nil }
+    func entitlement() async throws -> Entitlement? { nil }
+}
+
+private func tempStore(_ titles: [String] = []) throws -> LekonStore {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-sync-app-\(UUID().uuidString)/db.sqlite")
+    let store = try LekonStore.open(databaseURL: url)
+    for title in titles { _ = try store.capture(Capture(title: title)) }
+    return store
+}
+
+@MainActor
+private func controller(_ store: LekonStore, server: Server) -> SyncController {
+    let defaults = UserDefaults(suiteName: "lekon-sync-tests-\(UUID().uuidString)")!
+    let session = AccountSession(configuration: remote, store: MemorySessionStore(stored))
+    return SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, pollInterval: 3600, defaults: defaults)
+}
+
+@MainActor
+@Suite struct SyncControllerTests {
+    @Test func anEmptyMacJoinsWithoutAskingAndSyncs() async throws {
+        let server = Server(), store = try tempStore()
+        let sync = controller(store, server: server)
+        await sync.signedIn(me)
+        #expect(sync.setup == .none && sync.isRunning)
+        #expect(try SyncReplica(store: store).accountId() == me.id)
+        _ = try store.capture(Capture(title: "First"))
+        #expect(await sync.syncNowAndWait()?.phase == .upToDate)
+        #expect(await server.rows.count == 1)
+        await sync.signingOut()
+        #expect(!sync.isRunning)
+    }
+
+    @Test func aMacWithTasksJoinsAnEmptyAccountWithoutAsking() async throws {
+        let server = Server(), store = try tempStore(["Mine"])
+        let sync = controller(store, server: server)
+        await sync.signedIn(me)
+        #expect(sync.setup == .none && sync.isRunning)
+        #expect(sync.backup?.lastPathComponent.hasPrefix("Lekon-before-sync-") == true)
+        #expect(await sync.syncNowAndWait()?.phase == .upToDate)
+        #expect(await server.rows.count == 1)
+        await sync.signingOut()
+    }
+
+    @Test func bothSidesWithTasksAskOnceThenMerge() async throws {
+        let server = Server()
+        let firstSync = controller(try tempStore(["From the other Mac"]), server: server)
+        await firstSync.signedIn(me)
+        _ = await firstSync.syncNowAndWait()
+        await firstSync.signingOut()
+
+        let store = try tempStore(["On this Mac"])
+        let sync = controller(store, server: server)
+        await sync.signedIn(me)
+        #expect(sync.setup == .askMerge && !sync.isRunning)
+        #expect(try SyncReplica(store: store).accountId() == nil, "nothing changes before the answer")
+        await sync.join(.merge)
+        #expect(sync.isRunning)
+        _ = await sync.syncNowAndWait()
+        #expect(try store.list().items.map(\.title).sorted() == ["From the other Mac", "On this Mac"])
+        await sync.signingOut()
+    }
+
+    @Test func aFileOfAnotherAccountNeverMergesSilently() async throws {
+        let server = Server(), store = try tempStore(["Old account's task"])
+        try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = 'someone-else' WHERE id = 1") }
+        let sync = controller(store, server: server)
+        await sync.signedIn(me)
+        #expect(sync.setup == .otherAccount && !sync.isRunning)
+        sync.askToAdd()
+        #expect(sync.setup == .confirmAdd)
+        await sync.join(.merge)
+        #expect(try SyncReplica(store: store).accountId() == me.id)
+        _ = await sync.syncNowAndWait()
+        #expect(await server.rows.count == 1)
+        await sync.signingOut()
+    }
+
+    @Test func anOfflineCheckChangesNothingAndCanBeRetried() async throws {
+        let server = Server(), store = try tempStore(["Mine"])
+        await server.set { $0.offline = true }
+        let sync = controller(store, server: server)
+        await sync.signedIn(me)
+        guard case .failed(let message) = sync.setup else { Issue.record("\(sync.setup)"); return }
+        #expect(message.contains("could not reach the sync server"))
+        #expect(try SyncReplica(store: store).accountId() == nil)
+        await server.set { $0.offline = false }
+        await sync.retrySetup()
+        #expect(sync.isRunning)
+        await sync.signingOut()
+    }
+
+    @Test func suggestionsStayOnOneMac() async throws {
+        let server = Server(), macStore = try tempStore()
+        let mac = controller(macStore, server: server), air = controller(try tempStore(), server: server)
+        var macOn = true, airOn = false
+        mac.suggestionsOn = { macOn }
+        mac.turnOffSuggestions = { macOn = false }
+        air.suggestionsOn = { airOn }
+        await mac.signedIn(me)
+        await air.signedIn(me)
+        _ = await mac.syncNowAndWait()
+        _ = await air.syncNowAndWait()
+        // The air asks before turning Suggestions on: the Mac mini has them.
+        let holder = await air.suggestionsHolder()
+        #expect(holder?.id == (try SyncReplica(store: macStore).deviceId()))
+        airOn = true
+        await air.claimSuggestions()
+        #expect(await server.devicesTable.values.filter(\.suggestionsOn).count == 1)
+        // The other Mac obeys at its next check.
+        _ = await mac.syncNowAndWait()
+        #expect(!macOn)
+        #expect(mac.suggestionsNote?.hasPrefix("Suggestions moved to") == true)
+        await mac.signingOut()
+        await air.signingOut()
+        #expect(await server.devicesTable.isEmpty, "signing out takes each Mac out of the devices")
+    }
+
+    @Test func everyStateHasPlainWords() {
+        let phases: [SyncStatus.Phase] = [.starting, .syncing, .upToDate, .offline, .serverAsleep, .waiting(until: Date(), reason: .busy),
+                                          .waiting(until: Date(), reason: .rateLimited), .waiting(until: Date(), reason: .serverError("The server failed.")),
+                                          .notEntitled(betaEnded: true), .notEntitled(betaEnded: false), .databaseFull, .clockSkew(offset: 720), .stuck("Stuck."), .signedOut]
+        for phase in phases {
+            let display = SyncStatusDisplay.make(SyncStatus(phase: phase))
+            #expect(!display.headline.isEmpty)
+            #expect(!(display.headline + (display.detail ?? "")).contains("GTD"))
+        }
+        #expect(SyncStatusDisplay.make(SyncStatus(phase: .notEntitled(betaEnded: true))).detail == SyncText.betaEnded)
+        #expect(SyncStatusDisplay.make(SyncStatus(phase: .clockSkew(offset: 720))).detail?.contains("12 minutes ahead") == true)
+        let held = (0..<7).map { HeldChange(key: SyncKey("tasks", "\($0)"), title: "Task \($0)", reason: "Why") }
+        let display = SyncStatusDisplay.make(SyncStatus(phase: .upToDate, pending: 7, held: held))
+        #expect(display.held.count == 5 && display.moreHeld == 2 && display.tone == .warning)
+        #expect(display.pending == "7 changes on this Mac wait to sync.")
+    }
+}

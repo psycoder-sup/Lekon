@@ -9,6 +9,8 @@ public enum LastPush: String, Codable, Sendable {
     case refusedNotEntitled = "refused_not_entitled"
     /// The push would have left two active contexts with one label. The pull brings the other context, and the apply deduplicates.
     case refusedConflict = "refused_conflict"
+    /// The server is past its 450 MB push block (sync.md §7) and refused changes that add data. Like `refusedNotEntitled`, the apply goes ahead.
+    case refusedDatabaseFull = "refused_database_full"
 }
 
 public enum SyncApplyError: Error, Equatable, LocalizedError, Sendable {
@@ -50,8 +52,10 @@ public struct SyncApplyResult: Equatable, Sendable {
 public enum SyncApply {
     public static let projectRemovedNote = "Lekon took this task out of its project: the project was undone on this device before sync could share it."
 
-    public static func run(local: [SyncRecord], incoming: [SyncRow], device: String, lastClock: String?, now: Date, lastPush: LastPush) throws -> SyncApplyResult {
-        for row in incoming { try SyncValidation.check(row, now: now) }
+    /// `clockBound` is the time a pulled clock may not run more than five minutes past: the server's time from the pull when the caller has it
+    /// (phase 5), so a Mac whose own clock is behind still applies what the server accepted; `now` when it is nil. Rule writes always stamp `now`.
+    public static func run(local: [SyncRecord], incoming: [SyncRow], device: String, lastClock: String?, now: Date, clockBound: Date? = nil, lastPush: LastPush) throws -> SyncApplyResult {
+        for row in incoming { try SyncValidation.check(row, now: clockBound ?? now) }
         let before = Dictionary(local.map { ($0.key, $0) }, uniquingKeysWith: { $1 })
         var remote: [SyncKey: SyncRow] = [:]
         for row in incoming { remote[row.key] = SyncMerge.merge(remote[row.key], row) }

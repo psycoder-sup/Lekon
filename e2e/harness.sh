@@ -48,6 +48,13 @@ launch_app() {
   nonce="$(uuidgen)"
   local env_args=(--env "E2E_INSTANCE=$inst" --env "LEKON_DATABASE_PATH=$db" --env "E2E_APP_PID_FILE=$state/app.self.pid" --env "E2E_LAUNCH_NONCE=$nonce")
   [ -n "$label" ] && env_args+=(--env "E2E_LABEL=$label")
+  # The local Supabase stack for the sync e2e run (e2e/sync-two-macs.sh); a debug build only reads them for a loopback URL.
+  local key
+  for key in LEKON_SUPABASE_URL LEKON_SUPABASE_ANON_KEY LEKON_SYNC_POLL_SECONDS; do
+    local value="${!key:-}"
+    case "$value" in *$'\n'*|*$'\r'*) echo "  ✗ refusing a newline in $key" >&2; return 1 ;; esac
+    [ -n "$value" ] && env_args+=(--env "$key=$value")
+  done
   rm -f "$state/app.pid" "$state/app.self.pid"
   open -g -n --stdout "$state/app.log" --stderr "$state/app.log" "${env_args[@]}" "$app_path" || return 1
   # The app writes its pid with this launch's nonce, so a stale file from an earlier launch never matches. It is accepted only when that process runs this instance's executable.
