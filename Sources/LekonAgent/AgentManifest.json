@@ -76,6 +76,7 @@
     "max_workers": 5,
     "request_timeout_seconds": 15,
     "morning_timeout_seconds": 60,
+    "command_timeout_seconds": 30,
     "idle_exit_seconds": 30
   }
 }

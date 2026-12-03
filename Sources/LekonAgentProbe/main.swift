@@ -9,6 +9,7 @@ usage:
   LekonAgentProbe seed --db <path> [--project <title>]... [--context <label>]... [--task <title>]...
   LekonAgentProbe propose --db <path> --task <id> [--cold] [--warm-seconds <s>]
   LekonAgentProbe suggest --db <path> --draft <text> [--cold] [--warm-seconds <s>]
+  LekonAgentProbe command --db <path> --text <text> [--apply]   (prints the validated quick capture plan; --apply runs it)
   LekonAgentProbe bench [--db <path>] --runs <n>
   LekonAgentProbe bench [--db <path>] --backlog <n> [--max-workers <n>] [--warm-seconds <s>] [--linger <s>]
   LekonAgentProbe arguments --agent <claude_code|codex> --dir <agent folder> [--model <id>]   (prints {"arguments", "environment"})
@@ -23,7 +24,7 @@ struct Options {
         var index = 0
         while index < arguments.count {
             let key = arguments[index]
-            if key == "--cold" { flags.insert(key); index += 1; continue }
+            if key == "--cold" || key == "--apply" { flags.insert(key); index += 1; continue }
             guard key.hasPrefix("--"), index + 1 < arguments.count else { fail("Unexpected argument \(key).\n\(usage)") }
             values[key, default: []].append(arguments[index + 1])
             index += 2
@@ -175,6 +176,20 @@ func suggest(_ options: Options) async throws {
     await engine.stop()
 }
 
+func command(_ options: Options) async throws {
+    let store = try openStore(options.required("--db"))
+    let engine = await startEngine(store)
+    let started = Date()
+    let plan = try await engine.command(text: options.required("--text"))
+    print("result_s \(seconds(started, Date()))")
+    for step in plan.steps { print("step \(step)") }
+    print("needs_confirmation \(plan.needsConfirmation)")
+    if options.has("--apply"), !plan.isEmpty {
+        for applied in try store.apply(plan).applied { print("applied \(applied.kind.rawValue) \(applied.title) \(applied.status?.rawValue ?? "")") }
+    }
+    await engine.stop()
+}
+
 func bench(_ options: Options) async throws {
     let path = options.one("--db") ?? FileManager.default.temporaryDirectory.appendingPathComponent("lekon-probe-\(UUID().uuidString)/db.sqlite").path
     print("db \(path)")
@@ -241,6 +256,7 @@ do {
         for title in options.all("--task") { let task = try store.capture(Capture(title: title)); print("task \(task.id) \(task.title)") }
     case "propose": try await propose(options)
     case "suggest": try await suggest(options)
+    case "command": try await command(options)
     case "bench": try await bench(options)
     case "arguments":
         guard let kind = AgentKind(rawValue: options.required("--agent")), let backend = AgentManifest.bundled.backend(kind) else { fail("--agent needs claude_code or codex.") }

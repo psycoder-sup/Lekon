@@ -26,26 +26,29 @@ struct CaptureView: View {
 }
 
 struct CaptureBarView: View {
-    @ObservedObject var model: AppModel
+    @ObservedObject var capture: QuickCapture
     var close: () -> Void
-    @State private var title = ""
-    @State private var error: String?
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextField("Capture anything…", text: $title).textFieldStyle(.plain).font(.system(size: 22)).focused($focused).onSubmit(save).onExitCommand(perform: close).accessibilityLabel("Capture to Inbox").accessibilityIdentifier("capture.bar.field")
-            if let error { Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled).accessibilityIdentifier("capture.bar.error") }
-            Text("↩ to Inbox · esc").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: capture.usesSuggestions ? "sparkles" : "tray.and.arrow.down").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.accentText).frame(width: 22)
+                TextField(capture.usesSuggestions ? "Capture, or tell Lekon what to do…" : "Capture anything…", text: $capture.text)
+                    .textFieldStyle(.plain).font(.system(size: 22)).foregroundStyle(Theme.ink)
+                    .focused($focused)
+                    .onSubmit { if capture.submit(plain: NSEvent.modifierFlags.contains(.option)) { close() } }
+                    .onExitCommand(perform: close)
+                    .accessibilityLabel("Capture").accessibilityIdentifier("capture.bar.field")
+            }
+            if let error = capture.error { Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled).accessibilityIdentifier("capture.bar.error") }
+            Text(capture.usesSuggestions ? "↩ ask Lekon · ⌥↩ Inbox as typed · esc" : "↩ to Inbox · esc").font(.caption).foregroundStyle(Theme.inkSoft).accessibilityIdentifier("capture.bar.hint")
         }
         .padding(.horizontal, 20).padding(.vertical, 16).frame(width: 600, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.lineStrong))
         // onAppear runs when show() installs this view, before the panel is key, so focus waits one turn for makeKeyAndOrderFront.
         .onAppear { DispatchQueue.main.async { focused = true } }
-    }
-    private func save() {
-        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if let message = model.capture(title: title) { error = message } else { close() }
     }
 }
 
@@ -59,13 +62,15 @@ private final class CapturePanel: NSPanel {
 @MainActor
 final class CaptureController {
     private let model: AppModel
+    let capture: QuickCapture
     private var panel: CapturePanel?
     private var hotKey: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
     private var previousApplication: NSRunningApplication?
 
-    init(model: AppModel) {
+    init(model: AppModel, capture: QuickCapture? = nil) {
         self.model = model
+        self.capture = capture ?? QuickCapture(app: model)
         var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let context = Unmanaged.passUnretained(self).toOpaque()
         let handlerStatus = InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
@@ -95,7 +100,7 @@ final class CaptureController {
         let panel = self.panel ?? makePanel()
         self.panel = panel
         // A fresh hosting view re-runs onAppear, which focuses the field on every open.
-        let hosting = NSHostingView(rootView: CaptureBarView(model: model) { [weak self] in self?.hide(restoringFocus: true) })
+        let hosting = NSHostingView(rootView: CaptureBarView(capture: capture) { [weak self] in self?.hide(restoringFocus: true) })
         panel.contentView = hosting
         panel.setContentSize(hosting.fittingSize)
         if let application = NSWorkspace.shared.frontmostApplication, application.processIdentifier != ProcessInfo.processInfo.processIdentifier { previousApplication = application }

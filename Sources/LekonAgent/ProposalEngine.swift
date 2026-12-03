@@ -13,6 +13,7 @@ public actor ProposalEngine {
         public var maxWorkers: Int
         public var requestTimeout: Duration
         public var morningTimeout: Duration
+        public var commandTimeout: Duration
         public var idleExit: Duration
         public var timeZone: TimeZone
         public var startupBackoff: Duration = .milliseconds(500)
@@ -26,6 +27,7 @@ public actor ProposalEngine {
             maxWorkers = manifest.pool.defaultMaxWorkers
             requestTimeout = .seconds(manifest.pool.requestTimeoutSeconds)
             morningTimeout = .seconds(manifest.pool.morningTimeoutSeconds)
+            commandTimeout = .seconds(manifest.pool.commandTimeoutSeconds)
             idleExit = .seconds(manifest.pool.idleExitSeconds)
         }
     }
@@ -49,7 +51,7 @@ public actor ProposalEngine {
         public var idleWorkers: Int
         public var barWorker: Bool
     }
-    /// Why the morning picks did not arrive, for a request that did reach the agent.
+    /// Why a one-shot answer (the morning picks or a quick capture plan) did not arrive, for a request that did reach the agent.
     public enum MorningFailure: Error, Equatable {
         case timedOut
         case failed(String)
@@ -95,6 +97,7 @@ public actor ProposalEngine {
     private var barGeneration = 0
     private var barRateLimitAttempts = 0
     private var morning: AgentSession?
+    private var command: AgentSession?
     private var lifecycle = 0
     private nonisolated let owned = OwnedProcesses()
 
@@ -143,8 +146,9 @@ public actor ProposalEngine {
     public func stop() async {
         lifecycle += 1
         owned.cancelLookups()
-        let sessions = workers.values.map(\.session) + [bar, morning].compactMap { $0 }
+        let sessions = workers.values.map(\.session) + [bar, morning, command].compactMap { $0 }
         morning = nil
+        command = nil
         barRateLimitAttempts = 0
         timers.forEach { $0.cancel() }
         timers.removeAll()
@@ -470,18 +474,12 @@ public actor ProposalEngine {
         guard case .ready(let executable, _) = availability, let backend = configuration.manifest.backend(configuration.kind) else { throw SuggestError.unavailable(availability) }
         let request = try MorningRequest(store: store, now: Date(), timeZone: configuration.timeZone)
         guard !request.candidates.isEmpty else { return [] }
-        let folder = configuration.workingDirectory.deletingLastPathComponent().appendingPathComponent(configuration.workingDirectory.lastPathComponent + "-morning", isDirectory: true)
         let session: AgentSession
         do {
-            let manager = FileManager.default
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-            let line = try backend.launch(workingDirectory: folder, systemPrompt: MorningRequest.systemPrompt, schema: MorningRequest.schema, strictSchema: MorningRequest.schema, model: configuration.model, environment: AgentEnvironment.withoutSecrets(configuration.environment))
-            session = try AgentSession.launch(AgentLaunch(executable: executable, arguments: line.arguments, workingDirectory: folder, environment: line.environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire), onExit: { _ in })
+            session = try launchOneShot(executable, backend, folder: "-morning", systemPrompt: MorningRequest.systemPrompt, schema: MorningRequest.schema)
         } catch {
             throw MorningFailure.failed("Lekon could not start the agent: \(error.localizedDescription)")
         }
-        owned.add(session)
         morning = session
         let timeout = configuration.morningTimeout
         let result = await withTaskCancellationHandler {
@@ -490,6 +488,57 @@ public actor ProposalEngine {
             Task { await session.cancel() }
         }
         if morning === session { morning = nil }
+        Task { await session.terminate() }
+        switch result.outcome {
+        case .answered(let data): return request.validate(data)
+        case .timedOut: throw MorningFailure.timedOut
+        case .failed(let reason): throw MorningFailure.failed(reason)
+        case .cancelled: throw SuggestError.superseded
+        case .notSignedIn:
+            setAvailability(.notSignedIn)
+            throw SuggestError.unavailable(.notSignedIn)
+        case .rateLimited(let resetsAt):
+            let until = retryTime(attempt: 1, resetsAt: resetsAt)
+            pause(until: until)
+            throw SuggestError.rateLimited(until: until)
+        }
+    }
+
+    /// A one-shot session with its own prompt and schema, in a folder of its own beside the agent folder, so it never shares a process or schema file with clarification.
+    private func launchOneShot(_ executable: URL, _ backend: AgentManifest.Backend, folder suffix: String, systemPrompt: String, schema: String) throws -> AgentSession {
+        let folder = configuration.workingDirectory.deletingLastPathComponent().appendingPathComponent(configuration.workingDirectory.lastPathComponent + suffix, isDirectory: true)
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        let line = try backend.launch(workingDirectory: folder, systemPrompt: systemPrompt, schema: schema, strictSchema: schema, model: configuration.model, environment: AgentEnvironment.withoutSecrets(configuration.environment))
+        let session = try AgentSession.launch(AgentLaunch(executable: executable, arguments: line.arguments, workingDirectory: folder, environment: line.environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire), onExit: { _ in })
+        owned.add(session)
+        return session
+    }
+
+    /// The plan for one line typed into quick capture. The agent runs with no tools, as for every request, so its only output is the plan; nothing here writes to the store.
+    /// A newer call cancels an older one, which then throws `SuggestError.superseded`. Unreadable output comes back as an empty plan.
+    public func command(text: String) async throws -> CommandPlan {
+        if let previous = command { await previous.cancel() }
+        try Task.checkCancellation()
+        if let pausedUntil { throw SuggestError.rateLimited(until: pausedUntil) }
+        guard case .ready(let executable, _) = availability, let backend = configuration.manifest.backend(configuration.kind) else { throw SuggestError.unavailable(availability) }
+        guard text.count <= CommandRequest.textLimit else { throw MorningFailure.failed("The text is longer than Suggestions read (\(CommandRequest.textLimit) characters).") }
+        let request = try CommandRequest(text: text, store: store, now: Date(), timeZone: configuration.timeZone)
+        let session: AgentSession
+        do {
+            session = try launchOneShot(executable, backend, folder: "-command", systemPrompt: CommandRequest.systemPrompt, schema: CommandRequest.schema)
+        } catch {
+            throw MorningFailure.failed("Lekon could not start the agent: \(error.localizedDescription)")
+        }
+        command = session
+        let timeout = configuration.commandTimeout
+        let result = await withTaskCancellationHandler {
+            await session.run(request.message, timeout: timeout)
+        } onCancel: {
+            Task { await session.cancel() }
+        }
+        if command === session { command = nil }
         Task { await session.terminate() }
         switch result.outcome {
         case .answered(let data): return request.validate(data)
