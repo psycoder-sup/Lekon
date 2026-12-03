@@ -146,7 +146,7 @@ id another user owns would get a conflict, which leaks that the id exists.
 | `task_contexts` | `task_id`, `context_id`, `present boolean` | `(user_id, task_id, context_id)` |
 | `commitments` | `task_id`, `local_day`, `time_zone`, `committed_at`, `withdrawn_at`, `completed_at` | `(user_id, task_id, local_day)` |
 | `devices` | `name`, `suggestions_on`, `last_seen_at` (synced like the others, for §5) | `(user_id, id)` |
-| `sync_heads` | `last_seq bigint`, `bytes_used`, `rows_used`, rate counters (§7); written only by `sync_push`/`sync_pull` | `(user_id)` |
+| `sync_heads` | `last_seq bigint`, rate counters (§7); written only by `sync_push`/`sync_pull` | `(user_id)` |
 
 Not synced, and why:
 
@@ -160,7 +160,7 @@ Not synced, and why:
 Synced but small: `devices` (`device_id`, name, `suggestions_on`,
 `last_seen_at`), used only for the one-Mac Suggestions rule (§5).
 
-`sync_push` enforces field size limits, per-user quotas and rate limits
+`sync_push` enforces field size limits, rate limits and a global size stop
 (§7), because the 500 MB is shared by every user. A change over a limit is
 rejected, not truncated.
 
@@ -363,20 +363,22 @@ does instead:
    asks macOS to confirm the person at the Mac (Touch ID or the Mac login
    password, through `LocalAuthentication`), then calls `updateUser(password:)`.
    The old password is not asked, because the user who needs this has
-   forgotten it; the Mac's own login check stands in for it. Every other
-   device stays signed in.
+   forgotten it; the Mac's own login check stands in for it (owner's
+   decision). Supabase's "require current password" option stays off for
+   this. Every other device stays signed in.
 2. **Signed out everywhere and the password is lost:** the account cannot be
    recovered, and the owner does not reset passwords on request, because
    without email there is no way to check who is asking. The tasks are not
    lost: every Mac that was signed in kept a full copy (sign-out keeps it by
    default, §5). The user creates a new account on that Mac; first sign-in
-   adds this Mac's copy to it. The old account is removed by the inactive
-   account rule (open question N2).
+   adds this Mac's copy to it. The old account stays on the server, untouched:
+   accounts are never deleted automatically (owner's decision, §7).
 3. **When custom SMTP is added** (for example Resend): turn on password
    recovery (`resetPasswordForEmail`, CAPTCHA-protected) with a 6-digit
    recovery code typed into the app, so no URL scheme is needed; turn on
    Confirm email for new sign-ups; ask existing accounts to confirm their
-   address at their next sign-in. These become a later phase.
+   address at their next sign-in, without blocking sync (owner's decision).
+   These become a later phase.
 
 ### Sign-out
 
@@ -462,7 +464,7 @@ and recent summaries; recheck before launch.
 
 | Limit | Free plan | What it means for Lekon |
 | --- | --- | --- |
-| Database | 500 MB per project | Per-user quotas and a sign-up cap protect it (§7). A task with clocks is ~1 KB with indexes. Tombstones older than 180 days are purged by `pg_cron`; a device whose cursor is older than the purge horizon does a full resync. |
+| Database | 500 MB per project | Field limits, rate limits, a sign-up stop and a push block protect it (§7); there is no per-user quota. A task with clocks is ~1 KB with indexes. Tombstones older than 180 days are purged by `pg_cron`; a device whose cursor is older than the purge horizon does a full resync. |
 | Egress | 5 GB / month | An empty pull is under 1 KB. Pulls happen on Realtime pokes, on wake, and every 15 minutes as a fallback: 100 users × 2 devices × ~100 calls/day ≈ 20 MB/day. |
 | Pausing | Paused after 7 days of low activity | Active users keep it awake. When paused, sync fails and the app says "Sync server is asleep" and keeps working; the owner restores the project from the dashboard. No keep-alive pinger is shipped. |
 | Auth users | 50,000 MAU | Not a constraint. |
@@ -505,8 +507,8 @@ dashboard (and the weekly dump job prints the database size):
 - Any restore from the weekly dump was needed, or any data was lost.
 
 On Pro: daily backups replace the dump routine (keep one monthly dump as a
-second copy), leaked password protection goes on, and the per-user quota can
-rise.
+second copy), leaked password protection goes on, and the 400 MB and 450 MB
+stops move up with the larger disk.
 
 ## 7. Open sign-up: abuse and safety
 
@@ -524,13 +526,44 @@ service or other users.
 | Supabase support | Yes | Yes |
 
 **Turnstile.** A native app has no web page for the widget, so a tiny static
-page holding only the Turnstile widget is served from the repository's GitHub
-Pages (see open question N1). The app opens it in a `WKWebView` sheet; the page
-posts the token back through a `WKScriptMessageHandler`; the app passes it to
-Supabase. The Turnstile site key is public and sits in that page; the secret
-key goes only into Supabase's dashboard. Tokens are single use and expire in
-five minutes, so the check runs just before the auth call. The same page serves
-the iPhone and Windows apps later.
+page holding only the Turnstile widget is served from the owner's site,
+`psycoder.dev` (owner's decision; see "The pages on psycoder.dev" below). The
+app opens it in a `WKWebView` sheet; the page posts the token back through a
+`WKScriptMessageHandler`; the app passes it to Supabase. The Turnstile site
+key is public and sits in that page; the secret key goes only into Supabase's
+dashboard. Tokens are single use and expire in five minutes, so the check runs
+just before the auth call. The same page serves the iPhone and Windows apps
+later.
+
+### The pages on psycoder.dev
+
+The owner's site is the repository `psycoder-sup/psycoder-home`: Astro, built
+to `dist/` and served as static assets by Cloudflare Workers Builds on every
+merge to its main branch (`wrangler.jsonc`, `site: 'https://psycoder.dev'`).
+That repository is **not** changed by this PR; a later phase (§9, phase 4)
+opens a PR there with:
+
+- `public/lekon/turnstile.html` → `https://psycoder.dev/lekon/turnstile.html`.
+  Plain HTML, not an Astro page, so it carries none of the site's layout or any
+  other script. It loads only `https://challenges.cloudflare.com/turnstile/v0/api.js`,
+  renders the widget with Lekon's site key, and on success calls
+  `window.webkit.messageHandlers.lekonTurnstile.postMessage({token})`; on
+  error or expiry it posts `{error}` so the app can retry. Outside the app
+  (no `window.webkit`) it shows "Open this from Lekon" and nothing else.
+- `public/_headers` rules for `/lekon/turnstile.html`: a Content Security
+  Policy allowing scripts and frames only from `challenges.cloudflare.com`,
+  `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, and
+  `Cache-Control: no-store`. Workers static assets honour a `_headers` file;
+  confirm in that phase.
+- `src/pages/lekon/privacy.astro` and `src/pages/lekon/terms.astro`, the
+  privacy policy and terms (§8), in the site's normal layout, linked from
+  Lekon's Settings → Account and from the Create account sheet.
+- In the Cloudflare dashboard (owner): a Turnstile widget with hostname
+  `psycoder.dev`, mode "Managed", whose site key goes in the page and whose
+  secret key goes in Supabase → Authentication → Bot and Abuse Protection.
+
+The app loads the page only from that exact `https://` URL, compiled in, and
+accepts messages only while the web view's URL is that page.
 
 ### Rate limits
 
@@ -544,16 +577,11 @@ the iPhone and Windows apps later.
   fails with a "slow down" error that carries a retry-after; the app backs off.
   Normal use is far below all of them.
 
-### Per-user quotas
+### Size limits
 
-The 500 MB is shared, so no one user may take a large share of it.
+Owner's decision: **no per-user quota.** The 500 MB is protected by limits on
+each field, the rate limits above, and two global stops.
 
-- `sync_heads` keeps `bytes_used` and `rows_used` for each user, updated by
-  `sync_push` from `octet_length` of the stored values (tombstones count).
-- Quota: **5 MB and 25,000 rows** per user on free (open question N3). A heavy
-  real user has a few thousand tasks, about 2–5 MB. A push that would exceed
-  the quota is refused with "Your account is full", and the app shows it;
-  edits that shrink data are always accepted.
 - Field limits: title ≤ 1,000 characters, notes ≤ 20,000, `waiting_on` ≤ 500,
   labels ≤ 100. Over a limit, the change is refused, never truncated, and the
   app keeps it locally and says so.
@@ -564,11 +592,18 @@ The 500 MB is shared, so no one user may take a large share of it.
   limit, where Supabase can stop the database from accepting writes for
   everyone.
 
+Without a quota, one account could fill the shared database: the sync rate
+limits bound how fast (20,000 changes a day of at most ~21 KB each), not how
+far, so a determined user could reach the 450 MB block within a day and stop
+growth for everyone. The defence is noticing and deleting that account (below)
+and the monitoring in open question N7.
+
 ### Inactive and abusive accounts
 
-- Accounts with no sync for 12 months are deleted by a monthly `pg_cron` job
-  (open question N2); the privacy notice says so at sign-up.
-- The terms (open question N4) forbid storing anything but the user's own
+- **Inactive accounts are left alone** (owner's decision): no automatic
+  deletion, whatever their age. They cost a little space; the Pro signals in
+  §6 cover the day that matters.
+- The terms (§8) forbid storing anything but the user's own
   tasks and say the owner may delete an account that abuses the service. The
   owner deletes one from the dashboard (Authentication → Users → Delete);
   `on delete cascade` removes its rows.
@@ -590,13 +625,31 @@ always in Settings → Account:
 > **not end-to-end encrypted: Lekon's developer can read them.** They are used
 > only to sync your devices: never sold, shared, analysed, or used to train AI.
 > Weekly backups are kept for up to three months. Delete your account in
-> Settings at any time to remove your data from the server; accounts unused
-> for 12 months are deleted. Without sync, nothing leaves this Mac.
+> Settings at any time to remove your data from the server. Without sync,
+> nothing leaves this Mac.
 
-A longer privacy policy page (open question N4) says the same with the items
-collected (email, password hash kept by Supabase, synced tables, sign-in
-times and IP addresses kept in Supabase's auth logs), purpose, retention, and
-a contact for deletion and questions.
+### Privacy policy and terms
+
+Owner's decision: a privacy policy page and a terms page, at
+`https://psycoder.dev/lekon/privacy` and `https://psycoder.dev/lekon/terms`
+(§7), with a dedicated contact email for deletion requests, questions and
+abuse reports. The owner has chosen the address; it is written here as
+**`<LEKON_CONTACT_EMAIL>`** until the owner puts it in (open question N8), and
+nothing ships with the placeholder.
+
+- **Privacy policy:** the notice above in full: items collected (email,
+  password hash kept by Supabase, synced tables, sign-in times and IP addresses
+  in Supabase's auth logs, the Turnstile check run by Cloudflare), purpose
+  (sync only), where (Supabase, Seoul), who can read it (the developer),
+  retention (until the user deletes the account; backups up to three months;
+  inactive accounts are kept), how to delete (in the app, or by writing to the
+  contact address), and the contact. Korea's personal information law likely
+  applies to a service offered to people in Korea; this design is not legal
+  advice.
+- **Terms:** the account is for the user's own tasks; no illegal content, no
+  use as file storage, no automated abuse; the developer may delete an account
+  that abuses the service; the service is free, offered as is, may pause or
+  end, and the local copy on the user's devices is theirs.
 
 ### Isolation and data handling
 
@@ -604,7 +657,8 @@ a contact for deletion and questions.
   A cannot select, insert, update or pull user B's rows by any route
   (PostgREST tables, `sync_push` with B's ids, `sync_pull`, Realtime
   subscription to B's `sync_heads`); `anon` can do nothing; a push with
-  `user_id` set to someone else is refused; quotas and rate limits hold;
+  `user_id` set to someone else is refused; field limits, rate limits and
+  the 400 MB and 450 MB stops hold;
   deleting a user removes all their rows.
 - **In transit:** HTTPS only (Supabase enforces TLS); no plain-HTTP fallback.
 - **At rest:** Supabase encrypts storage at rest. Task text is plaintext to
@@ -631,7 +685,8 @@ a contact for deletion and questions.
   accepts 0012: sync to the user's own account through the app is allowed; a
   change that replaces local SQLite as the working store, sends data anywhere
   else, gives the MCP helper or the agent network or session access, ships a
-  service role key, or weakens RLS, quotas or CAPTCHA, is bad.
+  service role key, or weakens RLS, the size and rate limits or CAPTCHA, is
+  bad.
 
 ## 9. Implementation plan
 
@@ -643,10 +698,10 @@ phase 5, and phases 1–2 need no Supabase project at all.
 | 0 | This design and proposed decision 0012 | — |
 | 1 | Local bookkeeping: migration `v5` (`sync_clocks`, `sync_state`, `sync_incoming`, triggers, `lekon_hlc()`, contexts partial unique index), tag-diffing `persist` | Every write path — store API, `apply`, `undo`, `merge`, proposals accept, MCP tools through the helper — marks exactly the groups it changed; writes with `applying = 1` mark nothing; older builds still refuse the newer schema (`NewerSchemaError`) |
 | 2 | `LekonSync` module (no network): HLC, group merge, apply with staging, label dedupe, reference rules; JSON test vectors in `Tests/Fixtures/sync-vectors/` | Vector tests; randomized tests that run interleaved offline edits on 3 in-memory replicas through a fake server and assert they converge and keep every invariant |
-| 3 | `supabase/` folder: migrations (tables, `devices`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with quotas and rate counters, Before User Created hook, purge and inactive-account jobs), the same vectors run in SQL | pgTAP isolation, quota, rate-limit, sign-up cap and merge tests on `supabase start`; vectors agree with Swift |
-| 4 | Accept 0012, amend `REVIEW.md` mode 6 and `MVP.md`; the Turnstile page on GitHub Pages; Settings → Account: create account, sign in, privacy notice, Keychain session, set new password behind `LocalAuthentication`, sign-out with keep/remove | Session-state unit tests; no network call when signed out (URL protocol stub); the CAPTCHA token reaches the auth call; the notice must be accepted before sign-up |
+| 3 | `supabase/` folder: migrations (tables, `devices`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with rate counters, field limits, Before User Created hook, tombstone purge job), the same vectors run in SQL | pgTAP isolation, field-limit, rate-limit, sign-up stop, push block and merge tests on `supabase start`; vectors agree with Swift |
+| 4 | Accept 0012, amend `REVIEW.md` mode 6 and `MVP.md`; the Turnstile page, privacy and terms pages in a separate PR to `psycoder-sup/psycoder-home` (§7); Settings → Account: create account, sign in, privacy notice, Keychain session, set new password behind `LocalAuthentication`, sign-out with keep/remove | Session-state unit tests; no network call when signed out (URL protocol stub); the CAPTCHA token reaches the auth call; the notice must be accepted before sign-up |
 | 5 | Sync loop in the app: push, staged pull, backoff and retry-after, offline, paused, full-account and clock-skew states; first sign-in flow with backup and merge/replace/other-account choices; Suggestions one-Mac rule | Engine against a local Supabase stack; e2e: two app instances with isolated databases sync a capture, a completion, an Undo |
-| 6 | Realtime poke, `delete-account` Edge Function, privacy policy page, release config in `scripts/release.sh` (publishable key only), the owner's backup script and runbook in `docs/` | Deletion removes every row (pgTAP); release dry run shows no secret in the bundle; a dump restores into the local stack |
+| 6 | Realtime poke, `delete-account` Edge Function, release config in `scripts/release.sh` (publishable key only), the owner's backup script and runbook in `docs/` | Deletion removes every row (pgTAP); release dry run shows no secret in the bundle; a dump restores into the local stack |
 | 7 | When custom SMTP is added: password recovery code, Confirm email for new accounts, confirmation for existing ones | Recovery needs CAPTCHA and a valid code |
 | later | iPhone app on the same `LekonCore` + `LekonSync`, with Sign in with Apple; Windows client from the vectors; leaked password protection with Pro; end-to-end encryption if ever decided | |
 
@@ -662,39 +717,23 @@ phase 5, and phases 1–2 need no Supabase project at all.
 | 6 | Sign-out | Ask each time; default keeps a detached local copy (§4) |
 | 7 | Notes edited on two devices offline | Newest wins (§3) |
 | 8 | Plan | Free first, Pro when users grow, with the backup routine and signals in §6 |
+| N1 | Turnstile page host | The owner's site `psycoder.dev` (`psycoder-sup/psycoder-home`), changed in a later phase (§7) |
+| N2 | Inactive accounts | Left alone; never deleted automatically (§7) |
+| N3 | Per-user quota | None; field limits, rate limits, the 400 MB sign-up stop and the 450 MB push block stay (§7) |
+| N4 | Privacy policy and terms | Both pages, with a dedicated contact email chosen by the owner (§8) |
+| N5 | New password while signed in | Allowed after the Mac login check (§4) |
+| N6 | Accounts made before email confirmation | Asked to confirm, without blocking sync (§4) |
 
-## New open questions
+## Open questions
 
-N1. **Where the Turnstile page lives.** (a) The public repository's GitHub
-Pages; (b) a domain the owner buys for Lekon; (c) Supabase Storage or an Edge
-Function (Supabase serves HTML from its default domains as plain text, so this
-does not work without a custom domain). **Recommend (a)** now; move to (b) if
-Lekon gets a website. Either needs a free Cloudflare account for the site key.
+N7. **Noticing one account filling the database.** With no quota, the only
+defence is seeing it early. (a) A daily `pg_cron` job records the ten largest
+accounts by stored bytes in an owner-only table (no RLS grant to users), and
+the weekly backup job prints it with a warning for any account over 20 MB;
+(b) only the monthly dashboard check of total size. **Recommend (a)**: cheap,
+and it turns a database-wide stop into a single account the owner can look at.
 
-N2. **Inactive accounts.** Lost-password accounts and abandoned sign-ups
-otherwise stay forever. (a) Delete after 12 months with no sync, stated at
-sign-up; (b) keep forever; (c) delete only after an email warning, once SMTP
-exists. **Recommend (a)**, and add the warning email of (c) when SMTP arrives.
-
-N3. **Per-user quota on free.** (a) 5 MB and 25,000 rows; (b) 2 MB and 10,000
-rows (room for about 200 users under the 400 MB cap); (c) 10 MB. **Recommend
-(a)**: it fits any real task list and allows about 80 full accounts before the
-cap, by which point the Pro signals have fired.
-
-N4. **Privacy policy, terms and a contact.** Open sign-up needs a written
-policy and terms (Korea's personal information law applies to a service for
-people in Korea; this design is not legal advice). (a) A short policy and terms
-page next to the Turnstile page, with a dedicated contact email alias for
-deletion requests and abuse reports; (b) policy only, contact through GitHub
-issues (public, so unsuitable for personal requests). **Recommend (a)**; the
-owner picks the alias.
-
-N5. **Setting a new password while signed in.** (a) Allowed after the Mac's
-own Touch ID or login check, without the old password (§4); (b) require the
-old password, which leaves a user who forgot it unable to move to a new
-device until SMTP exists. **Recommend (a).**
-
-N6. **Accounts made before email confirmation exists.** When SMTP arrives:
-(a) ask them to confirm at next sign-in but do not block; (b) require it before
-syncing continues. **Recommend (a)**, since blocking would cut people off for
-an address they may have typed wrongly years before.
+N8. **Putting the contact address in.** The owner has chosen it; it is left
+as `<LEKON_CONTACT_EMAIL>` in this public document for the owner to fill in
+(or keep out of the repository and put only on the psycoder.dev pages). It is
+needed before the pages in phase 4 ship.

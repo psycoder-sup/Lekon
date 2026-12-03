@@ -415,11 +415,19 @@ open to anyone, and Row Level Security keeps every user's rows apart.
   yet. Password reset by email waits for one; until then a signed-in device
   can set a new password after the Mac's own login check, and a user who loses
   it everywhere starts a new account from a Mac's local copy. Sign-out asks
-  each time and keeps a detached local copy by default. Sign in with Apple
+  each time and keeps a detached local copy by default. When email
+  confirmation arrives, existing accounts are asked to confirm without sync
+  being blocked. Sign in with Apple
   comes with the iPhone app; a Developer ID Mac app cannot use it natively.
-- Open sign-up is protected by auth and sync rate limits, per-user size and
-  row quotas, a sign-up cap before the free database fills, account deletion
-  in the app, and deletion of accounts unused for 12 months.
+- Open sign-up is protected by a CAPTCHA page served from the owner's site
+  (`psycoder.dev/lekon/turnstile.html`, added to `psycoder-sup/psycoder-home`
+  in a later phase), auth and sync rate limits, field size limits, a sign-up
+  stop at 400 MB and a push block at 450 MB, and account deletion in the app.
+  There is no per-user quota, and inactive accounts are never deleted
+  automatically.
+- A privacy policy and terms on `psycoder.dev/lekon/`, with a dedicated
+  contact email the owner has chosen, for deletion requests and abuse
+  reports.
 - Proposals stay per device, and Suggestions runs on one Mac per account.
 - **Amends 0002.** The protocol is plain JSON over HTTPS so the Windows (Tauri)
   client can implement it from the shared test vectors.
@@ -435,7 +443,9 @@ invariants, and the option to leave.
 **Decided by the owner, 2026-12-03:** open sign-up with CAPTCHA; email and
 password with Confirm email off; plaintext with a notice; Seoul; Suggestions on
 one Mac; sign-out asks and keeps a copy by default; newest notes edit wins;
-free plan first. **Still open before acceptance:** the new questions at the
-end of the design (where the CAPTCHA page lives, inactive-account deletion,
-quota size, privacy policy and contact, setting a password while signed in,
-confirming older accounts once email exists).
+free plan first; the CAPTCHA, privacy and terms pages on `psycoder.dev`; no
+automatic deletion of inactive accounts; no per-user quota; a new password can
+be set on a signed-in Mac after its login check; older accounts confirm their
+email without blocking. **Still open before acceptance:** how the owner
+notices one account filling the database, and putting the contact address in
+(design, open questions N7 and N8).
