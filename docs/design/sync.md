@@ -359,6 +359,8 @@ them for the SQL and Windows implementations.
    dedupe and the one it archives could land in different calls and be
    refused forever. **Phase 3's `sync_push` must therefore accept all of a
    client's dirty contexts in one call, even past its per-call change limit.**
+   (Refined in phase 3, item 11 below: only the dirty *active* contexts travel
+   together; archived and deleted ones go first and may split.)
    The server keeps a tombstoned row's columns, so a pulled tombstone carries
    the data a client needs to bring the row back archived, and the client keeps
    those columns after the row is gone (`sync_tombstones`, migration `v6`): a
@@ -468,8 +470,9 @@ stack.
    (its `index` in the call, `table`, `id`, and the `field` or `group` at
    fault), so phase 5 can hold back that row and send the rest. Codes:
    `not_signed_in`, `not_entitled`, `invalid_input`, `field_too_long`,
-   `clock_skew`, `duplicate_label`, `too_many_changes`, `rate_limited` (with
-   `retry_after`), `database_full`. Every answer and refusal carries the
+   `clock_skew`, `duplicate_label`, `too_large`, `too_many_changes`,
+   `too_many_contexts`, `rate_limited` and `busy` (both with `retry_after`),
+   `database_full`. Every answer and refusal carries the
    server's time (`server_time_ms`); phase 5 uses it to bound clock skew.
 5. **The 450 MB push block** refuses a change that creates a row or makes a
    stored row's columns larger, whether the result is tombstoned or not (a
@@ -488,11 +491,20 @@ stack.
 8. **The SQL tests run `merge.json`, `invalid.json` and `hlc.json`**, and every
    `invalid.json` row through `sync_push` as well. `apply.json` is not run: the
    server runs no apply rules.
-9. **Rate limits:** 500 changes a call besides contexts, plus at most 1,000
-   contexts (a client's dirty contexts always travel in one call; item 11);
-   60 push and 120 pull calls a minute;
-   20,000 changes a UTC day. A refused call counts, so failing calls cannot
-   be repeated without limit.
+9. **Rate limits:** 500 changes a call besides active contexts, plus at most
+   1,000 active contexts (item 11); 60 push and 120 pull calls a minute;
+   20,000 changes a UTC day; 120 calls a minute refused as `busy` or
+   `too_large`. A refused call counts, so failing calls cannot be repeated
+   without limit. **No call waits for another call of the same account:**
+   `sync_push` takes the account's push lock with `pg_try_advisory_xact_lock`,
+   and the push and pull counter rows are taken with `NOWAIT`; while another
+   call holds them, the call is refused at once as `busy` (429, `retry_after`
+   1), committed and counted on a third counter row that is held only for an
+   instant. So parallel calls from one account can never queue up to the
+   statement timeout, roll back uncounted, or tie up connections other
+   accounts need (the API checks run 40 parallel pushes: none waits, and
+   another account's pulls take about a tenth of a second meanwhile; the check fails at 1 s). Two devices of one
+   account that sync at the same moment get `busy` and retry a second later.
 10. **No text holds U+0000.** Postgres text cannot store it, so a row with one
     could never be pushed and would hold up every push after it. The client
     refuses it in `SyncValidation` (its own rows before a push, and pulled
@@ -508,18 +520,30 @@ stack.
     other body (a scalar) as an empty array; an empty call is refused as
     `invalid_input`.
 11. **Every call is small and linear.** A call holds at most 4 MB of JSON
-    (`too_large`), 500 changes besides contexts and 1,000 contexts
-    (`too_many_changes`), checked before any heavy work. Because all of a
-    client's dirty contexts travel in one call, an account holds at most
-    1,000 contexts, archived ones included (`too_many_contexts`; a tombstone
-    frees a place), far above real use. `sync_push` loads the rows a call
+    (`too_large`), counted in the encoded bytes of the request body as sent
+    (UTF-8, escapes as written), so phase 5 splits a push by the bytes it
+    actually sends. It holds at most 500 changes besides active contexts and
+    1,000 active contexts (`too_many_changes`), checked before any heavy work.
+    An active context is a whole context row, not archived and not deleted:
+    only those take part in label uniqueness, so only the dirty active
+    contexts must travel in one call. Archived and deleted contexts count
+    with the other changes, are sent before the active ones, and may split
+    across calls (an archive never makes a duplicate). An account holds at
+    most 1,000 active contexts (`too_many_contexts`); archived ones do not
+    count, so a store with more than 1,000 contexts, most of them archived,
+    still finishes its first sync. Contexts cannot be deleted in the app, but
+    archiving one frees a place. **Phase 5 must explain the cap when it is
+    hit:** "Sync can keep at most 1,000 active contexts. Archive the contexts
+    you no longer use, and sync carries on." The same message applies when a
+    Mac's own dirty active contexts pass 1,000 (`too_many_changes`). `sync_push` loads the rows a call `sync_push` loads the rows a call
     touches with one query per table, merges each row once over its changes,
     and writes with one statement per table, so the work grows linearly. On
     the local stack over HTTP, 500 new tasks with 1,000 new contexts take
     0.25 s, the same 1,500 rows edited 0.37 s, and a 4 MB call of 200 tasks
     with 20,000-character notes 0.21 s, against the 5-second timeout; the API
-    checks fail above 2.5 s. Phase 5's client splits a push by size as well as
-    count, and shows an error when its contexts pass 1,000.
+    checks fail above 2.5 s. A request far over 4 MB is stopped earlier by the
+    hosted API gateway's own request body limit, before PostgREST reads it;
+    the owner checks that limit when setting up the project (supabase/README.md).
 
 ## 4. Accounts and sign-in
 

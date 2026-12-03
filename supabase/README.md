@@ -39,7 +39,7 @@ After changing `config.toml`, restart the stack (`supabase stop && supabase star
   every row with the same keys (`table`, `id`, `fields`, `clocks`; PostgREST refuses mixed keys with `PGRST102`).
   `{"changes": [...]}` works too. Every row is checked like the client's `SyncValidation` and every merge, the push block,
   the context cap and the label check run before anything is written. Returns `{accepted, last_seq, server_time_ms}`. A call
-  holds at most 4 MB, 500 changes besides contexts and 1,000 contexts; an account at most 1,000 contexts. The largest
+  holds at most 4 MB, 500 changes besides active contexts and 1,000 active contexts; an account at most 1,000 active contexts. A call never waits for another call of the same account: it is refused as `busy` instead. The largest
   allowed call takes well under half a second locally (the API checks time it), against a 5-second statement timeout.
 - `sync_pull(after_seq bigint, max_rows int)`: the account's rows changed after the cursor, in sequence order:
   `{rows: [{row, server_seq}], has_more, cursor, last_seq, server_time_ms}`, or `{resync_required: true}` when the cursor
@@ -56,10 +56,11 @@ After changing `config.toml`, restart the stack (`supabase stop && supabase star
 | `field_too_long` | 400 | Over a field limit (`details.limit`) |
 | `clock_skew` | 409 | A clock more than five minutes ahead of the server |
 | `duplicate_label` | 409 | Two active contexts would share a label (`details.rows`) |
-| `too_large` | 413 | A call over 4 MB of JSON |
-| `too_many_changes` | 413 | More than 500 changes besides contexts, or more than 1,000 contexts, in one call |
-| `too_many_contexts` | 409 | The account would hold more than 1,000 contexts (tombstones aside) |
-| `rate_limited` | 429 | `details.limit` and `details.retry_after` (seconds) |
+| `too_large` | 413 | A call over 4 MB of JSON, counted in the bytes of the body as sent |
+| `too_many_changes` | 413 | More than 500 changes besides active contexts, or more than 1,000 active contexts, in one call |
+| `too_many_contexts` | 409 | The account would hold more than 1,000 active contexts (archived ones do not count) |
+| `rate_limited` | 429 | `limit` and `retry_after` (seconds) |
+| `busy` | 429 | Another call of the same account is running; `retry_after` is 1. Calls never wait for each other |
 | `database_full` | 507 | Past the 450 MB block, a change that would add data |
 
 ## Hosted project settings (owner, outside this repository)
@@ -68,4 +69,6 @@ Migrations apply to the hosted project with `supabase db push` from the owner's 
 has to be enabled in the dashboard (Authentication → Hooks, Postgres function `private.before_user_created`); the CAPTCHA,
 auth rate limits and the other auth settings in design §4 and §7 are dashboard settings too. Keep the `pg_graphql`
 extension disabled (Database → Extensions): Lekon does not use GraphQL. The guard and RLS hold through it anyway, which the
-API checks prove by turning it on in the local stack.
+API checks prove by turning it on in the local stack. `sync_push` refuses bodies over 4 MB itself, but a far larger body is
+read by the gateway and PostgREST before it gets there, so the hosted setup relies on the API gateway's request body limit:
+check it in the project's settings or Supabase's documentation at setup, and keep it in the low megabytes if it can be set.

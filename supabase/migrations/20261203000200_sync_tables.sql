@@ -31,14 +31,17 @@ create table public.sync_heads (
   updated_at timestamptz not null default now()
 );
 
--- The rate counters (§7). Kept out of sync_heads so a pull, which counts, does not poke the account's devices into pulling again.
+-- The rate counters (§7), one row per account and kind: `push`, `pull`, and `refused` (calls refused before they could take
+-- the push or pull row: busy or too large). Kept out of sync_heads so a pull, which counts, does not poke the account's devices
+-- into pulling again. Rows are made on first use.
 create table private.sync_counters (
-  user_id      uuid primary key references auth.users on delete cascade,
+  user_id      uuid not null references auth.users on delete cascade,
+  kind         text not null check (kind in ('push', 'pull', 'refused')),
   minute_start timestamptz not null default date_trunc('minute', now()),
-  push_calls   integer not null default 0,
-  pull_calls   integer not null default 0,
+  calls        integer not null default 0,
   day_start    date not null default (now() at time zone 'utc')::date,
-  day_changes  integer not null default 0
+  day_changes  integer not null default 0,
+  primary key (user_id, kind)
 );
 
 create table public.projects (
@@ -166,7 +169,7 @@ language sql stable security definer set search_path = '' as $$
       and (e.active_until is null or e.active_until > now()))
 $$;
 
--- Every new account gets its entitlement (beta while the beta is open), its sync head and its counters.
+-- Every new account gets its entitlement (beta while the beta is open) and its sync head.
 create or replace function private.on_auth_user_created() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
@@ -174,7 +177,6 @@ begin
   select new.id, case when c.beta_open then 'beta' else 'none' end, 'beta' from public.app_config c where c.id = 1
   on conflict (user_id) do nothing;
   insert into public.sync_heads (user_id) values (new.id) on conflict (user_id) do nothing;
-  insert into private.sync_counters (user_id) values (new.id) on conflict (user_id) do nothing;
   return new;
 end
 $$;

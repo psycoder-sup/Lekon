@@ -23,45 +23,59 @@ end
 $$;
 
 -- Counts a call against the caller's rate limits (§7): 60 push calls and 120 pull calls a minute, 20,000 pushed changes a UTC
--- day. Returns a refusal (HTTP 429 with `retry_after` in seconds) once over a limit, else null. Runs as owner: the API roles
--- cannot touch counters. The count commits with the call, refused or not.
-create or replace function private.sync_take(kind text, changes integer) returns jsonb
+-- day, and 120 refused calls (busy or too large) a minute. Returns a refusal (HTTP 429 with `retry_after` in seconds) once
+-- over a limit, else null. Runs as owner: the API roles cannot touch counters. The count commits with the call, refused or not.
+--
+-- A call never waits for another call of the same account: the push and pull rows are taken with NOWAIT (a push already holds
+-- the account's push lock, so its row is free), and a row another call holds answers `busy` (429, retry_after 1), counted on
+-- the `refused` row, which is only ever held for an instant.
+create or replace function private.sync_take(call_kind text, changes integer) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   uid uuid := auth.uid();
   c private.sync_counters;
   now_ts timestamptz := clock_timestamp();
   today date := (clock_timestamp() at time zone 'utc')::date;
+  per_minute integer := case call_kind when 'push' then 60 else 120 end;
   refusal jsonb;
 begin
-  insert into private.sync_counters (user_id) values (uid) on conflict (user_id) do nothing;
-  select * into c from private.sync_counters where user_id = uid for update;
-  if now_ts >= c.minute_start + interval '1 minute' then
-    c.minute_start := date_trunc('minute', now_ts); c.push_calls := 0; c.pull_calls := 0;
+  if not exists (select 1 from private.sync_counters s where s.user_id = uid and s.kind = call_kind) then
+    insert into private.sync_counters (user_id, kind) values (uid, call_kind) on conflict do nothing;
   end if;
+  begin
+    if call_kind = 'refused' then
+      select * into c from private.sync_counters s where s.user_id = uid and s.kind = 'refused' for update;
+    else
+      select * into c from private.sync_counters s where s.user_id = uid and s.kind = call_kind for update nowait;
+    end if;
+  exception when lock_not_available then
+    return private.sync_busy();
+  end;
+  if now_ts >= c.minute_start + interval '1 minute' then c.minute_start := date_trunc('minute', now_ts); c.calls := 0; end if;
   if c.day_start <> today then c.day_start := today; c.day_changes := 0; end if;
-  if kind = 'push' then
-    if c.push_calls >= 60 then
-      refusal := private.sync_refusal('rate_limited', 429, jsonb_build_object('limit', 'push_calls_per_minute',
-        'retry_after', ceil(extract(epoch from c.minute_start + interval '1 minute' - now_ts))));
-    elsif c.day_changes + changes > 20000 then
-      refusal := private.sync_refusal('rate_limited', 429, jsonb_build_object('limit', 'changes_per_day',
-        'retry_after', ceil(extract(epoch from ((today + 1)::timestamp at time zone 'utc') - now_ts))));
-    else
-      c.push_calls := c.push_calls + 1;
-      c.day_changes := c.day_changes + changes;
-    end if;
+  if c.calls >= per_minute then
+    refusal := private.sync_refusal('rate_limited', 429, jsonb_build_object('limit', call_kind || '_calls_per_minute',
+      'retry_after', ceil(extract(epoch from c.minute_start + interval '1 minute' - now_ts))));
+  elsif call_kind = 'push' and c.day_changes + changes > 20000 then
+    refusal := private.sync_refusal('rate_limited', 429, jsonb_build_object('limit', 'changes_per_day',
+      'retry_after', ceil(extract(epoch from ((today + 1)::timestamp at time zone 'utc') - now_ts))));
   else
-    if c.pull_calls >= 120 then
-      refusal := private.sync_refusal('rate_limited', 429, jsonb_build_object('limit', 'pull_calls_per_minute',
-        'retry_after', ceil(extract(epoch from c.minute_start + interval '1 minute' - now_ts))));
-    else
-      c.pull_calls := c.pull_calls + 1;
-    end if;
+    c.calls := c.calls + 1;
+    c.day_changes := c.day_changes + changes;
   end if;
-  update private.sync_counters set minute_start = c.minute_start, push_calls = c.push_calls, pull_calls = c.pull_calls,
-    day_start = c.day_start, day_changes = c.day_changes where user_id = uid;
+  update private.sync_counters set minute_start = c.minute_start, calls = c.calls, day_start = c.day_start, day_changes = c.day_changes
+  where user_id = uid and kind = call_kind;
   return refusal;
+end
+$$;
+
+-- Another call of the account is running: refuse at once (429, retry_after 1), counted as a refused call.
+create or replace function private.sync_busy() returns jsonb
+language plpgsql volatile set search_path = '' as $$
+declare refusal jsonb;
+begin
+  refusal := private.sync_take('refused', 0);
+  return coalesce(refusal, private.sync_refusal('busy', 429, '{"retry_after": 1}'::jsonb));
 end
 $$;
 
@@ -105,9 +119,10 @@ language sql immutable parallel safe set search_path = '' as $$
                   else 't.id = k.a::uuid' end
 $$;
 
--- Limits of one call (§7, docs/design/sync.md §3 "Details settled when phase 3 was built"): at most 4 MB of JSON, 500
--- changes besides contexts, and 1,000 contexts (an account holds at most 1,000 contexts, and its dirty contexts travel in one
--- call), so the largest call allowed stays far inside the statement timeout.
+-- Limits of one call (§7, docs/design/sync.md §3 "Details settled when phase 3 was built"): at most 4 MB of JSON as sent,
+-- 500 changes besides active contexts, and 1,000 active contexts (an account holds at most 1,000 active contexts, and its
+-- dirty active contexts travel in one call), so the largest call allowed stays far inside the statement timeout. Archived
+-- and deleted contexts take no part in label uniqueness, so they count with the other changes and may split across calls.
 create or replace function private.sync_call_limits() returns jsonb
 language sql immutable parallel safe set search_path = '' as $$
   select '{"bytes": 4194304, "changes": 500, "contexts": 1000, "account_contexts": 1000}'::jsonb
@@ -168,10 +183,13 @@ declare
 begin
   if uid is null then return private.sync_refusal('not_signed_in', 401); end if;
   if octet_length(body::text) > (limits ->> 'bytes')::integer then
-    return private.sync_refusal('too_large', 413, jsonb_build_object('limit_bytes', limits -> 'bytes'));
+    -- Counted on the refused row; the hosted gateway's own body limit stops far larger bodies before they get here.
+    return coalesce(private.sync_take('refused', 0),
+                    private.sync_refusal('too_large', 413, jsonb_build_object('limit_bytes', limits -> 'bytes')));
   end if;
-  -- Pushes are serialized per account, so each account's sequence is gap-free and commit-ordered.
-  perform pg_advisory_xact_lock(hashtextextended(uid::text, 0));
+  -- Pushes are serialized per account, so each account's sequence is gap-free and commit-ordered. A push never waits for
+  -- another: while one runs, the next is refused at once as busy.
+  if not pg_try_advisory_xact_lock(hashtextextended(uid::text, 0)) then return private.sync_busy(); end if;
   if not private.sync_can_write() then return private.sync_refusal('not_entitled', 403); end if;
   begin
     raw := case json_typeof(body) when 'array' then body when 'object' then body -> 'changes' end;
@@ -212,10 +230,13 @@ begin
     end loop;
   end;
 
-  -- At most 500 changes a call besides contexts, which always travel together (§3, phase 2 item 1), and 1,000 contexts.
-  if (select count(*) filter (where c ->> 'table' is distinct from 'contexts') > (limits ->> 'changes')::integer
-          or count(*) filter (where c ->> 'table' = 'contexts') > (limits ->> 'contexts')::integer
-      from jsonb_array_elements(changes) c) then
+  -- At most 500 changes a call besides active contexts, which always travel together (§3, phase 2 item 1), and 1,000 active
+  -- contexts. A change is an active context when it is a whole context row, not archived and not tombstoned by its own clocks.
+  if (select count(*) filter (where not active) > (limits ->> 'changes')::integer
+          or count(*) filter (where active) > (limits ->> 'contexts')::integer
+      from (select c ->> 'table' = 'contexts' and jsonb_typeof(c -> 'clocks') = 'object'
+                   and c -> 'fields' -> 'archived' = 'false'::jsonb and not private.sync_is_tombstoned(c -> 'clocks') as active
+            from jsonb_array_elements(changes) c) x) then
     return private.sync_refusal('too_many_changes', 413, jsonb_build_object('limit', limits -> 'changes', 'contexts_limit', limits -> 'contexts'));
   end if;
 
@@ -282,8 +303,8 @@ begin
     end loop;
   end if;
 
-  -- Contexts: at most 1,000 per account (tombstones aside), and active labels unique, folding ASCII case only, both checked
-  -- on the call's result, so a label swap within one call passes.
+  -- Contexts: at most 1,000 active (not archived, not deleted) per account, and active labels unique, folding ASCII case only,
+  -- both checked on the call's result, so a label swap within one call passes. Archived contexts do not count.
   if 'contexts' = any (tbls) then
     with incoming as (
       select m ->> 'id' as id, m from unnest(mergeds) m where m ->> 'table' = 'contexts'
@@ -297,7 +318,7 @@ begin
       select i.id, i.m -> 'fields' ->> 'label', (i.m -> 'fields' ->> 'archived')::boolean from incoming i
       where i.m -> 'fields' ->> 'label' is not null and not private.sync_is_tombstoned(i.m -> 'clocks')
     )
-    select count(*), (select jsonb_agg(jsonb_build_object('table', 'contexts', 'id', d.id) order by d.id)
+    select count(*) filter (where not live.archived), (select jsonb_agg(jsonb_build_object('table', 'contexts', 'id', d.id) order by d.id)
                       from (select l.id, count(*) over (partition by private.sync_fold_label(l.label)) cnt from live l where not l.archived) d
                       where d.cnt > 1)
     into context_count, dupes from live;
@@ -416,6 +437,6 @@ grant execute on function
   private.sync_is_day(text), private.sync_is_clock(text), private.sync_fold_label(text), private.sync_is_blank(text),
   private.sync_number(jsonb), private.sync_clock_ms(text), private.sync_is_tombstoned(jsonb), private.sync_check(jsonb, numeric),
   private.sync_field_over_limit(jsonb), private.sync_merge(jsonb, jsonb), private.sync_can_write(), private.sync_now_ms(),
-  private.sync_refusal(text, integer, jsonb), private.sync_take(text, integer), private.sync_reserve_seq(integer), private.sync_database_bytes(),
+  private.sync_refusal(text, integer, jsonb), private.sync_take(text, integer), private.sync_busy(), private.sync_reserve_seq(integer), private.sync_database_bytes(),
   private.sync_to_wire(text, jsonb), private.sync_key_join(text), private.sync_call_limits()
 to authenticated;

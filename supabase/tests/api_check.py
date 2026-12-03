@@ -5,6 +5,7 @@ The pgTAP tests prove the database rules; this proves they hold through the HTTP
 Before User Created hook), the two RPCs, direct table writes, and GraphQL. It talks only to the LOCAL stack, whose URL and throwaway
 anon key run.sh reads from `supabase status`; nothing here is a secret or a hosted project. Standard library only.
 """
+import concurrent.futures
 import json
 import os
 import subprocess
@@ -121,10 +122,11 @@ check(status == 400 and message == "lekon:invalid_input" and details.get("index"
       "a U+0000 is refused naming its row", f"{status} {body}")
 
 # A refused call counts against the rate limits (the refusal is returned, so its count commits).
-def push_calls(user_token):
+def push_calls(user_token, kind="push"):
     status, body = call("GET", "/auth/v1/user", token=user_token)
     out = subprocess.run(["docker", "exec", "-i", DB_CONTAINER, "psql", "-X", "-At", "-U", "postgres", "-d", "postgres", "-c",
-                          f"select push_calls from private.sync_counters where user_id = '{body['id']}'"], check=True, capture_output=True, text=True)
+                          f"select coalesce((select calls from private.sync_counters where user_id = '{body['id']}' and kind = '{kind}'), 0)"],
+                         check=True, capture_output=True, text=True)
     return int(out.stdout.strip())
 before = push_calls(token_a)
 status, body = push([{"table": "nope"}], token_a)
@@ -206,6 +208,42 @@ for name, make in [
     status, body = push(changes, token_h)
     timings[name] = time.monotonic() - started
     check(status == 200 and body["accepted"] == len(changes) and timings[name] < 2.5, f"{name}: {timings[name]:.2f} s", f"{status} {str(body)[:300]}")
+
+# Parallel calls from one account never wait for each other: while a push runs, the others are refused at once as busy
+# (429, retry_after 1, counted), so no call reaches the statement timeout and other accounts are not slowed. Two pulls of
+# one account at the same moment get the same answer.
+refused_before = push_calls(token_h, "refused")
+def heavy_push(i):
+    at = clock(-20_000 + i)
+    changes = [task(t, f"parallel {i} {n}", at) for n, t in enumerate(task_ids[:300])]
+    started = time.monotonic()
+    status, body = push(changes, token_h)
+    return status, body, time.monotonic() - started
+def other_pulls():
+    results = []
+    for _ in range(8):
+        started = time.monotonic()
+        status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 100}, token_b)
+        results.append((status, body, time.monotonic() - started))
+    return results
+with concurrent.futures.ThreadPoolExecutor(max_workers=48) as pool:
+    pushes = [pool.submit(heavy_push, i) for i in range(40)]
+    pulls = pool.submit(other_pulls)
+    push_results = [f.result() for f in pushes]
+    pull_results = pulls.result()
+outcomes = [(status, (body.get("error") or {}).get("code") if isinstance(body, dict) else body) for status, body, _ in push_results]
+busy = [o for o in outcomes if o == (429, "busy")]
+check(all(o[0] == 200 or o == (429, "busy") for o in outcomes) and any(o[0] == 200 for o in outcomes) and busy,
+      f"40 parallel pushes: {sum(o[0] == 200 for o in outcomes)} done, {len(busy)} busy, none waited (slowest {max(t for *_, t in push_results):.2f} s)", f"{outcomes}")
+check(all(b.get("error", {}).get("retry_after") == 1 for s, b, _ in push_results if s == 429), "busy answers carry retry_after 1")
+check(push_calls(token_h, "refused") >= refused_before + len(busy), "busy refusals are counted")
+check(all(s == 200 for s, _, _ in pull_results) and max(t for *_, t in pull_results) < 1.0,
+      f"another account's pulls meanwhile, one after another: slowest {max(t for *_, t in pull_results):.2f} s", f"{[(s, round(t, 2)) for s, _, t in pull_results]}")
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+    same = [f.result() for f in [pool.submit(lambda: call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 1000}, token_h)) for _ in range(10)]]
+check(all(st == 200 or (st == 429 and b["error"]["code"] == "busy") for st, b in same), "parallel pulls of one account are served or busy, never queued",
+      f"{[(st, b.get('error') if isinstance(b, dict) else b) for st, b in same]}")
 
 # Devices: written directly, own rows only.
 device = str(uuid.uuid4())

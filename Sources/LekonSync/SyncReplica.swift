@@ -34,16 +34,24 @@ public final class SyncReplica: Sendable {
     /// Rows with a change the server has not acknowledged, parents first, so a push split into calls never sends a child before its parent.
     /// A live row goes whole; a deleted row goes as a tombstone with only its `deleted` clock, and a removed tag link as `present = false`.
     /// Throws `SyncLocalRowError` for a row that breaks the input rules, and sends nothing.
-    /// The dirty contexts always travel in one call, past `limit` if they must: the server checks active labels at the end of each call,
-    /// so a context archived in one call and its namesake activated in an earlier one would be refused every time.
+    /// The dirty active contexts always travel in one call, past `limit` if they must: the server checks active labels at the end of each call,
+    /// so a context activated in one call and its namesake activated in another would be refused every time. Archived and deleted contexts take
+    /// no part in that check, so they go first, before the active ones, and split across calls like any row (an archive never makes a duplicate).
+    /// The server takes at most 1,000 active contexts in a call and an account; past that it refuses the push, and phase 5 shows why.
     public func pendingChanges(limit: Int = 500) throws -> [SyncRow] {
-        let dirty = try store.syncRead { db in
+        var dirty = try store.syncRead { db in
             let keys = Set(try Row.fetchAll(db, sql: "SELECT DISTINCT tbl, row_id FROM sync_clocks WHERE dirty = 1").map { SyncKey($0["tbl"], $0["row_id"]) })
             return try Self.load(db, only: keys).values.filter { !$0.dirty.isEmpty }.sorted { $0.key < $1.key }
         }
-        let contexts = dirty.filter { $0.key.table == "contexts" }.count
-        let firstContext = dirty.firstIndex { $0.key.table == "contexts" } ?? dirty.count
-        let count = firstContext < limit ? max(limit, firstContext + contexts) : limit
+        func isActiveContext(_ record: SyncRecord) -> Bool { record.key.table == "contexts" && record.row.isLive && record.row.fields["archived"] == .bool(false) }
+        if let start = dirty.firstIndex(where: { $0.key.table == "contexts" }) {
+            let end = dirty[start...].firstIndex { $0.key.table != "contexts" } ?? dirty.count
+            let contexts = dirty[start..<end]
+            dirty.replaceSubrange(start..<end, with: contexts.filter { !isActiveContext($0) } + contexts.filter(isActiveContext))
+        }
+        let active = dirty.filter(isActiveContext).count
+        let firstActive = dirty.firstIndex(where: isActiveContext) ?? dirty.count
+        let count = firstActive < limit ? max(limit, firstActive + active) : limit
         let rows = dirty.prefix(count).map { record in
             guard !record.row.isLive, record.key.table != "task_contexts" else { return record.row }
             return SyncRow(table: record.row.table, id: record.row.id, clocks: record.row.clocks[SyncTable.deleted].map { [SyncTable.deleted: $0] } ?? [:])

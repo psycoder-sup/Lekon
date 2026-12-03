@@ -2,7 +2,7 @@
 -- truncated, and the refusal names the change precisely.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(39);
+select plan(42);
 
 select tests.create_user('limits@example.test') as uid, tests.clock(-60000) as clock \gset
 select tests.act_as(:'uid');
@@ -34,11 +34,11 @@ select is((select count(*)::int from public.projects), 0, 'writes none of its ro
 select is((select last_seq from public.sync_heads), (select max(server_seq) from public.tasks), 'and takes no sequence');
 -- Refused calls count against the rate limits: the refusal is returned, so the call's count commits.
 select tests.act_as_owner();
-select push_calls as calls_before from private.sync_counters where user_id = :'uid' \gset
+select coalesce((select calls from private.sync_counters where user_id = :'uid' and kind = 'push'), 0) as calls_before \gset
 select tests.act_as(:'uid');
 select is(pg_temp.push('[{"table": "nope"}]'), 'lekon:invalid_input', 'a malformed call is refused');
 select tests.act_as_owner();
-select is((select push_calls from private.sync_counters where user_id = :'uid'), :'calls_before'::int + 1, 'and still counts as a push call');
+select is((select calls from private.sync_counters where user_id = :'uid' and kind = 'push'), :'calls_before'::int + 1, 'and still counts as a push call');
 select ok((select proconfig @> array['statement_timeout=5s'] from pg_proc where oid = 'public.sync_push(json)'::regprocedure),
   'sync_push runs under a 5-second statement timeout');
 select tests.act_as(:'uid');
@@ -62,19 +62,28 @@ select is(pg_temp.push((select jsonb_agg(tests.project(gen_random_uuid(), 'p' ||
   'lekon:too_many_changes', 'more than 1,500 changes in one call are refused');
 select is(pg_temp.push((select jsonb_agg(tests.task(gen_random_uuid(), 't', :'clock', jsonb_build_object('notes', repeat('n', 20000)))) from generate_series(1, 220) n)),
   'lekon:too_large', 'a call over 4 MB is refused');
+select tests.act_as_owner();
+select is((select calls from private.sync_counters where user_id = :'uid' and kind = 'refused'), 1, 'and counts as a refused call');
+select tests.act_as(:'uid');
 select is(pg_temp.push('[]'), 'lekon:invalid_input', 'an empty call is refused');
 select is(pg_temp.push((select jsonb_agg(tests.project(gen_random_uuid(), 'p' || n, :'clock')) from generate_series(1, 500) n)
                        || (select jsonb_agg(tests.context(gen_random_uuid(), 'c' || n, :'clock')) from generate_series(1, 1000) n)),
   'ok', '500 changes plus 1,000 contexts are accepted in one call');
--- An account holds at most 1,000 contexts, archived ones included; a tombstone frees a place.
-select is(pg_temp.push(jsonb_build_array(tests.context(gen_random_uuid(), 'one more', :'clock', true))), 'lekon:too_many_contexts',
-  'the 1,001st context is refused, archived or not');
-select is(pg_temp.push(jsonb_build_array(tests.tombstone('contexts', (select id::text from public.contexts limit 1), tests.clock(-1000)),
-                                         tests.context(gen_random_uuid(), 'one more', :'clock'))), 'ok', 'a deleted context makes room');
+-- Archived contexts take no part in label uniqueness: they count with the other changes and may split across calls.
+select is(pg_temp.push((select jsonb_agg(tests.context(gen_random_uuid(), 'a' || n, :'clock', true)) from generate_series(1, 501) n)),
+  'lekon:too_many_changes', '501 archived contexts in one call are refused like 501 other changes');
+-- An account holds at most 1,000 active contexts; archived ones do not count.
+select is(pg_temp.push(jsonb_build_array(tests.context(gen_random_uuid(), 'one more', :'clock'))), 'lekon:too_many_contexts',
+  'the 1,001st active context is refused');
+select is(pg_temp.push((select jsonb_agg(tests.context(gen_random_uuid(), 'old ' || n, :'clock', true)) from generate_series(1, 400) n)),
+  'ok', 'archived contexts past 1,000 are accepted');
+select is(pg_temp.push(jsonb_build_array(tests.context((select id from public.contexts where label = 'c1'), 'c1', tests.clock(-1000), true),
+                                         tests.context(gen_random_uuid(), 'one more', :'clock'))), 'ok', 'archiving a context makes room for an active one');
 
 -- Rate limits: 60 pushes and 120 pulls a minute, 20,000 changes a day, refused with a retry-after.
 select tests.act_as_owner();
-update private.sync_counters set push_calls = 59, pull_calls = 119, minute_start = date_trunc('minute', clock_timestamp()) where user_id = :'uid';
+insert into private.sync_counters (user_id, kind, calls) values (:'uid', 'push', 59), (:'uid', 'pull', 119)
+  on conflict (user_id, kind) do update set calls = excluded.calls, minute_start = date_trunc('minute', clock_timestamp());
 select tests.act_as(:'uid');
 select is(pg_temp.push(jsonb_build_array(tests.project('a1111111-0000-4000-8000-0000000000aa', 'noop', :'clock'))), 'ok', 'the 60th push of the minute passes');
 select is(pg_temp.push(jsonb_build_array(tests.project('a1111111-0000-4000-8000-0000000000aa', 'noop', :'clock'))), 'lekon:rate_limited', 'the 61st push of the minute is refused');
@@ -83,11 +92,11 @@ select is(tests.refusal('select public.sync_pull(0, 10)'), 'ok', 'the 120th pull
 select is(tests.refusal('select public.sync_pull(0, 10)'), 'lekon:rate_limited', 'the 121st pull of the minute is refused');
 select is(tests.refusal_detail('select public.sync_pull(0, 10)') ->> 'limit', 'pull_calls_per_minute', 'naming the pull limit');
 select tests.act_as_owner();
-update private.sync_counters set push_calls = 0, minute_start = date_trunc('minute', clock_timestamp()) - interval '1 minute' where user_id = :'uid';
+update private.sync_counters set calls = 0, minute_start = date_trunc('minute', clock_timestamp()) - interval '1 minute' where user_id = :'uid' and kind = 'push';
 select tests.act_as(:'uid');
 select is(pg_temp.push(jsonb_build_array(tests.project('a1111111-0000-4000-8000-0000000000aa', 'noop', :'clock'))), 'ok', 'a new minute starts a new count');
 select tests.act_as_owner();
-update private.sync_counters set day_changes = 19999 where user_id = :'uid';
+update private.sync_counters set day_changes = 19999 where user_id = :'uid' and kind = 'push';
 select tests.act_as(:'uid');
 select is(pg_temp.push(jsonb_build_array(tests.project(gen_random_uuid(), 'a', :'clock'), tests.project(gen_random_uuid(), 'b', :'clock'))),
   'lekon:rate_limited', 'changes past 20,000 a day are refused');
