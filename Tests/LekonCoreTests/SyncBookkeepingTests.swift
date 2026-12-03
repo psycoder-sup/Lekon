@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 import Testing
-@testable import LekonCore
+@_spi(Sync) @testable import LekonCore
 
 private let zone = TimeZone(identifier: "Asia/Seoul")!
 private let stamp = ISO8601DateFormatter().date(from: "2026-10-30T03:00:00Z")!
@@ -91,6 +91,29 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     #expect(made == groups("contexts", context.id, ["label", "archived"]))
     #expect(try marks(store) { _ = try store.saveContext(id: context.id, label: "calls") } == groups("contexts", context.id, ["label"]))
     #expect(try marks(store) { try store.archiveContext(context.id) } == groups("contexts", context.id, ["archived"]))
+    // NOCASE columns: a rename that changes only the case is still a change, or devices would keep different spellings.
+    #expect(try marks(store) { _ = try store.saveContext(id: context.id, label: "Calls") } == groups("contexts", context.id, ["label"]))
+    #expect(try marks(store) { _ = try store.saveProject(id: project.id, title: "HOUSE") } == groups("projects", project.id, ["title"]))
+}
+
+@Test func version6StampsCaseOnlyRenamesInAVersion5Database() throws {
+    let url = databaseURL()
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    var config = Configuration()
+    let clock = SyncBookkeeping.clockFunction(now: { stamp })
+    config.prepareDatabase { $0.add(function: clock) }
+    let old = try DatabaseQueue(path: url.path, configuration: config)
+    try LekonStore.migrator().migrate(old, upTo: "v5")
+    try old.write { try $0.execute(sql: "INSERT INTO contexts(id,label) VALUES ('c1','phone')") }
+    // The v5 triggers as they shipped miss a case-only rename: the label changes and its clock does not.
+    func labelClock(_ db: Database) throws -> String? { try String.fetchOne(db, sql: "SELECT hlc FROM sync_clocks WHERE tbl = 'contexts' AND row_id = 'c1' AND grp = 'label'") }
+    let before = try old.read(labelClock)
+    try old.write { try $0.execute(sql: "UPDATE contexts SET label = 'Phone' WHERE id = 'c1'") }
+    #expect(try old.read(labelClock) == before)
+    try old.close()
+    let store = try fresh(url)
+    #expect(try store.pool.read { try Bool.fetchOne($0, sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'sync_tombstones')") } == true)
+    #expect(try marks(store) { _ = try store.saveContext(id: "c1", label: "PHONE") } == groups("contexts", "c1", ["label"]))
 }
 
 @Test func proposalsMarkNothingUntilAcceptedAndAcceptMarksTheFiling() throws {
@@ -183,14 +206,18 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
 
 @Test func clocksAreFixedWidthMonotonicAndCarryTheDevice() throws {
     let device = "0f8e6d1c-2b3a-4c5d-8e9f-a0b1c2d3e4f5"
-    let first = HLC.next(after: nil, device: device, now: stamp)
+    let first = try HLC.next(after: nil, device: device, now: stamp)
     #expect(first == "1793329200000-0000-\(device)")
-    let second = HLC.next(after: first, device: device, now: stamp)
+    let second = try HLC.next(after: first, device: device, now: stamp)
     #expect(second == "1793329200000-0001-\(device)")
-    #expect(HLC.next(after: second, device: device, now: stamp.addingTimeInterval(-60)) == "1793329200000-0002-\(device)", "a clock set back never goes backwards")
-    #expect(HLC.next(after: "1793329200000-ffff-\(device)", device: device, now: stamp) == "1793329200001-0000-\(device)")
-    #expect(HLC.next(after: second, device: device, now: stamp.addingTimeInterval(1)) == "1793329201000-0000-\(device)")
-    #expect(HLC.next(after: "garbage", device: device, now: stamp) == first)
+    #expect(try HLC.next(after: second, device: device, now: stamp.addingTimeInterval(-60)) == "1793329200000-0002-\(device)", "a clock set back never goes backwards")
+    #expect(try HLC.next(after: "1793329200000-ffff-\(device)", device: device, now: stamp) == "1793329200001-0000-\(device)")
+    #expect(try HLC.next(after: second, device: device, now: stamp.addingTimeInterval(1)) == "1793329201000-0000-\(device)")
+    // An unreadable previous clock is refused, never replaced by the wall clock, which could go backwards.
+    for bad in ["garbage", "1793329200000-000A-\(device)", "1793329200000-+00a-\(device)", "+793329200000-0000-\(device)", "1793329200000-0000-"] {
+        #expect(HLC.parse(bad) == nil, "\(bad)")
+        #expect(throws: LekonError.self) { try HLC.next(after: bad, device: device, now: stamp) }
+    }
     let store = try fresh()
     _ = try store.capture(Capture(title: "one"))
     let state = try store.pool.read { try Row.fetchOne($0, sql: "SELECT * FROM sync_state")! }
@@ -226,7 +253,7 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     try old.close()
     let store = try fresh(url)
     #expect(try store.pool.read(dump) == before)
-    #expect(try store.pool.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier") } == ["v1", "v2", "v3", "v4", "v5"])
+    #expect(try store.pool.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier") } == ["v1", "v2", "v3", "v4", "v5", "v6"])
     #expect(try clocks(store).isEmpty, "first sign-in marks existing rows, not the migration")
     #expect(try store.pool.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
     #expect(try store.show("t1").task.tags == ["c1", "c2"])
@@ -250,9 +277,9 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     let url = databaseURL()
     let store = try fresh(url)
     _ = try store.capture(Capture(title: "kept"))
-    let olderBuild = Set(LekonStore.migrator().migrations.filter { $0 != "v5" })
+    let olderBuild = Set(LekonStore.migrator().migrations.filter { $0 <= "v4" })
     let error = #expect(throws: NewerSchemaError.self) { try store.pool.read { try LekonStore.refuseNewerSchema($0, known: olderBuild) } }
-    #expect(error?.unknownMigrations == ["v5"])
+    #expect(error?.unknownMigrations == ["v5", "v6"])
 }
 
 @Test func carryOverMarksOnlyTheCommitmentsItCreates() throws {
