@@ -183,7 +183,12 @@ private func isQuestion(_ body: ProposalBody) -> Bool { if case .question = body
 private final class Clock: @unchecked Sendable { var now = stamp }
 private func dbURL() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite") }
 private func states(_ store: LekonStore, _ task: String) throws -> [ProposalState] { try store.proposalHistory(forTask: task).map(\.state) }
-private func raw(_ url: URL, _ sql: String, _ arguments: StatementArguments = []) throws { try DatabaseQueue(path: url.path).write { try $0.execute(sql: sql, arguments: arguments) } }
+/// A raw connection stands in for another writer, so it registers the sync clock like every connection that writes the store.
+private func raw(_ url: URL, _ sql: String, _ arguments: StatementArguments = []) throws {
+    var config = Configuration()
+    config.prepareDatabase { $0.add(function: SyncBookkeeping.clockFunction(now: { Date() })) }
+    try DatabaseQueue(path: url.path, configuration: config).write { try $0.execute(sql: sql, arguments: arguments) }
+}
 private func json(_ fields: String) -> String { #"{"kind":"clarify","title":"Call","disposition":"next_action"\#(fields.isEmpty ? "" : "," + fields)}"# }
 
 // 1

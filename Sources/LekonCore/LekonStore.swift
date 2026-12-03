@@ -40,7 +40,16 @@ public final class LekonStore: @unchecked Sendable {
         var config = Configuration()
         config.busyMode = .timeout(10)
         config.foreignKeysEnabled = true
+        let clock = SyncBookkeeping.clockFunction(now: now)
+        config.prepareDatabase { $0.add(function: clock) }
         pool = try DatabasePool(path: databaseURL.path, configuration: config)
+        let migrator = Self.migrator()
+        knownMigrations = Set(migrator.migrations)
+        // Checked before migrating, so an older build never adds its own migrations on top of a newer schema. The caller holds the startup lock.
+        try pool.read { [knownMigrations] in try Self.refuseNewerSchema($0, known: knownMigrations) }
+        try migrator.migrate(pool)
+    }
+    static func migrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1") { db in
             try db.execute(sql: """
@@ -77,12 +86,10 @@ public final class LekonStore: @unchecked Sendable {
         migrator.registerMigration("v4") { db in
             try db.execute(sql: "CREATE INDEX proposals_task ON proposals(task_id, state)")
         }
-        knownMigrations = Set(migrator.migrations)
-        // Checked before migrating, so an older build never adds its own migrations on top of a newer schema. The caller holds the startup lock.
-        try pool.read { [knownMigrations] in try Self.refuseNewerSchema($0, known: knownMigrations) }
-        try migrator.migrate(pool)
+        migrator.registerMigration("v5") { try SyncBookkeeping.migrate($0) }
+        return migrator
     }
-    private static func refuseNewerSchema(_ db: Database, known: Set<String>) throws {
+    static func refuseNewerSchema(_ db: Database, known: Set<String>) throws {
         guard try db.tableExists("grdb_migrations") else { return }
         let unknown = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations").filter { !known.contains($0) }.sorted()
         guard unknown.isEmpty else { throw NewerSchemaError(unknownMigrations: unknown) }
@@ -118,8 +125,10 @@ public final class LekonStore: @unchecked Sendable {
             INSERT INTO tasks(id,title,notes,status,project,due_day,due_at,due_timezone,waiting_on,waiting_since,estimate_minutes,source,created_at,updated_at,completed_at,dropped_at,merged_into)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,notes=excluded.notes,status=excluded.status,project=excluded.project,due_day=excluded.due_day,due_at=excluded.due_at,due_timezone=excluded.due_timezone,waiting_on=excluded.waiting_on,waiting_since=excluded.waiting_since,estimate_minutes=excluded.estimate_minutes,updated_at=excluded.updated_at,completed_at=excluded.completed_at,dropped_at=excluded.dropped_at,merged_into=excluded.merged_into
             """, arguments: [task.id,task.title,task.notes,task.status.rawValue,task.project,task.due?.day,task.due?.instant?.timeIntervalSince1970,task.due?.timeZone,task.waitingOn,task.waitingSince?.timeIntervalSince1970,task.estimateMinutes,task.source,task.createdAt.timeIntervalSince1970,task.updatedAt.timeIntervalSince1970,task.completedAt?.timeIntervalSince1970,task.droppedAt?.timeIntervalSince1970,task.mergedInto])
-        try db.execute(sql: "DELETE FROM task_contexts WHERE task_id = ?", arguments: [task.id])
-        for tag in Set(task.tags) { try db.execute(sql: "INSERT INTO task_contexts VALUES (?,?)", arguments: [task.id,tag]) }
+        // Only the difference is written, so an edit that keeps the tags leaves their sync clocks alone.
+        let stored = Set(try String.fetchAll(db, sql: "SELECT context_id FROM task_contexts WHERE task_id = ?", arguments: [task.id])), wanted = Set(task.tags)
+        for tag in stored.subtracting(wanted).sorted() { try db.execute(sql: "DELETE FROM task_contexts WHERE task_id = ? AND context_id = ?", arguments: [task.id,tag]) }
+        for tag in wanted.subtracting(stored).sorted() { try db.execute(sql: "INSERT INTO task_contexts VALUES (?,?)", arguments: [task.id,tag]) }
         try db.execute(sql: "UPDATE proposals SET state = 'stale' WHERE task_id = ? AND state = 'pending' AND (? != 'inbox' OR task_updated_at != ?)", arguments: [task.id,task.status.rawValue,task.updatedAt.timeIntervalSince1970])
     }
     private func resolveProject(_ db: Database, _ selection: ProjectSelection) throws -> String {
@@ -353,6 +362,8 @@ public final class LekonStore: @unchecked Sendable {
         try write { db in
             let value = Context(id:id ?? UUID().uuidString.lowercased(),label:try text(label,field:"Context label"),archived:false)
             if id != nil { guard try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM contexts WHERE id = ?)",arguments:[value.id]) == true else { throw LekonError("Context not found.") } }
+            // The index only keeps active labels unique, so that sync can apply an archived duplicate. Saving still refuses any label in use, archived included.
+            guard try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM contexts WHERE label = ? AND id != ?)",arguments:[value.label,value.id]) == false else { throw LekonError("A context named “\(value.label)” already exists, possibly archived. Choose another label.") }
             try db.execute(sql:"INSERT INTO contexts(id,label) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label",arguments:[value.id,value.label]); return value
         }
     }

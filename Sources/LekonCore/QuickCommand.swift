@@ -169,9 +169,13 @@ extension LekonStore {
             }
             for task in undo.tasksBefore {
                 try persist(db, task)
-                try db.execute(sql: "DELETE FROM commitments WHERE task_id = ?", arguments: [task.id])
-                for row in undo.commitmentsBefore[task.id] ?? [] {
-                    try db.execute(sql: "INSERT INTO commitments(task_id,local_day,time_zone,committed_at,withdrawn_at,completed_at) VALUES (?,?,?,?,?,?)", arguments: [row.taskId, row.localDay, row.timeZone, row.committedAt.timeIntervalSince1970, row.withdrawnAt?.timeIntervalSince1970, row.completedAt?.timeIntervalSince1970])
+                // Only the rows that differ are written back, so commitments the plan left alone keep their sync clocks.
+                let before = undo.commitmentsBefore[task.id] ?? [], current = try CommandRun.commitments(db, task.id)
+                for row in current where !before.contains(where: { $0.localDay == row.localDay }) {
+                    try db.execute(sql: "DELETE FROM commitments WHERE task_id = ? AND local_day = ?", arguments: [row.taskId, row.localDay])
+                }
+                for row in before where !current.contains(row) {
+                    try db.execute(sql: "INSERT INTO commitments(task_id,local_day,time_zone,committed_at,withdrawn_at,completed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(task_id,local_day) DO UPDATE SET time_zone=excluded.time_zone,committed_at=excluded.committed_at,withdrawn_at=excluded.withdrawn_at,completed_at=excluded.completed_at", arguments: [row.taskId, row.localDay, row.timeZone, row.committedAt.timeIntervalSince1970, row.withdrawnAt?.timeIntervalSince1970, row.completedAt?.timeIntervalSince1970])
                 }
             }
             for id in undo.createdTasks {
