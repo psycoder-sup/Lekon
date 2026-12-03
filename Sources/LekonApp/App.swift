@@ -336,12 +336,15 @@ final class AppModel: ObservableObject {
         do {
             try database().carryOverToToday()
             carriedOverDay = day
+            if error?.hasPrefix(Self.carryOverFailure) == true { error = nil }
             return true
         } catch {
-            self.error = "Could not carry unfinished tasks over to today. \(error.localizedDescription)"
+            self.error = "\(Self.carryOverFailure) \(error.localizedDescription)"
             return false
         }
     }
+
+    private static let carryOverFailure = "Could not carry unfinished tasks over to today."
 
     /// Midnight, a time zone change and wake from sleep refresh Today at once rather than on the next poll, so carried tasks appear when the day turns.
     func watchDayChanges() {
