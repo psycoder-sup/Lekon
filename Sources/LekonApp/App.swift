@@ -92,7 +92,7 @@ struct LekonApplication: App {
                     #endif
                 }
         }
-        Settings { SuggestionsSettingsView(runtime: model.suggestions, displays: displays) }
+        Settings { SuggestionsSettingsView(runtime: model.suggestions, displays: displays, account: model.account) }
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updates.check() }
@@ -182,6 +182,12 @@ final class AppModel: ObservableObject {
         return runtime
     }()
     private var suggestionsStarted = false
+    /// Settings → Account. Sign-out's "Remove from this Mac" empties the store, so the windows reload after it.
+    private(set) lazy var account: AccountModel = {
+        let account = AccountModel.live(store: { [unowned self] in try self.database() })
+        account.didChangeStore = { [weak self] in self?.reload() }
+        return account
+    }()
     private let now: @Sendable () -> Date
     private let timeZone: TimeZone
     /// The local day carry-over last ran for. Day change, wake and launch all reach `carryOver()`, which runs at most once a day.

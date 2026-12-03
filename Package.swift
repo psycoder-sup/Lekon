@@ -21,6 +21,7 @@ let package = Package(
         // The iPhone app's view models (iOS/), kept here so `swift test` covers them on the Mac too.
         .library(name: "LekonMobile", targets: ["LekonMobile"]),
         .library(name: "LekonSync", targets: ["LekonSync"]),
+        .library(name: "LekonAccount", targets: ["LekonAccount"]),
         .executable(name: "LekonMCP", targets: ["LekonMCP"]),
         .executable(name: "LekonApp", targets: ["LekonApp"]),
         .executable(name: "LekonAgentProbe", targets: ["LekonAgentProbe"]),
@@ -36,11 +37,13 @@ let package = Package(
         .target(name: "LekonMobile", dependencies: ["LekonCore"]),
         // Sync without the network (docs/design/sync.md, phase 2). Builds for iOS too, for the iPhone app.
         .target(name: "LekonSync", dependencies: ["LekonCore", .product(name: "GRDB", package: "GRDB.swift")]),
+        // The sync account (docs/design/sync.md, phase 4): Supabase Auth over plain HTTP and the session in the Keychain. Builds for iOS too.
+        .target(name: "LekonAccount"),
         .target(name: "LekonAgent", dependencies: ["LekonCore"], resources: [.copy("AgentManifest.json")]),
         .executableTarget(name: "LekonMCP", dependencies: ["LekonCore", .product(name: "MCP", package: "swift-sdk"), .product(name: "Logging", package: "swift-log")]),
         .executableTarget(
             name: "LekonApp",
-            dependencies: ["LekonCore", "LekonAgent", .product(name: "Sparkle", package: "Sparkle")] + (hasE2EKit ? [.product(name: "E2EBridge", package: "macos-e2e-kit")] : []),
+            dependencies: ["LekonCore", "LekonAgent", "LekonAccount", "LekonSync", .product(name: "Sparkle", package: "Sparkle")] + (hasE2EKit ? [.product(name: "E2EBridge", package: "macos-e2e-kit")] : []),
             // Sparkle ships as a framework, which the app bundle keeps in Contents/Frameworks.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
@@ -48,7 +51,8 @@ let package = Package(
         .testTarget(name: "LekonCoreTests", dependencies: ["LekonCore"]),
         .testTarget(name: "LekonMobileTests", dependencies: ["LekonMobile", "LekonCore"]),
         .testTarget(name: "LekonSyncTests", dependencies: ["LekonSync", "LekonCore", .product(name: "GRDB", package: "GRDB.swift")]),
+        .testTarget(name: "LekonAccountTests", dependencies: ["LekonAccount"]),
         .testTarget(name: "LekonAgentTests", dependencies: ["LekonAgent", "LekonCore", "LekonAgentProbe"]),
-        .testTarget(name: "LekonAppTests", dependencies: ["LekonApp", "LekonAgent", "LekonCore"]),
+        .testTarget(name: "LekonAppTests", dependencies: ["LekonApp", "LekonAgent", "LekonCore", "LekonAccount", "LekonSync"]),
     ]
 )

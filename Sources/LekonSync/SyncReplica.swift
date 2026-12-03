@@ -110,6 +110,46 @@ public final class SyncReplica: Sendable {
         }
     }
 
+    /// The account this file belongs to, set by first sign-in (phase 5); nil while the file is local-only.
+    public func accountId() throws -> String? {
+        try store.syncRead { try String.fetchOne($0, sql: "SELECT account_id FROM sync_state WHERE id = 1") }
+    }
+
+    /// Sign-out, "Keep a copy on this Mac" (sync.md §4): the file no longer belongs to an account, so the Mac is local-only and the next sign-in
+    /// is a first sign-in. The tasks and their clocks stay; the pull cursor and any staged pull belonged to the account and go.
+    public func detach() throws {
+        try store.syncWrite { db in
+            try db.execute(sql: "UPDATE sync_state SET account_id = NULL, cursor = 0 WHERE id = 1")
+            try db.execute(sql: "DELETE FROM sync_incoming")
+        }
+    }
+
+    /// Sign-out, "Remove from this Mac" (sync.md §4): writes a full backup beside the database first, and only then empties the store and its
+    /// sync bookkeeping in one transaction, with `applying = 1` so the deletes leave no tombstones to push. The file gets a fresh device id, as at
+    /// first sign-in. Returns the backup; if the backup fails nothing is removed.
+    @discardableResult public func removeLocalData(backupName: String = SyncReplica.backupName(reason: "sign-out", at: Date())) throws -> URL {
+        let backup = store.syncDatabaseURL.deletingLastPathComponent().appendingPathComponent(backupName)
+        try store.syncBackup(to: backup)
+        try store.syncWrite { db in
+            try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
+            try db.execute(sql: "UPDATE sync_state SET applying = 1 WHERE id = 1")
+            for table in ["task_contexts", "commitments", "proposals", "capture_requests", "tasks", "projects", "contexts", "sync_clocks", "sync_incoming", "sync_tombstones"] {
+                try db.execute(sql: "DELETE FROM \(table)")
+            }
+            try db.execute(sql: "UPDATE sync_state SET applying = 0, account_id = NULL, cursor = 0, device_id = ? WHERE id = 1", arguments: [UUID().uuidString.lowercased()])
+        }
+        return backup
+    }
+
+    /// `Lekon-before-<reason>-<UTC date and time>.sqlite`, the name sync.md §5 gives the first sign-in backup, with the time so two never clash.
+    public static func backupName(reason: String, at date: Date) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyy-MM-dd-HHmmss"
+        return "Lekon-before-\(reason)-\(format.string(from: date)).sqlite"
+    }
+
     /// How long the server keeps a tombstone before its purge job removes it (docs/design/sync.md §6).
     public static let tombstoneHorizon: TimeInterval = 180 * 24 * 60 * 60
 
