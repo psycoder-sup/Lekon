@@ -509,10 +509,8 @@ through `LekonStore`, by way of the `LekonMobile` view models.
   (owner, 2026-12-03). When the phone loads Today it commits the unfinished
   next actions from the last day with any commitment, through
   `LekonStore.carryOverToToday()`, in one transaction, and marks them "Carried
-  since". A task the user already removed from today is not put back. This
-  amends 0004's nightly expiry for the phone only: the Mac still lets
-  commitments lapse and offers them in its morning window, where the user adds
-  them back one by one. Aligning the Mac is a separate change.
+  since". A task the user already removed from today is not put back. The Mac
+  follows the same rule; 0004's amendment states it for both apps.
 - No AI. Suggestions and quick capture commands (0010, 0011) run the user's own
   `claude` or `codex` binary, which cannot run on an iPhone. Once sync exists,
   the Mac can make proposals for inbox items captured on the phone, and the

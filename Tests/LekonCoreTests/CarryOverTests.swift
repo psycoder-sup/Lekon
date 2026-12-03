@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import GRDB
 @testable import LekonCore
 
 /// Decision 0004 as amended: unfinished commitments carry over to the next day's Today on their own.
@@ -14,7 +15,7 @@ import Testing
         return try LekonStore.open(databaseURL: url, origin: "tests", now: { stamp }, timeZone: zone ?? seoul)
     }
     private func nextAction(_ store: LekonStore, _ title: String) throws -> LekonTask {
-        try store.clarify(try store.capture(Capture(title: title)).id, as: Clarification(disposition: .nextAction))
+        try store.clarify(try store.capture(Capture(title: title)).id, as: Clarification(disposition: .nextAction, duplicates: .allow))
     }
     private func committedIds(_ store: LekonStore) throws -> Set<String> { Set(try store.today().committed.map(\.id)) }
 
@@ -94,5 +95,29 @@ import Testing
         #expect(try store(day: 0, at: "15:00:00", zone: losAngeles).carryOverToToday().isEmpty)
         #expect(try store(day: 0, at: "15:00:00").carryOverToToday().map(\.id) == [task.id])
         #expect(try store(day: 0, at: "15:00:00").show(task.id).commitments.map(\.localDay) == ["2026-11-02", "2026-11-03"])
+    }
+
+    /// The app and the MCP helper are separate processes with their own connections. Each carry runs in an IMMEDIATE transaction under the store's busy timeout,
+    /// so the second waits for the first, sees its rows in `touched`, and commits nothing.
+    @Test func twoProcessesCarryingAtOnceCommitEachTaskOnce() async throws {
+        let monday = try store(day: 0)
+        let words = ["Plumber", "Invoice", "Passport", "Bakery", "Dentist", "Garage", "Insurance", "Lease", "Taxes", "Visa", "Laptop", "Garden", "Gym", "Library", "Bank", "Florist", "Mechanic", "Tailor", "Vet", "Pharmacy"]
+        let tasks = try words.map { try nextAction(monday, "Call the \($0.lowercased())") }
+        for task in tasks { _ = try monday.commitToday(task.id) }
+        let app = try store(day: 1), helper = try store(day: 1)
+        async let fromApp = Task.detached { try app.carryOverToToday().map(\.id) }.value
+        async let fromHelper = Task.detached { try helper.carryOverToToday().map(\.id) }.value
+        let (a, b) = try await (fromApp, fromHelper)
+        #expect(a.count + b.count == tasks.count, "every task is committed by exactly one of them")
+        #expect(Set(a + b) == Set(tasks.map(\.id)))
+        let rows = try await app.pool.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM commitments WHERE local_day = '2026-11-03'")!
+        }
+        #expect(rows == tasks.count)
+        // Both stamp sync clocks through LekonStore's own connection: every new row has its three groups, dirty for the next push.
+        let stamped = try await app.pool.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sync_clocks WHERE tbl = 'commitments' AND row_id LIKE '%|2026-11-03' AND dirty = 1")!
+        }
+        #expect(stamped == tasks.count * 3)
     }
 }
