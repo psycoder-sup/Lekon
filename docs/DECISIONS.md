@@ -408,8 +408,13 @@ open to anyone, and Row Level Security keeps every user's rows apart.
   writes from the MCP helper sync too.
 - Only the app process talks to Supabase. The MCP helper and the agent get no
   network access and never see the session. The session lives in the Keychain,
-  never in SQLite (0006). The app ships the publishable key only, never the
-  service role key.
+  never in SQLite (0006).
+- **Open source and secrets.** Sync code, SQL migrations, RLS policies and
+  entitlement checks are public in this repository. Secrets never are: the
+  service role key, database password, Turnstile secret, payment keys and
+  backup credentials live in Supabase secrets or the owner's Keychain. The
+  project URL and publishable key are not committed either; only official
+  release builds get them, so a build from source runs local-only.
 - Accounts are email and password behind a Cloudflare Turnstile CAPTCHA, with
   Confirm email off, so no auth email is sent and no SMTP provider is needed
   yet. Password reset by email waits for one; until then a signed-in device
@@ -426,8 +431,17 @@ open to anyone, and Row Level Security keeps every user's rows apart.
   There is no per-user quota, and inactive accounts are never deleted
   automatically.
 - A privacy policy and terms on `psycoder.dev/lekon/`, with a dedicated
-  contact email the owner has chosen, for deletion requests and abuse
-  reports.
+  contact email that appears only on those live pages, never in this
+  repository.
+- **Beta now, Lekon Pro later.** Sync launches as a free beta, labelled beta
+  in the app and the policy. Later it becomes a feature of a paid Lekon Pro
+  subscription, and the local app stays free. A per-user `entitlements` row,
+  written only by the server, is enforced in RLS and in `sync_push` and
+  `sync_pull` from the first release. When the beta ends or a subscription
+  lapses, pushes stop, pulls stay open for 30 days, server data is kept, and
+  every device keeps working locally. Payments are decided later: App Store
+  in-app purchase on iPhone, and a merchant of record (Paddle recommended) on
+  the Mac and Windows.
 - Proposals stay per device, and Suggestions runs on one Mac per account.
 - **Amends 0002.** The protocol is plain JSON over HTTPS so the Windows (Tauri)
   client can implement it from the shared test vectors.
@@ -446,6 +460,8 @@ one Mac; sign-out asks and keeps a copy by default; newest notes edit wins;
 free plan first; the CAPTCHA, privacy and terms pages on `psycoder.dev`; no
 automatic deletion of inactive accounts; no per-user quota; a new password can
 be set on a signed-in Mac after its login check; older accounts confirm their
-email without blocking. **Still open before acceptance:** how the owner
-notices one account filling the database, and putting the contact address in
-(design, open questions N7 and N8).
+email without blocking; the open-source and secrets policy; the contact email
+only on the live pages; sync as a beta, later a paid Lekon Pro feature.
+**Still open before acceptance:** storage watching during the beta, what beta
+users get when Pro starts, server data after a lapse, the payment provider,
+and price (design, open questions N7 and B1 to B4).
