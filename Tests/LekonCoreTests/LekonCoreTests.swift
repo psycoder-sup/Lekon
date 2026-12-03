@@ -343,3 +343,34 @@ private func seoulDay(_ offset: Int) -> Date { instant("2026-11-30T00:00:00Z").a
     #expect(try tuesday.carryOverToToday().isEmpty)
     #expect(try tuesday.today().committed.map(\.id) == [open.id])
 }
+/// A clock that turns over to `after` once it has been read `reads` times after being armed, to put midnight inside one store call.
+private final class MidnightClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false, calls = 0
+    let before: Date, after: Date, reads: Int
+    init(before: Date, after: Date, reads: Int) { self.before = before; self.after = after; self.reads = reads }
+    func arm() { lock.lock(); armed = true; calls = 0; lock.unlock() }
+    func now() -> Date {
+        lock.lock(); defer { lock.unlock() }
+        guard armed else { return before }
+        calls += 1
+        return calls <= reads ? before : after
+    }
+}
+@Test(arguments: [1, 2, 3, 4]) func carryOverAcrossMidnightCommitsEveryTaskToOneDay(reads: Int) throws {
+    let utc = TimeZone(secondsFromGMT: 0)!
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-tests-\(UUID().uuidString)/db.sqlite")
+    let sunday = try LekonStore.open(databaseURL: url, origin: "tests", now: { instant("2026-11-01T12:00:00Z") }, timeZone: utc)
+    let tasks = try ["one", "two", "three"].map { try sunday.clarify(try sunday.capture(Capture(title: $0)).id, as: Clarification(disposition: .nextAction)) }
+    for task in tasks { _ = try sunday.commitToday(task.id) }
+    // The carry starts at Monday 23:59:59 and the clock passes midnight after `reads` reads, partway through the transaction.
+    let clock = MidnightClock(before: instant("2026-11-02T23:59:59Z"), after: instant("2026-11-03T00:00:01Z"), reads: reads)
+    let crossing = try LekonStore.open(databaseURL: url, origin: "tests", now: { clock.now() }, timeZone: utc)
+    clock.arm()
+    #expect(try crossing.carryOverToToday().count == 3)
+    let days = try tasks.map { task in try crossing.show(task.id).commitments.map(\.localDay).filter { $0 > "2026-11-01" } }
+    #expect(days == Array(repeating: ["2026-11-02"], count: 3))
+    // Wednesday still carries all three: none fell out of the chain.
+    let wednesday = try LekonStore.open(databaseURL: url, origin: "tests", now: { instant("2026-11-04T09:00:00Z") }, timeZone: utc)
+    #expect(Set(try wednesday.carryOverToToday().map(\.id)) == Set(tasks.map(\.id)))
+}

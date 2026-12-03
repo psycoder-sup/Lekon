@@ -257,10 +257,11 @@ public final class LekonStore: @unchecked Sendable {
         try recordCompletion(db,id,stamp); try persist(db,result); return result
     }
     public func commitToday(_ id: String) throws -> LekonTask { try write { try applyCommitToday($0, id) } }
-    func applyCommitToday(_ db: Database, _ id: String) throws -> LekonTask {
+    func applyCommitToday(_ db: Database, _ id: String) throws -> LekonTask { try applyCommitToday(db, id, at: now()) }
+    /// Commits to the local day of `stamp`, so a caller committing several tasks in one transaction can pin them all to one day.
+    private func applyCommitToday(_ db: Database, _ id: String, at stamp: Date) throws -> LekonTask {
         let result = try load(db,id)
         guard result.status == .nextAction else { throw LekonError("Only next_action tasks can be committed to today. Clarify or update it first.") }
-        let stamp = now()
         try db.execute(sql: "INSERT INTO commitments(task_id,local_day,time_zone,committed_at) VALUES (?,?,?,?) ON CONFLICT(task_id,local_day) DO UPDATE SET withdrawn_at = NULL", arguments: [id,dates.day(stamp),dates.timeZone.identifier,stamp.timeIntervalSince1970])
         return result
     }
@@ -291,10 +292,10 @@ public final class LekonStore: @unchecked Sendable {
     /// Next actions left unfinished on the last day before today with any commitment, so a weekend away does not lose Friday's list.
     /// A day the task was withdrawn or completed, or a commitment day it sat out, breaks its run. Tasks already committed today stay in the list, so a caller can show them as added.
     public func carried() throws -> [CarriedTask] {
-        try pool.read { try carriedTasks($0) }
-    }
-    private func carriedTasks(_ db: Database) throws -> [CarriedTask] {
         let today = dates.day(now())
+        return try pool.read { try carriedTasks($0, today: today) }
+    }
+    private func carriedTasks(_ db: Database, today: String) throws -> [CarriedTask] {
         let past = try commitments(db).filter { $0.localDay < today }
         // Every past commitment day counts, withdrawn ones included, so a day the user withdrew a task still breaks that task's run.
         let days = Array(Set(past.map(\.localDay))).sorted()
@@ -314,9 +315,11 @@ public final class LekonStore: @unchecked Sendable {
     /// The Mac app does not call this: its morning window offers carried tasks and commits only the ones the user adds.
     @discardableResult public func carryOverToToday() throws -> [LekonTask] {
         try write { db in
-            let today = dates.day(now())
+            // One clock read for the whole transaction: a carry that runs across midnight must choose, skip and commit against the same day,
+            // or tasks committed to two different days would break the carry chain the next time.
+            let stamp = now(), today = dates.day(stamp)
             let touched = Set(try String.fetchAll(db, sql: "SELECT task_id FROM commitments WHERE local_day = ?", arguments: [today]))
-            return try carriedTasks(db).filter { !touched.contains($0.task.id) }.map { try applyCommitToday(db, $0.task.id) }
+            return try carriedTasks(db, today: today).filter { !touched.contains($0.task.id) }.map { try applyCommitToday(db, $0.task.id, at: stamp) }
         }
     }
     private struct Cursor: Codable { var version: Int; var last: Int64; var upper: Int64; var query: String }
