@@ -12,7 +12,7 @@ reaches Lekon. Thirteen tools and two resources.
 turn, and clients degrade past roughly twenty. Prefer one tool with a clear
 verb over three variations.
 
-**Tool descriptions carry the GTD method.** The model's behaviour comes from
+**Tool descriptions carry the method.** The model's behaviour comes from
 what the description says, not from documentation it never reads. A description
 that explains *when* a bucket is correct is doing the real work.
 
@@ -119,7 +119,7 @@ instead of making the assistant assemble it from three `list` calls and get the
 rules wrong.
 
 **`list(status?, project?, tag?, due_before?, limit?, cursor?)`**
-The GTD lists. Defaults to all active buckets. Pages with a cursor.
+The task lists. Defaults to all active buckets. Pages with a cursor.
 
 **`show(id)`**
 One task, every field, including its commitment history.
@@ -130,7 +130,7 @@ browsing by bucket.
 
 **`review()`**
 The weekly review payload in one call: projects with no next action (stalled —
-the most common way a GTD system dies quietly), waiting-for items older than a
+the most common way a todo system dies quietly), waiting-for items older than a
 threshold, someday items not looked at in weeks, and commitment stats (how many
 committed vs finished, which tasks keep getting re-committed). This is what
 makes a guided review possible in chat with no UI.

@@ -315,7 +315,7 @@ struct GlanceView: View {
         .padding(.horizontal, 8).padding(.bottom, 4)
     }
 
-    // MARK: GTD lists
+    // MARK: Task lists
 
     private var tiles: some View {
         let counts = glance.counts

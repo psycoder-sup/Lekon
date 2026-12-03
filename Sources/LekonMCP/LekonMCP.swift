@@ -9,7 +9,7 @@ struct LekonMCP {
             let adapter = LekonAdapter()
             let server = Server(
                 name: "Lekon", version: EnclosingBundle.current?.version ?? "0.0.0-dev",
-                instructions: "Lekon stores the user's GTD system. Capture freely into inbox, clarify deliberately, and commit to today only with the user's explicit intention. Read lekon://projects and lekon://contexts before assigning projects or tags. Dates are resolved by Lekon in the user's local timezone.",
+                instructions: "Lekon is the user's todo manager. Capture freely into inbox, clarify deliberately, and commit to today only with the user's explicit intention. Read lekon://projects and lekon://contexts before assigning projects or tags. Dates are resolved by Lekon in the user's local timezone.",
                 capabilities: .init(resources: .init(), tools: .init()),
                 configuration: .strict
             )

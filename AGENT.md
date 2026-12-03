@@ -6,8 +6,8 @@ Guidance for coding agents (and humans) working in this repository.
 
 ## Project overview
 
-**Lekon** — a GTD todo app for macOS whose AI surface is an MCP server, so the
-user drives it with the assistant they already pay for. Capture lands in an
+**Lekon** — a todo management app for macOS that works with your own AI agent
+(Claude Code, Codex, Claude Desktop) through an MCP server. Capture lands in an
 inbox; clarifying happens in the user's own Claude (or by hand); the Mac
 answers "what do I do today".
 
