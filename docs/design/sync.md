@@ -1,9 +1,10 @@
 # Sync with Supabase — design
 
-> Status: **proposed**. Phases 1 to 3 of §10 (local bookkeeping, migrations
-> `v5` to `v7`; the `LekonSync` module with no network; the `supabase/`
-> server folder, tested on the local stack only) are built; nothing else is. The decision it asks
-> for is [DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person-proposed).
+> Status: **accepted** ([DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person)).
+> Phases 1 to 4 of §10 (local bookkeeping, migrations `v5` to `v7`; the
+> `LekonSync` module with no network; the `supabase/` server folder, tested on
+> the local stack only; Settings → Account with the `LekonAccount` module) are
+> built; nothing else is.
 > Written 2026-12-03 from the code at `67153af` (release 0.2.5), and revised
 > the same day with the owner's answers to the first open questions (see
 > "Decided by the owner" at the end).
@@ -545,6 +546,68 @@ stack.
     hosted API gateway's own request body limit, before PostgREST reads it;
     the owner checks that limit when setting up the project (supabase/README.md).
 
+### Details settled when phase 4 was built (2026-12-03)
+
+Settled while Settings → Account was written; items 1 and 3 were chosen for
+the owner by the coordinator of this work.
+
+1. **No `supabase-swift`.** A small module of Lekon's own, `LekonAccount`,
+   talks to Supabase Auth over `URLSession`: sign-up, password sign-in, the
+   refresh grant, `PUT /user` for a new password, and `logout?scope=local`,
+   plus the `id_token` grant the iPhone app will use for Sign in with Apple.
+   It adds no dependency (the Swift SDK would bring about six packages for
+   plain HTTP; phase 5's `sync_push` and `sync_pull` are plain POSTs too). It
+   builds for iOS, so the iPhone app signs in with the same code. Its errors
+   are typed (`AccountError`), so phase 5 can react to each one.
+2. **Refresh.** Supabase rotates the refresh token on each use. Only one
+   refresh runs at a time; a second caller waits for its result instead of
+   spending the token again. A refresh refused as used, revoked or expired
+   (`refresh_token_already_used`, `refresh_token_not_found`,
+   `session_expired`, or any 4xx from the grant) ends the session: it is
+   removed from the Keychain and the state becomes signed out. A refresh that
+   fails offline keeps the session. A stored session is shown as signed in at
+   launch without any call; it is refreshed only when a call needs it.
+3. **The CAPTCHA on the local stack.** The local stack runs with CAPTCHA off.
+   A **debug** build whose project URL is strictly loopback (`127.0.0.1`,
+   `::1` or `localhost`) skips the Turnstile sheet; the skip is compiled only
+   into debug builds, and a release build, or any other host, always shows
+   the check. Debug builds may use plain `http` only to a loopback host.
+4. **Configuration.** An official release reads `LekonSupabaseURL` and
+   `LekonSupabasePublishableKey` from its `Info.plist` (written by
+   `scripts/release.sh` in phase 6). A debug build reads
+   `LEKON_SUPABASE_URL` and `LEKON_SUPABASE_ANON_KEY` from the environment
+   first. With neither, Settings → Account says "Sync is available in
+   official Lekon releases.", the app reads no Keychain item and makes no
+   network call.
+5. **The Keychain item** is a generic password, not synchronizable, under the
+   service `<bundle id>.sync-session` (plus `.e2e.<instance>` for an e2e
+   instance) with the project URL as the account, so a debug build on the
+   local stack never touches a release build's session. On the Mac it lives in
+   the login keychain, which never syncs to iCloud: the data protection
+   keychain needs a provisioning-profile entitlement that ad hoc and
+   Developer ID builds lack. On the iPhone it is
+   `AfterFirstUnlockThisDeviceOnly`.
+6. **Create account** needs the privacy notice (§8) and the two points above
+   accepted with one checkbox, a password of at least 10 characters with
+   letters and digits, and the password typed twice. The form is checked
+   before the CAPTCHA, and the notice is checked again in `LekonAccount`
+   before anything is sent.
+7. **Sign-out** signs out first (revoking this session when the server can be
+   reached; the Keychain item is removed either way), then: **Keep a copy**
+   clears `account_id`, the pull cursor and any staged pull, and keeps every
+   row and dirty clock for the next first sign-in; **Remove** writes
+   `Lekon-before-sign-out-<UTC date and time>.sqlite` (`VACUUM INTO`, mode
+   `0600`) beside the database, and only if that succeeds empties the synced
+   tables, proposals, the capture journal and the sync bookkeeping in one
+   transaction with `applying = 1` (no tombstones to push), with a fresh
+   `device_id`. Until phase 5 sets `account_id` at first sign-in, Keep changes
+   nothing.
+8. **Settings → Account** is a tab of Settings titled "Account", with the
+   section "Sync (beta)". Signed in, it says that syncing starts in a coming
+   update, because the sync loop is phase 5. The privacy notice and the
+   privacy and terms links show in every configured state. Account deletion
+   arrives with its Edge Function in phase 6.
+
 ## 4. Accounts and sign-in
 
 Owner's decisions (2026-12-03): sign-up is **open to anyone, behind a
@@ -587,7 +650,8 @@ contact: anyone can register any address, and an existing address answers
 "already registered". Both are accepted for now and fixed when email
 confirmation arrives with SMTP.
 
-The app never stores the password. The `supabase-swift` Auth module stores the
+The app never stores the password. Lekon's own `LekonAccount` module (not
+`supabase-swift`; see "Details settled when phase 4 was built") stores the
 session (access and refresh token) in the Keychain, this device only, and
 refreshes it. Only the app process signs in and talks to the network. The MCP
 helper never reads the Keychain item and never opens a connection: sync is the
@@ -785,17 +849,20 @@ later.
 The owner's site is the repository `psycoder-sup/psycoder-home`: Astro, built
 to `dist/` and served as static assets by Cloudflare Workers Builds on every
 merge to its main branch (`wrangler.jsonc`, `site: 'https://psycoder.dev'`).
-That repository is **not** changed by this PR; a later phase (§10, phase 4)
-opens a PR there with:
+Phase 4 opened a PR there (`psycoder-sup/psycoder-home#6`) with:
 
-- `public/lekon/turnstile.html` → `https://psycoder.dev/lekon/turnstile.html`.
+- `public/lekon/turnstile.html`, served at `https://psycoder.dev/lekon/turnstile`
+  (Workers static assets redirect the `.html` address there with a 307, so the
+  app loads and checks the address without `.html`).
   Plain HTML, not an Astro page, so it carries none of the site's layout or any
   other script. It loads only `https://challenges.cloudflare.com/turnstile/v0/api.js`,
   renders the widget with Lekon's site key, and on success calls
   `window.webkit.messageHandlers.lekonTurnstile.postMessage({token})`; on
-  error or expiry it posts `{error}` so the app can retry. Outside the app
+  failure it posts `{error}` with one of `expired`, `timeout`, `failed` (with
+  Turnstile's `code`), `unavailable` or `not-configured`, and does not retry by
+  itself, so the app offers Try Again (except for `not-configured`). Outside the app
   (no `window.webkit`) it shows "Open this from Lekon" and nothing else.
-- `public/_headers` rules for `/lekon/turnstile.html`: a Content Security
+- `public/_headers` rules for the page: a Content Security
   Policy allowing scripts and frames only from `challenges.cloudflare.com`,
   `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, and
   `Cache-Control: no-store`. Workers static assets honour a `_headers` file;
@@ -808,7 +875,10 @@ opens a PR there with:
   secret key goes in Supabase → Authentication → Bot and Abuse Protection.
 
 The app loads the page only from that exact `https://` URL, compiled in, and
-accepts messages only while the web view's URL is that page.
+accepts messages only from the page's main frame while the web view's URL is
+that page. Its main frame never navigates elsewhere; only the Turnstile frame
+from `challenges.cloudflare.com` may load, and a link the person clicks opens
+in their browser. The web view keeps no website data.
 
 ### Rate limits
 

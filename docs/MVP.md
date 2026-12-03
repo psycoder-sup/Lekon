@@ -37,13 +37,19 @@ system loses trust. Lekon's bet is that this step belongs in a conversation.
   goes to the same agent, which answers with a plan of Lekon operations. Lekon
   validates and applies it with Undo; see [DECISIONS.md](DECISIONS.md) 0011.
 
+- **Sync (beta)**, after the MVP: an optional account that copies the user's
+  tasks to their other devices through Supabase, while the local store stays
+  the working copy and Lekon works fully signed out. Settings → Account signs
+  up, in and out; the sync itself arrives in later phases. Builds from source
+  have no sync server and stay local-only. See [DECISIONS.md](DECISIONS.md)
+  0012 and [design/sync.md](design/sync.md).
+
 ## Out of scope
 
 | Deferred | Why |
 | --- | --- |
-| The hub (Postgres, accounts, sync) | Several times the work. Nothing in the core loop needs it. |
-| Remote MCP over HTTPS + OAuth | Requires the hub. This is what unlocks ChatGPT and Grok. |
-| iOS app on shared data | Requires the hub. A local-only iPhone app is being built ahead of it under [DECISIONS.md](DECISIONS.md) 0013. |
+| Remote MCP over HTTPS + OAuth | Requires a hosted server that runs the tools. This is what unlocks ChatGPT and Grok. |
+| iOS app on shared data | Waits for sync (below). A local-only iPhone app is being built ahead of it under [DECISIONS.md](DECISIONS.md) 0013. |
 | A `lekon` CLI | The MCP server already covers the Claude Code story. |
 | Recurrence | Real, but not needed to test the thesis. Design before building. |
 | Weekly review UI | The `review` MCP tool gives the same thing in chat for far less work. |
