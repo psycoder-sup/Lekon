@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 import Testing
-@testable import LekonCore
+@_spi(Sync) @testable import LekonCore
 
 private let zone = TimeZone(identifier: "Asia/Seoul")!
 private let stamp = ISO8601DateFormatter().date(from: "2026-10-30T03:00:00Z")!
@@ -91,6 +91,23 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     #expect(made == groups("contexts", context.id, ["label", "archived"]))
     #expect(try marks(store) { _ = try store.saveContext(id: context.id, label: "calls") } == groups("contexts", context.id, ["label"]))
     #expect(try marks(store) { try store.archiveContext(context.id) } == groups("contexts", context.id, ["archived"]))
+    // NOCASE columns: a rename that changes only the case is still a change, or devices would keep different spellings.
+    #expect(try marks(store) { _ = try store.saveContext(id: context.id, label: "Calls") } == groups("contexts", context.id, ["label"]))
+    #expect(try marks(store) { _ = try store.saveProject(id: project.id, title: "HOUSE") } == groups("projects", project.id, ["title"]))
+}
+
+@Test func version6StampsCaseOnlyRenamesInAVersion5Database() throws {
+    let url = databaseURL()
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    var config = Configuration()
+    let clock = SyncBookkeeping.clockFunction(now: { stamp })
+    config.prepareDatabase { $0.add(function: clock) }
+    let old = try DatabaseQueue(path: url.path, configuration: config)
+    try LekonStore.migrator().migrate(old, upTo: "v5")
+    try old.write { try $0.execute(sql: "INSERT INTO contexts(id,label) VALUES ('c1','phone')") }
+    try old.close()
+    let store = try fresh(url)
+    #expect(try marks(store) { _ = try store.saveContext(id: "c1", label: "Phone") } == groups("contexts", "c1", ["label"]))
 }
 
 @Test func proposalsMarkNothingUntilAcceptedAndAcceptMarksTheFiling() throws {
@@ -226,7 +243,7 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     try old.close()
     let store = try fresh(url)
     #expect(try store.pool.read(dump) == before)
-    #expect(try store.pool.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier") } == ["v1", "v2", "v3", "v4", "v5"])
+    #expect(try store.pool.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier") } == ["v1", "v2", "v3", "v4", "v5", "v6"])
     #expect(try clocks(store).isEmpty, "first sign-in marks existing rows, not the migration")
     #expect(try store.pool.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
     #expect(try store.show("t1").task.tags == ["c1", "c2"])
@@ -250,9 +267,9 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     let url = databaseURL()
     let store = try fresh(url)
     _ = try store.capture(Capture(title: "kept"))
-    let olderBuild = Set(LekonStore.migrator().migrations.filter { $0 != "v5" })
+    let olderBuild = Set(LekonStore.migrator().migrations.filter { $0 <= "v4" })
     let error = #expect(throws: NewerSchemaError.self) { try store.pool.read { try LekonStore.refuseNewerSchema($0, known: olderBuild) } }
-    #expect(error?.unknownMigrations == ["v5"])
+    #expect(error?.unknownMigrations == ["v5", "v6"])
 }
 
 @Test func carryOverMarksOnlyTheCommitmentsItCreates() throws {

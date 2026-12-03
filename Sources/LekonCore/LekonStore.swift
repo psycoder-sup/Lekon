@@ -87,6 +87,7 @@ public final class LekonStore: @unchecked Sendable {
             try db.execute(sql: "CREATE INDEX proposals_task ON proposals(task_id, state)")
         }
         migrator.registerMigration("v5") { try SyncBookkeeping.migrate($0) }
+        migrator.registerMigration("v6") { try SyncBookkeeping.migrateExactComparison($0) }
         return migrator
     }
     static func refuseNewerSchema(_ db: Database, known: Set<String>) throws {
