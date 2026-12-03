@@ -64,7 +64,13 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         }
         var headers = request.allHTTPHeaderFields ?? [:]
         headers[Self.header] = nil
-        let (status, data) = stub.answer(.init(method: request.httpMethod ?? "GET", url: url, headers: headers, body: body))
+        let recorded = StubHTTP.Recorded(method: request.httpMethod ?? "GET", url: url, headers: headers, body: body)
+        // Answered off the loading thread, so a slow answer never holds up another request.
+        DispatchQueue.global().async { self.finish(stub.answer(recorded), url: url) }
+    }
+
+    private func finish(_ answer: (Int, Data), url: URL) {
+        let (status, data) = answer
         if status == 0 {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return

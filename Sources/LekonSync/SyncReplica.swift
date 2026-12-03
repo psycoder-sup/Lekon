@@ -124,21 +124,80 @@ public final class SyncReplica: Sendable {
         }
     }
 
-    /// Sign-out, "Remove from this Mac" (sync.md §4): writes a full backup beside the database first, and only then empties the store and its
-    /// sync bookkeeping in one transaction, with `applying = 1` so the deletes leave no tombstones to push. The file gets a fresh device id, as at
-    /// first sign-in. Returns the backup; if the backup fails nothing is removed.
-    @discardableResult public func removeLocalData(backupName: String = SyncReplica.backupName(reason: "sign-out", at: Date())) throws -> URL {
-        let backup = store.syncDatabaseURL.deletingLastPathComponent().appendingPathComponent(backupName)
-        try store.syncBackup(to: backup)
-        try store.syncWrite { db in
-            try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
-            try db.execute(sql: "UPDATE sync_state SET applying = 1 WHERE id = 1")
-            for table in ["task_contexts", "commitments", "proposals", "capture_requests", "tasks", "projects", "contexts", "sync_clocks", "sync_incoming", "sync_tombstones"] {
-                try db.execute(sql: "DELETE FROM \(table)")
+    /// Why "Remove from this Mac" is not safe now, or nil when it is: the file belongs to an account and every change has reached it.
+    public enum RemovalRefusal: Error, Equatable, Sendable, LocalizedError {
+        /// The file never finished a first sign-in, so the account holds none of these tasks.
+        case notInAccount
+        /// Changes made here have not been pushed yet; removing them would lose them.
+        case unsyncedChanges(Int)
+
+        public var errorDescription: String? {
+            switch self {
+            case .notInAccount: "These tasks are not in your account, so Lekon keeps them on this Mac."
+            case .unsyncedChanges: "Some changes on this Mac have not reached your account yet, so Lekon keeps the tasks on this Mac."
             }
-            try db.execute(sql: "UPDATE sync_state SET applying = 0, account_id = NULL, cursor = 0, device_id = ? WHERE id = 1", arguments: [UUID().uuidString.lowercased()])
         }
-        return backup
+    }
+
+    /// Nil when every row is in the account: the file belongs to one and no change waits to be pushed.
+    public func removalRefusal() throws -> RemovalRefusal? {
+        try store.syncRead { try Self.removalRefusal($0) }
+    }
+
+    private static func removalRefusal(_ db: Database) throws -> RemovalRefusal? {
+        guard try String.fetchOne(db, sql: "SELECT account_id FROM sync_state WHERE id = 1") != nil else { return .notInAccount }
+        let dirty = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sync_clocks WHERE dirty = 1") ?? 0
+        return dirty > 0 ? .unsyncedChanges(dirty) : nil
+    }
+
+    /// Sign-out, "Remove from this Mac" (sync.md §4), only for a file whose rows are all in the account (`removalRefusal()` is nil, checked
+    /// again under the write lock). It copies the whole file beside the database (`VACUUM INTO`), then, in one write transaction on the same
+    /// connection, empties the store and its sync bookkeeping with `applying = 1`, so the deletes leave no tombstones to push, and gives the
+    /// file a fresh device id, as at first sign-in. If another process (the MCP helper) committed between the copy and the transaction
+    /// (`PRAGMA data_version` moved), the copy may miss that write, so it is discarded and the whole step runs again. Returns the backup.
+    /// If anything fails, nothing is removed.
+    @discardableResult public func removeLocalData(backupName: String = SyncReplica.backupName(reason: "sign-out", at: Date())) throws -> URL {
+        try removeLocalData(backupName: backupName, afterBackup: nil)
+    }
+
+    /// Another process kept writing while Remove ran, every time it tried.
+    public struct RemovalBusy: Error, Equatable, Sendable, LocalizedError {
+        public var errorDescription: String? { "Lekon's data kept changing while it tried to remove it. Nothing was removed; try again." }
+    }
+
+    /// `afterBackup` runs between the copy and the transaction; tests write from another connection there.
+    func removeLocalData(backupName: String, afterBackup: ((URL) throws -> Void)?, attempts: Int = 3) throws -> URL {
+        let backup = store.syncDatabaseURL.deletingLastPathComponent().appendingPathComponent(backupName)
+        for _ in 0..<attempts {
+            let removed: Bool = try store.syncWriterConnection { db in
+                if let refusal = try Self.removalRefusal(db) { throw refusal }
+                let version = try Int.fetchOne(db, sql: "PRAGMA data_version")
+                try store.syncBackup(db, to: backup)
+                var unchanged = false
+                do {
+                try afterBackup?(backup)
+                try db.inTransaction(.immediate) {
+                    guard try Int.fetchOne(db, sql: "PRAGMA data_version") == version else { return .rollback }
+                    if let refusal = try Self.removalRefusal(db) { throw refusal }
+                    try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
+                    try db.execute(sql: "UPDATE sync_state SET applying = 1 WHERE id = 1")
+                    for table in ["task_contexts", "commitments", "proposals", "capture_requests", "tasks", "projects", "contexts", "sync_clocks", "sync_incoming", "sync_tombstones"] {
+                        try db.execute(sql: "DELETE FROM \(table)")
+                    }
+                    try db.execute(sql: "UPDATE sync_state SET applying = 0, account_id = NULL, cursor = 0, device_id = ? WHERE id = 1", arguments: [UUID().uuidString.lowercased()])
+                    unchanged = true
+                    return .commit
+                }
+                } catch {
+                    try? FileManager.default.removeItem(at: backup)
+                    throw error
+                }
+                return unchanged
+            }
+            if removed { return backup }
+            try? FileManager.default.removeItem(at: backup)
+        }
+        throw RemovalBusy()
     }
 
     /// `Lekon-before-<reason>-<UTC date and time>.sqlite`, the name sync.md §5 gives the first sign-in backup, with the time so two never clash.

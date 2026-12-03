@@ -105,15 +105,20 @@ public struct AuthClient: Sendable {
     }
 
     /// Exchanges the refresh token for a new pair. Supabase rotates it: the old one is spent, and using it again past the short reuse window
-    /// revokes the whole session, which comes back as `sessionEnded`, like a revoked or expired one.
+    /// revokes the whole session. Any refusal of the grant (a 4xx) ends the session, as `sessionEnded`, except a rate limit (429); a network
+    /// failure, a server error (5xx) or an answer Lekon cannot read keeps it, to try again later.
     public func refresh(_ refreshToken: String) async throws -> AuthSession {
+        let data: Data
         do {
-            return try await session(from: send("token", query: [URLQueryItem(name: "grant_type", value: "refresh_token")], body: ["refresh_token": refreshToken]))
-        } catch AccountError.server(let status, _, _) where status == 400 || status == 401 || status == 403 {
-            throw AccountError.sessionEnded
-        } catch AccountError.invalidCredentials {
-            throw AccountError.sessionEnded
+            data = try await send("token", query: [URLQueryItem(name: "grant_type", value: "refresh_token")], body: ["refresh_token": refreshToken])
+        } catch let error as AccountError {
+            switch error {
+            case .network, .rateLimited: throw error
+            case .server(let status, _, _) where !(400..<500).contains(status): throw error
+            default: throw AccountError.sessionEnded
+            }
         }
+        return try session(from: data)
     }
 
     public func updatePassword(_ password: String, accessToken: String) async throws {
@@ -180,7 +185,8 @@ public struct AuthClient: Sendable {
         let message = (object["msg"] as? String) ?? (object["message"] as? String) ?? (object["error_description"] as? String) ?? ""
         switch code {
         case "captcha_failed": return .captchaFailed
-        case "invalid_credentials", "invalid_grant" where message.localizedCaseInsensitiveContains("credentials"): return .invalidCredentials
+        case "invalid_credentials": return .invalidCredentials
+        case "invalid_grant" where message.localizedCaseInsensitiveContains("credentials"): return .invalidCredentials
         case "user_already_exists", "email_exists": return .emailTaken
         case "weak_password": return .weakPassword(message)
         case "email_address_invalid", "email_address_not_authorized": return .invalidEmail

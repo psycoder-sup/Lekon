@@ -14,6 +14,9 @@ final class AccountModel: ObservableObject {
     @Published var error: String?
     /// A plain sentence about the last thing that finished, such as where the sign-out backup went.
     @Published var status: String?
+    /// Whether sign-out may offer "Remove from this Mac": only when every row here is already in the account (`SyncReplica.removalRefusal()`).
+    /// Until phase 5's first sign-in no file belongs to an account, so it is never offered.
+    @Published private(set) var removalOffered = false
 
     let session: AccountSession
     private let replica: @MainActor () throws -> SyncReplica
@@ -73,10 +76,35 @@ final class AccountModel: ObservableObject {
         return done
     }
 
+    func checkRemoval() async {
+        do { removalOffered = try replica().removalRefusal() == nil } catch { removalOffered = false }
+    }
+
+    /// The sign-out question's text, true for both cases.
+    static func signOutMessage(removalOffered: Bool) -> String {
+        removalOffered
+            ? "Keep a copy: your tasks stay on this Mac, which works on its own until you sign in again.\n\nRemove: every change on this Mac is already in your account. Lekon saves a backup file beside its database, then empties this Mac's tasks."
+            : "Your tasks stay on this Mac, which works on its own until you sign in again. They are not all in your account, so Lekon does not offer to remove them."
+    }
+
     /// Signs out first, then keeps a detached copy or backs up and empties the store. Signed out either way, even if the second step fails.
+    /// Remove is refused before signing out unless every row is already in the account, and checked again when it runs.
     func signOut(_ copy: LocalCopy) async {
+        if copy == .remove {
+            do {
+                if let refusal = try replica().removalRefusal() {
+                    removalOffered = false
+                    error = refusal.localizedDescription
+                    return
+                }
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+        }
         let signedOut = await run { _ = try await self.session.signOut() }
         guard signedOut else { return }
+        removalOffered = false
         do {
             let replica = try replica()
             switch copy {
@@ -90,6 +118,7 @@ final class AccountModel: ObservableObject {
             }
         } catch {
             self.error = "Signed out, but Lekon could not \(copy == .keep ? "detach" : "remove") the tasks on this Mac: \(error.localizedDescription) Your tasks are still here."
+            removalOffered = false
         }
     }
 

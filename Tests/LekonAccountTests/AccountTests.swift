@@ -280,6 +280,47 @@ private struct Owner: OwnerCheck {
         #expect(try store.load() != nil)
     }
 
+    @Test(arguments: [true, false])
+    func aRefreshThatFinishesAfterANewSignInIsDropped(refreshSucceeds: Bool) async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let other = AccountUser(id: "6f1b6a7e-0000-4000-8000-000000000002", email: "other@example.com")
+        let http = StubHTTP { request in
+            if request.url.query == "grant_type=refresh_token" {
+                Thread.sleep(forTimeInterval: 0.4)
+                return refreshSucceeds ? AuthReply.session(access: "old-2", refresh: "old-refresh-2", expiresAt: 1_800_003_600) : AuthReply.error(400, code: "refresh_token_already_used")
+            }
+            return AuthReply.session(access: "new-1", refresh: "new-refresh-1", expiresAt: 1_800_003_600, id: other.id, email: other.email)
+        }
+        let store = MemorySessionStore(storedSession(expiresAt: now.addingTimeInterval(-1)))
+        let account = AccountSession(configuration: remote, store: store, http: http.session, now: { now })
+        let refresh = Task { try await account.validSession() }
+        try await Task.sleep(for: .milliseconds(100))
+        try await account.signIn(email: other.email, password: strong, captchaToken: "t")
+        let result = try await refresh.value
+        // The waiting caller gets the session that is current now, never the old account's.
+        #expect(result.user == other && result.accessToken == "new-1")
+        #expect(try store.load()?.refreshToken == "new-refresh-1")
+        #expect(try await account.state() == .signedIn(other))
+    }
+
+    @Test func refreshRefusalsEndTheSessionButOutagesDoNot() async throws {
+        let cases: [((Int, Data), Bool)] = [
+            (AuthReply.error(404, code: "user_not_found"), true),
+            (AuthReply.error(422, code: "validation_failed"), true),
+            ((401, Data()), true),
+            (AuthReply.error(429, code: "over_request_rate_limit"), false),
+            ((500, Data()), false),
+            ((503, Data("gateway".utf8)), false),
+            ((0, Data()), false),
+        ]
+        for (reply, ends) in cases {
+            let client = AuthClient(configuration: remote, http: StubHTTP { _ in reply }.session)
+            await #expect { _ = try await client.refresh("r") } throws: { error in
+                (error as? AccountError == .sessionEnded) == ends
+            }
+        }
+    }
+
     @Test func aNewPasswordNeedsTheOwnerCheckFirst() async throws {
         let http = StubHTTP { _ in (200, Data(#"{"id":"x"}"#.utf8)) }
         let account = AccountSession(configuration: remote, store: MemorySessionStore(storedSession()), http: http.session)

@@ -57,11 +57,13 @@ struct AccountSettingsView: View {
             Button("Keep a Copy on This Mac") { Task { await model.signOut(.keep) } }
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("account.signOut.keep")
-            Button("Remove from This Mac", role: .destructive) { Task { await model.signOut(.remove) } }
-                .accessibilityIdentifier("account.signOut.remove")
+            if model.removalOffered {
+                Button("Remove from This Mac", role: .destructive) { Task { await model.signOut(.remove) } }
+                    .accessibilityIdentifier("account.signOut.remove")
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Keep a copy: your tasks stay on this Mac, which works on its own until you sign in again.\n\nRemove: Lekon saves a backup file beside its database first, then empties this Mac's tasks. They stay in your account.")
+            Text(AccountModel.signOutMessage(removalOffered: model.removalOffered))
         }
     }
 
@@ -126,7 +128,12 @@ struct AccountSettingsView: View {
             HStack {
                 if model.busy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Sign Out…") { askingSignOut = true }
+                Button("Sign Out…") {
+                    Task {
+                        await model.checkRemoval()
+                        askingSignOut = true
+                    }
+                }
                     .disabled(model.busy)
                     .accessibilityIdentifier("account.signOut")
             }

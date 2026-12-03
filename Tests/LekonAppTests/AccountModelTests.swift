@@ -92,13 +92,40 @@ private func model(configuration: AccountConfiguration? = remote, stored: AuthSe
         #expect(http.requests.map(\.url.path) == ["/auth/v1/logout"])
     }
 
+    @Test func removeIsNeitherOfferedNorDoneForTasksNotInTheAccount() async throws {
+        let http = StubHTTP { _ in (204, Data()) }
+        // Never signed in to sync (phase 4 never sets account_id), then in an account with an edit not yet pushed.
+        let neverSynced = try tempStore()
+        let unpushed = try tempStore()
+        try unpushed.syncWriteAccount("acc-1")
+        for store in [neverSynced, unpushed] {
+            let (account, sessions) = try model(stored: session, http: http, store: store)
+            await account.load()
+            await account.checkRemoval()
+            #expect(!account.removalOffered)
+            await account.signOut(.remove)
+            #expect(account.state == .signedIn(me), "refused before signing out")
+            #expect(try sessions.load() != nil)
+            #expect(account.error != nil)
+            #expect(try store.list().items.map(\.title) == ["Call the bank"])
+        }
+        #expect(http.requests.isEmpty)
+        #expect(!AccountModel.signOutMessage(removalOffered: false).contains("Remove"))
+        #expect(AccountModel.signOutMessage(removalOffered: true).contains("already in your account"))
+    }
+
     @Test func signOutRemovingBacksUpEmptiesAndReloads() async throws {
         let http = StubHTTP { _ in (0, Data()) }   // offline: the session is forgotten anyway
         let store = try tempStore()
+        // Every row already in the account: first sign-in done (phase 5) and nothing left to push.
+        try store.syncWriteAccount("acc-1")
+        try store.syncWrite { try $0.execute(sql: "UPDATE sync_clocks SET dirty = 0") }
         let (account, sessions) = try model(stored: session, http: http, store: store)
         var reloaded = false
         account.didChangeStore = { reloaded = true }
         await account.load()
+        await account.checkRemoval()
+        #expect(account.removalOffered)
         await account.signOut(.remove)
         #expect(account.state == .signedOut)
         #expect(try sessions.load() == nil)

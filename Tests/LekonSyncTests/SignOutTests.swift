@@ -33,8 +33,74 @@ private func signedInDevice() throws -> (FakeServer, Device, LekonTask) {
     #expect(try mac.sync.pendingChanges().contains { $0.table == "tasks" && $0.id == task.id })
 }
 
-@Test func removingBacksUpFirstThenEmptiesWithoutTombstones() throws {
+/// Signed in with every change pushed, so Remove is allowed.
+private func syncedDevice() throws -> (Device, LekonTask) {
+    let (server, mac, task) = try signedInDevice()
+    try mac.sync(with: server)
+    #expect(try mac.sync.removalRefusal() == nil)
+    return (mac, task)
+}
+
+private func backups(beside store: LekonStore) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: store.syncDatabaseURL.deletingLastPathComponent().path).filter { $0.hasPrefix("Lekon-before-") }
+}
+
+@Test func removingIsRefusedUnlessEveryRowIsInTheAccount() throws {
+    // Never signed in (phase 4 never sets account_id): the account holds none of these tasks.
+    let server = FakeServer(), local = try Device("local", on: server)
+    _ = try local.store.capture(Capture(title: "Only here"))
+    #expect(try local.sync.removalRefusal() == .notInAccount)
+    #expect(throws: SyncReplica.RemovalRefusal.notInAccount) { try local.sync.removeLocalData() }
+    #expect(try local.store.list().items.map(\.title) == ["Only here"])
+    #expect(try backups(beside: local.store).isEmpty)
+
+    // In an account, with an edit not yet pushed.
     let (_, mac, task) = try signedInDevice()
+    let before = try mac.dump()
+    guard case .unsyncedChanges(let count) = try #require(try mac.sync.removalRefusal()) else { Issue.record("expected unsynced changes"); return }
+    #expect(count > 0)
+    #expect(throws: SyncReplica.RemovalRefusal.self) { try mac.sync.removeLocalData() }
+    #expect(try mac.dump() == before)
+    #expect(try mac.store.show(task.id).task.title == "Call the bank today")
+    #expect(try backups(beside: mac.store).isEmpty)
+}
+
+@Test func aWriteBetweenTheBackupAndTheDeletesIsNeverLost() throws {
+    let (mac, _) = try syncedDevice()
+    // A second store on the same file stands in for the MCP helper, writing just after the copy was taken.
+    let helper = try LekonStore.open(databaseURL: mac.store.syncDatabaseURL, origin: "helper")
+    var wrote = false
+    #expect {
+        try mac.sync.removeLocalData(backupName: "Lekon-before-sign-out-race.sqlite") { _ in
+            guard !wrote else { return }
+            wrote = true
+            _ = try helper.capture(Capture(title: "Written meanwhile"))
+        }
+    } throws: { error in
+        if case SyncReplica.RemovalRefusal.unsyncedChanges = error { true } else { false }
+    }
+    // The copy that missed the write was discarded, the retry saw the unsynced capture, and nothing was removed.
+    #expect(Set(try mac.store.list().items.map(\.title)) == ["Call the bank today", "Written meanwhile"])
+    #expect(try backups(beside: mac.store).isEmpty)
+}
+
+@Test func aWriteToLocalOnlyRowsRetriesAndThenRemoves() throws {
+    let (mac, _) = try syncedDevice()
+    let helper = try LekonStore.open(databaseURL: mac.store.syncDatabaseURL, origin: "helper")
+    var attempts = 0
+    let backup = try mac.sync.removeLocalData(backupName: "Lekon-before-sign-out-retry.sqlite") { _ in
+        attempts += 1
+        // The capture journal is not synced, so this write moves data_version without leaving anything unpushed.
+        if attempts == 1 { try helper.syncWrite { try $0.execute(sql: "INSERT INTO capture_requests(source, client_ref, title, task_id) SELECT 'mcp', 'race', title, id FROM tasks LIMIT 1") } }
+    }
+    #expect(attempts == 2)
+    #expect(try mac.store.list().items.isEmpty)
+    let copy = try LekonStore.open(databaseURL: backup)
+    #expect(try copy.syncRead { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM capture_requests WHERE client_ref = 'race'") } == 1, "the retried copy has the write")
+}
+
+@Test func removingBacksUpFirstThenEmptiesWithoutTombstones() throws {
+    let (mac, task) = try syncedDevice()
     let device = try mac.sync.deviceId()
     let backup = try mac.sync.removeLocalData(backupName: "Lekon-before-sign-out-test.sqlite")
     #expect(backup.deletingLastPathComponent().standardizedFileURL == mac.store.syncDatabaseURL.deletingLastPathComponent().standardizedFileURL)
@@ -63,12 +129,14 @@ private func signedInDevice() throws -> (FakeServer, Device, LekonTask) {
 }
 
 @Test func aFailedBackupRemovesNothing() throws {
-    let (_, mac, _) = try signedInDevice()
+    let (mac, _) = try syncedDevice()
     let before = try mac.dump()
     let name = "Lekon-before-sign-out-clash.sqlite"
-    FileManager.default.createFile(atPath: mac.store.syncDatabaseURL.deletingLastPathComponent().appendingPathComponent(name).path, contents: Data("x".utf8))
+    let clash = mac.store.syncDatabaseURL.deletingLastPathComponent().appendingPathComponent(name)
+    FileManager.default.createFile(atPath: clash.path, contents: Data("x".utf8))
     #expect(throws: (any Error).self) { try mac.sync.removeLocalData(backupName: name) }
     #expect(try mac.dump() == before)
+    #expect(try Data(contentsOf: clash) == Data("x".utf8), "an existing file is never written over")
     #expect(try mac.sync.accountId() == "acc-1")
 }
 

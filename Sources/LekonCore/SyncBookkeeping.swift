@@ -149,13 +149,20 @@ extension LekonStore {
     @_spi(Sync) public func syncNow() -> Date { now() }
     /// The database file, so a backup can go beside it.
     @_spi(Sync) public var syncDatabaseURL: URL { URL(fileURLWithPath: pool.path) }
-    /// A consistent copy of the whole file (`VACUUM INTO`), which needs a connection outside any transaction. Refuses an existing file.
-    @_spi(Sync) public func syncBackup(to url: URL) throws {
-        guard !FileManager.default.fileExists(atPath: url.path) else { throw LekonError("A backup already exists at \(url.path).") }
+    /// The writer connection outside any transaction, with the schema check, for work that must stay on one connection across a `VACUUM INTO`
+    /// and a later transaction (sign-out's Remove).
+    @_spi(Sync) public func syncWriterConnection<T>(_ body: (Database) throws -> T) throws -> T {
         try pool.writeWithoutTransaction { db in
             try Self.refuseNewerSchema(db, known: knownMigrations)
-            try db.execute(sql: "VACUUM INTO ?", arguments: [url.path])
+            return try body(db)
         }
+    }
+
+    /// A consistent copy of the whole file at `url` (`VACUUM INTO`, outside any transaction), then mode 0600 (the folder is already 0700).
+    /// `VACUUM INTO` refuses a path that already exists, so it never writes over a file.
+    @_spi(Sync) public func syncBackup(_ db: Database, to url: URL) throws {
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw LekonError("A file already exists at \(url.path).") }
+        try db.execute(sql: "VACUUM INTO ?", arguments: [url.path])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }

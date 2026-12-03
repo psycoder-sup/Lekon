@@ -18,7 +18,7 @@ public actor AccountSession {
     private var current: AuthSession?
     private var loaded = false
     /// One refresh at a time: a second caller waits for the first one's result instead of spending the same refresh token again.
-    private var refreshing: Task<AuthSession, Error>?
+    private var refreshing: (token: String, task: Task<AuthSession, Error>)?
 
     public init(configuration: AccountConfiguration?, store: SessionStore, http: URLSession = .shared, now: @escaping @Sendable () -> Date = { Date() }) {
         self.configuration = configuration
@@ -58,23 +58,39 @@ public actor AccountSession {
 
     /// A session whose access token is good for at least another minute, refreshed first when it is not. A refresh token that was revoked,
     /// expired or already used ends the session here: it is removed from the Keychain and the state becomes signed out.
+    /// A refresh belongs to the session it started from: if a sign-in or sign-out replaced that session while it ran, its result (a new pair
+    /// or the end of the old session) is dropped and the current state wins.
     public func validSession() async throws -> AuthSession {
         let client = try configured()
         guard case .signedIn = try state(), let session = current else { throw AccountError.notSignedIn }
         guard session.needsRefresh(now: now()) else { return session }
-        if let refreshing { return try await refreshing.value }
-        let task = Task { try await client.refresh(session.refreshToken) }
-        refreshing = task
-        defer { refreshing = nil }
-        do {
-            let fresh = try await task.value
+        let task: Task<AuthSession, Error>
+        if let refreshing, refreshing.token == session.refreshToken {
+            task = refreshing.task
+        } else {
+            task = Task { try await client.refresh(session.refreshToken) }
+            refreshing = (session.refreshToken, task)
+        }
+        let result = await task.result
+        if refreshing?.token == session.refreshToken { refreshing = nil }
+        // Another caller waiting on the same refresh already kept its result.
+        if case .success(let fresh) = result, let current, current.refreshToken == fresh.refreshToken { return current }
+        guard current?.refreshToken == session.refreshToken else {
+            // Stale: the session this refresh started from is gone.
+            guard current != nil else { throw AccountError.notSignedIn }
+            return try await validSession()
+        }
+        switch result {
+        case .success(let fresh):
             try store.save(fresh)
             current = fresh
             return fresh
-        } catch AccountError.sessionEnded {
+        case .failure(AccountError.sessionEnded):
             try? store.remove()
             current = nil
             throw AccountError.sessionEnded
+        case .failure(let error):
+            throw error
         }
     }
 
@@ -89,8 +105,12 @@ public actor AccountSession {
         do {
             try await client.updatePassword(password, accessToken: session.accessToken)
         } catch AccountError.sessionEnded {
-            try? store.remove()
-            current = nil
+            // Only the session this call used; a sign-in meanwhile keeps its own.
+            if current?.accessToken == session.accessToken {
+                try? store.remove()
+                current = nil
+                refreshing = nil
+            }
             throw AccountError.sessionEnded
         }
     }
@@ -113,6 +133,7 @@ public actor AccountSession {
         }
         try store.remove()
         current = nil
+        refreshing = nil
         return SignOutResult(revoked: revoked)
     }
 
@@ -133,6 +154,7 @@ public actor AccountSession {
     private func keep(_ session: AuthSession) throws -> AccountUser {
         try store.save(session)
         current = session
+        refreshing = nil
         loaded = true
         return session.user
     }
