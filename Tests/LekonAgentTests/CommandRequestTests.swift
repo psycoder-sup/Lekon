@@ -124,3 +124,18 @@ private func answer(_ steps: [[String: Any]]) -> Data { try! JSONSerialization.d
     await #expect(throws: ProposalEngine.MorningFailure.timedOut) { try await engine.command(text: "Buy milk") }
     await engine.stop()
 }
+
+// Review finding 4: a capture keeps the whole typed text, and the engine never sends a cut-short text.
+@Test func aCaptureStepKeepsTextUpToTheFullLimit() throws {
+    let fixture = try Fixture()
+    let long = String(repeating: "b", count: 1500)
+    #expect(try fixture.request().validate(answer([step("capture", ["title": long])])).steps == [.capture(title: long, notes: nil)])
+}
+
+@Test func theEngineRefusesTextLongerThanItSends() async throws {
+    let fixture = try Fixture()
+    let engine = ProposalEngine(store: fixture.store, configuration: ProposalEngine.Configuration(binaryOverride: fakeAgent, workingDirectory: fixture.directory.appendingPathComponent("agent"), timeZone: zone))
+    await engine.start()
+    await #expect(throws: ProposalEngine.MorningFailure.self) { try await engine.command(text: String(repeating: "c", count: CommandRequest.textLimit + 1)) }
+    await engine.stop()
+}

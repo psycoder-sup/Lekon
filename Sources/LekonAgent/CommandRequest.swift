@@ -4,6 +4,8 @@ import LekonCore
 /// What the user typed into quick capture, with the lists the agent may act on. The agent answers with a plan of Lekon operations, and `validate` keeps only steps that name listed ids.
 public struct CommandRequest: Sendable {
     public static let stepLimit = 20
+    /// The longest text sent to the agent. Longer text is never cut short: the capture bar saves it to Inbox as typed instead.
+    public static let textLimit = 2000
     public var text: String
     public var tasks: [LekonTask]
     /// Ids of tasks committed to today, so the agent can tell "take it off today" from "not on today".
@@ -74,7 +76,8 @@ public struct CommandRequest: Sendable {
             let task = step.taskId.flatMap { byId[$0] }
             switch step.op {
             case "capture":
-                guard let title = clean(step.title, 500) else { continue }
+                // A capture can carry the whole typed text, so its title is not cut to a task title's length.
+                guard let title = clean(step.title, Self.textLimit) else { continue }
                 steps.append(.capture(title: title, notes: clean(step.notes, 2000)))
             case "create_task":
                 guard let title = clean(step.title, 500) else { continue }
@@ -141,7 +144,7 @@ public struct CommandRequest: Sendable {
     }
 
     static let messageBudget = 48 * 1024
-    private static let textLimit = 2000, titleLimit = 200, shownTasks = 300, shownProjects = 100, shownContexts = 50
+    private static let titleLimit = 200, shownTasks = 300, shownProjects = 100, shownContexts = 50
 
     public var message: String {
         let calendar = DateResolver(timeZone: timeZone).calendar
@@ -182,7 +185,7 @@ public struct CommandRequest: Sendable {
     "task_id":{"type":["string","null"],"maxLength":100},\
     "project_id":{"type":["string","null"],"maxLength":100},\
     "new_project":{"type":["string","null"],"maxLength":100},\
-    "title":{"type":["string","null"],"maxLength":500},\
+    "title":{"type":["string","null"],"maxLength":2000},\
     "notes":{"type":["string","null"],"maxLength":2000},\
     "bucket":{"type":["string","null"],"enum":["inbox","next_action","scheduled","waiting_for","someday",null]},\
     "due":{"type":["string","null"],"maxLength":100},\

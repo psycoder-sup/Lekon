@@ -14,6 +14,13 @@ private let fakeAgent = URL(fileURLWithPath: #filePath).deletingLastPathComponen
     try app.database().tasks(with: [status]).map(\.title).sorted()
 }
 
+private func journal() -> PendingCaptures {
+    let suite = "lekon-quick-tests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    return PendingCaptures(defaults: defaults)
+}
+
 @MainActor
 private final class Planner {
     var calls: [String] = []
@@ -27,7 +34,7 @@ private final class Planner {
     @Test func withSuggestionsOffReturnSavesToInboxWithoutAskingTheAgent() async throws {
         let model = app()
         let planner = Planner(.success(CommandPlan(steps: [])))
-        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { false })
+        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { false }, journal: journal())
         capture.text = "  buy milk "
         #expect(capture.submit(plain: false), "the bar closes")
         await capture.settle()
@@ -41,7 +48,7 @@ private final class Planner {
     @Test func optionReturnSavesAsTypedEvenWithSuggestionsOn() async throws {
         let model = app()
         let planner = Planner(.success(CommandPlan(steps: [.createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction))])))
-        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true })
+        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true }, journal: journal())
         capture.text = "buy milk"
         capture.submit(plain: true)
         await capture.settle()
@@ -55,7 +62,7 @@ private final class Planner {
             .createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction, project: .create("Groceries"))),
             .createTask(CommandNewTask(title: "Call the vet", bucket: .scheduled, due: "2026-12-10")),
         ])))
-        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true })
+        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true }, journal: journal())
         capture.text = "buy milk and call the vet on the 10th"
         #expect(capture.submit(plain: false))
         #expect(capture.notice == .working("buy milk and call the vet on the 10th"), "the notch says it is working")
@@ -77,7 +84,7 @@ private final class Planner {
     @Test func anAgentFailureSavesTheTextAsTypedAndSaysWhy() async throws {
         let model = app()
         let planner = Planner(.failure(ProposalEngine.MorningFailure.timedOut))
-        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true })
+        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true }, journal: journal())
         capture.text = "renew passport"
         capture.submit(plain: false)
         await capture.settle()
@@ -87,11 +94,11 @@ private final class Planner {
 
     @Test func anEmptyPlanOrOneTheStoreRefusesStillSavesTheText() async throws {
         let model = app()
-        let empty = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: []))).plan, suggestionsOn: { true })
+        let empty = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: []))).plan, suggestionsOn: { true }, journal: journal())
         empty.text = "hmm"
         empty.submit(plain: false)
         await empty.settle()
-        let refused = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: [.complete(id: "gone")]))).plan, suggestionsOn: { true })
+        let refused = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: [.complete(id: "gone")]))).plan, suggestionsOn: { true }, journal: journal())
         refused.text = "finish the gone thing"
         refused.submit(plain: false)
         await refused.settle()
@@ -103,7 +110,7 @@ private final class Planner {
         let model = app()
         let store = try model.database()
         let project = try store.saveProject(title: "Old house")
-        let capture = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: [.archiveProject(id: project.id)]))).plan, suggestionsOn: { true })
+        let capture = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: [.archiveProject(id: project.id)]))).plan, suggestionsOn: { true }, journal: journal())
         capture.text = "archive old house"
         #expect(capture.submit(plain: false))
         await capture.settle()
@@ -125,7 +132,7 @@ private final class Planner {
         let model = app()
         let store = try model.database()
         let task = try store.clarify(try store.capture(Capture(title: "Old chore")).id, as: Clarification(disposition: .nextAction))
-        let capture = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: [.dropTask(id: task.id)]))).plan, suggestionsOn: { true })
+        let capture = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: [.dropTask(id: task.id)]))).plan, suggestionsOn: { true }, journal: journal())
         capture.text = "drop the old chore"
         capture.submit(plain: false)
         await capture.settle()
@@ -139,7 +146,7 @@ private final class Planner {
         let model = app()
         let store = try model.database()
         let tasks = try (1...4).map { try store.clarify(try store.capture(Capture(title: "Chore \($0)")).id, as: Clarification(disposition: .nextAction, duplicates: .allow)) }
-        let capture = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: tasks.map { .complete(id: $0.id) }))).plan, suggestionsOn: { true })
+        let capture = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: tasks.map { .complete(id: $0.id) }))).plan, suggestionsOn: { true }, journal: journal())
         capture.text = "finish every chore"
         capture.submit(plain: false)
         await capture.settle()
@@ -151,7 +158,7 @@ private final class Planner {
     @Test func aSecondCaptureWhileTheFirstIsOutIsKeptAsTyped() async throws {
         let model = app()
         let planner = Planner(.success(CommandPlan(steps: [.createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction))])))
-        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true })
+        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true }, journal: journal())
         capture.text = "buy milk"
         capture.submit(plain: false)
         capture.text = "call the vet"
@@ -170,12 +177,112 @@ private final class Planner {
             ProposalEngine.Configuration(binaryOverride: fakeAgent, workingDirectory: directory.appendingPathComponent("agent"))
         })
         await model.suggestions.apply(SuggestionsPreferences(choice: .claudeCode, pathOverride: nil, maxWorkers: 1))
-        let capture = QuickCapture(app: model)
+        let capture = QuickCapture(app: model, journal: journal())
         #expect(capture.usesSuggestions)
         capture.text = "Buy milk; Call the vet"
         capture.submit(plain: false)
         await capture.settle()
         #expect(try titles(model, .nextAction) == ["Buy milk", "Call the vet"])
         await model.suggestions.shutdown()
+    }
+
+    // Review finding 1: a capture handed to Suggestions survives a quit, and is saved exactly once.
+    @Test func aCaptureLeftWorkingOrWaitingWhenLekonQuitsIsSavedOnceAtTheNextLaunch() async throws {
+        let model = app()
+        let store = try model.database()
+        let project = try store.saveProject(title: "Old house")
+        let shared = journal()
+        let working = QuickCapture(app: model, planner: { _ in try await Task.sleep(for: .seconds(60)); return CommandPlan(steps: []) }, suggestionsOn: { true }, journal: shared)
+        working.text = "remember the plumber"
+        #expect(working.submit(plain: false))
+        let waiting = QuickCapture(app: model, planner: { _ in CommandPlan(steps: [.archiveProject(id: project.id)]) }, suggestionsOn: { true }, journal: shared)
+        waiting.text = "archive old house"
+        waiting.submit(plain: false)
+        await waiting.settle()
+        guard case .confirming = waiting.notice else { Issue.record("expected a waiting plan"); return }
+        #expect(try titles(model, .inbox).isEmpty)
+
+        // Quit: neither object gets another call. The next launch has only the journal and the store.
+        let relaunched = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: []))).plan, suggestionsOn: { true }, journal: shared)
+        relaunched.recoverPending()
+        #expect(try titles(model, .inbox) == ["archive old house", "remember the plumber"])
+        #expect(try store.projects().map(\.title) == ["Old house"], "a waiting plan never runs on recovery")
+        #expect(relaunched.result?.lines.count == 2)
+        relaunched.recoverPending()
+        #expect(try titles(model, .inbox).count == 2, "recovery saves each capture once")
+        _ = working
+    }
+
+    @Test func aCaptureAppliedJustBeforeACrashIsNotSavedAgain() async throws {
+        let model = app()
+        let shared = journal()
+        // The crash lands between the store's transaction and the journal's cleanup.
+        let entry = PendingCaptures.Entry(id: "quick-capture:crash", text: "buy milk")
+        shared.add(entry)
+        _ = try model.database().apply(CommandPlan(steps: [.createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction))]), reference: entry.id, text: entry.text)
+        let relaunched = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: []))).plan, suggestionsOn: { true }, journal: shared)
+        relaunched.recoverPending()
+        #expect(try titles(model, .inbox).isEmpty)
+        #expect(try titles(model, .nextAction) == ["Buy milk"])
+        #expect(shared.load().isEmpty)
+        #expect(relaunched.notice == nil)
+    }
+
+    // Review finding 3: two identical submissions are two submissions.
+    @Test func anIdenticalSecondSubmissionIsSavedAndLeavesTheFirstAlone() async throws {
+        let model = app()
+        let planner = Planner(.success(CommandPlan(steps: [.createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction))])))
+        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true }, journal: journal())
+        capture.text = "buy milk"
+        capture.submit(plain: false)
+        capture.text = "buy milk"
+        #expect(capture.submit(plain: false))
+        #expect(capture.text.isEmpty, "the closed bar keeps no stale text")
+        #expect(capture.notice == .working("buy milk"))
+        await capture.settle()
+        #expect(try titles(model, .inbox) == ["buy milk"])
+        #expect(try titles(model, .nextAction) == ["Buy milk"], "the first request's plan still runs")
+        #expect(capture.result?.lines == ["Added “Buy milk” to Next actions"])
+    }
+
+    @Test func anIdenticalSubmissionWhileAPlanWaitsKeepsTheConfirmation() async throws {
+        let model = app()
+        let project = try model.database().saveProject(title: "Old house")
+        let capture = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: [.archiveProject(id: project.id)]))).plan, suggestionsOn: { true }, journal: journal())
+        capture.text = "archive old house"
+        capture.submit(plain: false)
+        await capture.settle()
+        capture.text = "archive old house"
+        capture.submit(plain: false)
+        guard case .confirming = capture.notice else { Issue.record("the confirmation was replaced: \(String(describing: capture.notice))"); return }
+        capture.confirm()
+        #expect(try model.database().projects().isEmpty)
+        #expect(try titles(model, .inbox) == ["archive old house"])
+    }
+
+    // Review finding 4: text longer than the agent reads is never cut short.
+    @Test func textLongerThanSuggestionsReadGoesToInboxWhole() async throws {
+        let model = app()
+        let planner = Planner(.success(CommandPlan(steps: [.createTask(CommandNewTask(title: "Prefix only", bucket: .nextAction))])))
+        let capture = QuickCapture(app: model, planner: planner.plan, suggestionsOn: { true }, journal: journal())
+        let long = String(repeating: "a", count: CommandRequest.textLimit) + " and call the bank"
+        capture.text = long
+        #expect(capture.submit(plain: false))
+        await capture.settle()
+        #expect(planner.calls.isEmpty)
+        #expect(try titles(model, .inbox) == [long])
+        #expect(capture.result?.note?.contains("longer than Suggestions read") == true)
+    }
+
+    // Review finding 5: a plan that changes nothing is not a result.
+    @Test func aPlanThatChangesNothingSavesTheTextToInbox() async throws {
+        let model = app()
+        _ = try model.database().saveProject(title: "Home")
+        let capture = QuickCapture(app: model, planner: Planner(.success(CommandPlan(steps: [.createProject(title: "Home")]))).plan, suggestionsOn: { true }, journal: journal())
+        capture.text = "create project Home"
+        capture.submit(plain: false)
+        await capture.settle()
+        #expect(try titles(model, .inbox) == ["create project Home"])
+        #expect(capture.result?.note?.contains("changed nothing") == true)
     }
 }

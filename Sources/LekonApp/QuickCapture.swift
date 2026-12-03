@@ -23,9 +23,26 @@ enum QuickCaptureNotice: Equatable {
     case failed(String)
 }
 
+/// Quick captures handed to Suggestions and not yet settled. Written before the bar closes, so a quit or crash while the agent works or a plan waits for Run never loses one: the next launch saves it to Inbox as typed.
+struct PendingCaptures {
+    struct Entry: Codable, Equatable { var id: String; var text: String }
+    static let key = "quickCapturePending"
+    let defaults: UserDefaults
+
+    func load() -> [Entry] {
+        guard let data = defaults.data(forKey: Self.key) else { return [] }
+        return (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
+    }
+    func add(_ entry: Entry) { save(load() + [entry]) }
+    func remove(_ id: String) { save(load().filter { $0.id != id }) }
+    private func save(_ entries: [Entry]) {
+        if entries.isEmpty { defaults.removeObject(forKey: Self.key) } else { defaults.set(try? JSONEncoder().encode(entries), forKey: Self.key) }
+    }
+}
+
 /// Routes a quick capture: to Suggestions, which answer with a plan of Lekon operations, or straight to Inbox.
 /// The bar closes as soon as the user presses Return; progress, the result with Undo, and any confirmation show in the notch.
-/// The typed text is never lost: when Suggestions are off, fail, time out, or answer with nothing usable, or the user cancels a plan, it is saved to Inbox as typed.
+/// The typed text is never lost: when Suggestions are off, fail, time out, or answer with nothing usable, the text is too long for them, or the user cancels a plan, it is saved to Inbox as typed.
 /// A plan that drops, archives, or changes many tasks waits for Run in the notch; everything else runs at once, with Undo.
 @MainActor
 final class QuickCapture: ObservableObject {
@@ -40,15 +57,18 @@ final class QuickCapture: ObservableObject {
     private let app: AppModel
     private let planner: @MainActor (String) async throws -> CommandPlan
     private let suggestionsOn: @MainActor () -> Bool
-    private var submitted = ""
+    private let journal: PendingCaptures
+    /// The one submission out with Suggestions, by its own id, so an identical later text is never mistaken for it.
+    private var pending: PendingCaptures.Entry?
     private var job: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
     private var hovering = false
 
-    init(app: AppModel, planner: (@MainActor (String) async throws -> CommandPlan)? = nil, suggestionsOn: (@MainActor () -> Bool)? = nil) {
+    init(app: AppModel, planner: (@MainActor (String) async throws -> CommandPlan)? = nil, suggestionsOn: (@MainActor () -> Bool)? = nil, journal: PendingCaptures = PendingCaptures(defaults: InstanceScope.current.defaults)) {
         self.app = app
         self.planner = planner ?? { [unowned app] text in try await app.suggestions.command(text: text) }
         self.suggestionsOn = suggestionsOn ?? { [unowned app] in app.suggestions.isOn }
+        self.journal = journal
     }
 
     /// True when Return hands the text to Suggestions. Option-Return always saves it to Inbox as typed.
@@ -56,12 +76,7 @@ final class QuickCapture: ObservableObject {
 
     var result: QuickCaptureResult? { if case .done(let value) = notice { value } else { nil } }
 
-    var isBusy: Bool {
-        switch notice {
-        case .working, .confirming: true
-        default: false
-        }
-    }
+    var isBusy: Bool { pending != nil }
 
     /// Returns true when the bar can close: the text was saved, or handed to Suggestions, which report in the notch.
     @discardableResult
@@ -69,16 +84,19 @@ final class QuickCapture: ObservableObject {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return false }
         error = nil
-        guard !plain, suggestionsOn() else { return saveAsTyped(typed, note: nil) }
-        // One request at a time: a second one while the first is out is kept as typed rather than replacing it.
-        guard !isBusy else { return saveAsTyped(typed, note: "Saved to Inbox as typed: Lekon was still working on the last one.") }
-        submitted = typed
+        guard !plain, suggestionsOn() else { return saveFromBar(typed, note: nil) }
+        // One request at a time: a second one while the first is out is kept as typed and leaves the first alone.
+        guard pending == nil else { return saveFromBar(typed, note: "Saved to Inbox as typed: Lekon was still working on the last one.") }
+        guard typed.count <= CommandRequest.textLimit else { return saveFromBar(typed, note: "Saved to Inbox as typed: it is longer than Suggestions read (\(CommandRequest.textLimit) characters).") }
+        let entry = PendingCaptures.Entry(id: "quick-capture:" + UUID().uuidString.lowercased(), text: typed)
+        journal.add(entry)
+        pending = entry
         text = ""
         show(.working(typed))
         job = Task { [weak self, planner] in
             let outcome: Result<CommandPlan, Error>
             do { outcome = .success(try await planner(typed)) } catch { outcome = .failure(error) }
-            self?.received(outcome, for: typed)
+            self?.received(outcome, for: entry.id)
         }
         return true
     }
@@ -86,30 +104,50 @@ final class QuickCapture: ObservableObject {
     /// Waits for the request in flight, for tests.
     func settle() async { await job?.value }
 
-    private func received(_ outcome: Result<CommandPlan, Error>, for typed: String) {
-        guard case .working(let pending) = notice, pending == typed else { return }
+    /// Saves, once each, the captures a quit or crash left unsettled. Call once at launch, before any new capture.
+    func recoverPending() {
+        var lines: [String] = []
+        var undo: CommandUndo?
+        for entry in journal.load() {
+            do {
+                let receipt = try app.database().apply(CommandPlan(steps: [.capture(title: entry.text, notes: nil)]), reference: entry.id, text: entry.text)
+                lines += receipt.applied.map(Self.line)
+                undo = receipt.undo
+            } catch is CommandAlreadySettled {
+            } catch {
+                continue
+            }
+            journal.remove(entry.id)
+        }
+        guard !lines.isEmpty else { return }
+        show(.done(QuickCaptureResult(lines: lines, note: "Lekon quit before it finished, so this was saved to Inbox as typed.", undo: lines.count == 1 ? undo : nil)))
+        app.reload()
+    }
+
+    private func received(_ outcome: Result<CommandPlan, Error>, for id: String) {
+        guard pending?.id == id, case .working = notice else { return }
         switch outcome {
         case .success(let plan) where plan.isEmpty:
-            saveAsTyped(typed, note: "Saved to Inbox as typed: Suggestions found nothing to do with it.")
+            settleAsTyped(note: "Saved to Inbox as typed: Suggestions found nothing to do with it.")
         case .success(let plan) where plan.needsConfirmation:
             show(.confirming(plan, lines: describe(plan)))
         case .success(let plan):
-            run(plan, typed: typed)
+            run(plan)
         case .failure(let failure):
-            saveAsTyped(typed, note: "Saved to Inbox as typed: \(Self.reason(failure, agent: app.suggestions.agentName))")
+            settleAsTyped(note: "Saved to Inbox as typed: \(Self.reason(failure, agent: app.suggestions.agentName))")
         }
     }
 
     /// Run in the notch, for a plan that waited for one.
     func confirm() {
-        guard case .confirming(let plan, _) = notice else { return }
-        run(plan, typed: submitted)
+        guard case .confirming(let plan, _) = notice, pending != nil else { return }
+        run(plan)
     }
 
     /// Cancel in the notch: the plan does not run, and the text is kept in Inbox as typed, which Undo removes.
     func cancel() {
-        guard case .confirming = notice else { return }
-        saveAsTyped(submitted, note: "Not run. Saved to Inbox as typed.")
+        guard case .confirming = notice, pending != nil else { return }
+        settleAsTyped(note: "Not run. Saved to Inbox as typed.")
     }
 
     func undo() {
@@ -153,42 +191,56 @@ final class QuickCapture: ObservableObject {
         }
     }
 
-    private func run(_ plan: CommandPlan, typed: String) {
+    /// Applies the pending submission's plan. A plan the store refuses, or one that changes nothing, saves the text as typed instead.
+    private func run(_ plan: CommandPlan) {
+        guard let entry = pending else { return }
         do {
-            let receipt = try app.database().apply(plan)
-            finish(QuickCaptureResult(lines: receipt.applied.map(Self.line), undo: receipt.undo))
+            let receipt = try app.database().apply(plan, reference: entry.id, text: entry.text)
+            settled(entry, QuickCaptureResult(lines: receipt.applied.map(Self.line), undo: receipt.undo))
+        } catch is CommandAlreadySettled {
+            settled(entry, nil)
+        } catch is CommandChangedNothing {
+            settleAsTyped(note: "Saved to Inbox as typed: that changed nothing in Lekon.")
         } catch {
-            saveAsTyped(typed, note: "Saved to Inbox as typed: Lekon could not do that (\(error.localizedDescription))")
+            settleAsTyped(note: "Saved to Inbox as typed: Lekon could not do that (\(error.localizedDescription))")
         }
     }
 
+    /// Saves the pending submission to Inbox as typed. When even that fails, it stays in the journal for the next launch.
+    private func settleAsTyped(note: String) {
+        guard let entry = pending else { return }
+        do {
+            let receipt = try app.database().apply(CommandPlan(steps: [.capture(title: entry.text, notes: nil)]), reference: entry.id, text: entry.text)
+            settled(entry, QuickCaptureResult(lines: receipt.applied.map(Self.line), note: note, undo: receipt.undo))
+        } catch is CommandAlreadySettled {
+            settled(entry, nil)
+        } catch {
+            pending = nil
+            show(.failed("Could not save “\(entry.text)”: \(error.localizedDescription) Lekon saves it to Inbox the next time it starts."))
+        }
+    }
+
+    private func settled(_ entry: PendingCaptures.Entry, _ value: QuickCaptureResult?) {
+        journal.remove(entry.id)
+        pending = nil
+        if let value { show(.done(value)) } else { dismiss() }
+        app.reload()
+    }
+
+    /// A save from the bar itself. It never touches the pending submission or its notice.
     @discardableResult
-    private func saveAsTyped(_ typed: String, note: String?) -> Bool {
-        // A save made from the bar while a request is out leaves that request's notice alone.
-        let aside = isBusy && typed != submitted
+    private func saveFromBar(_ typed: String, note: String?) -> Bool {
         do {
             let receipt = try app.database().apply(CommandPlan(steps: [.capture(title: typed, notes: nil)]))
-            if submitted != typed { text = "" }
-            finish(QuickCaptureResult(lines: receipt.applied.map(Self.line), note: note, undo: receipt.undo), aside: aside)
+            text = ""
+            if pending == nil { show(.done(QuickCaptureResult(lines: receipt.applied.map(Self.line), note: note, undo: receipt.undo))) }
+            app.reload()
             return true
         } catch {
-            // The bar may already be closed, so the reason shows in the notch too, and the text waits in the bar.
-            text = typed
+            // The bar stays open with the text and the reason.
             self.error = error.localizedDescription
-            if !aside {
-                submitted = ""
-                show(.failed("Could not save “\(typed)”: \(error.localizedDescription) It is still in the capture bar."))
-            }
             return false
         }
-    }
-
-    private func finish(_ value: QuickCaptureResult, aside: Bool = false) {
-        if !aside {
-            submitted = ""
-            show(.done(value))
-        }
-        app.reload()
     }
 
     static func reason(_ failure: Error, agent: String) -> String {

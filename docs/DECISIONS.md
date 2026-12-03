@@ -346,13 +346,21 @@ runs the plan in one transaction. The agent never writes to the store.
 - Lekon applies the plan without asking, and the notch shows a one-line result
   with Undo. `LekonStore.undo` puts every touched task, commitment and project
   back, and removes what the plan created, in one transaction. It refuses when
-  the user changed a touched task afterwards.
+  anything it would put back changed afterwards: a touched task, its
+  commitments, a touched project, or a project the plan created that another
+  task now uses.
 - Dropping a task, archiving a project, and changing more than three existing
   tasks in one plan wait for **Run** in the notch. **Cancel** runs nothing and
   saves the text to Inbox as typed.
-- The typed text is never lost. Option-Return, Suggestions turned off, an agent
-  that is unavailable, fails, times out, or returns nothing usable, and a plan
-  the store refuses all save the text to Inbox as typed; the notch says why.
+- The typed text is never lost. Option-Return, Suggestions turned off, text
+  longer than the 2,000 characters the agent reads, an agent that is
+  unavailable, fails, times out, or returns nothing usable, a plan that
+  changes nothing, and a plan the store refuses all save the text to Inbox as
+  typed; the notch says why. Before the bar closes, the text goes into a
+  journal in the app's defaults. The transaction that applies the plan or
+  saves the text also records the submission as settled, so a quit or crash
+  while the agent works or a plan waits for Run is saved to Inbox at the next
+  launch, exactly once.
 - The bar closes as soon as Return is pressed, so it never blocks the user.
 - Background proposals for inbox items keep the 0005 rule.
 

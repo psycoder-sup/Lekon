@@ -101,3 +101,50 @@ private func next(_ store: LekonStore, _ title: String) throws -> LekonTask {
     try store.undo(receipt.undo)
     #expect(try store.projects().map(\.id) == [home.id], "undo leaves a project it did not create")
 }
+
+// Review finding 2: Undo refuses when anything it would put back changed afterwards.
+@Test func undoRefusesAfterALaterCommitmentToAnEditedTask() throws {
+    let store = try openStore()
+    let task = try next(store, "Call the bank")
+    let receipt = try store.apply(CommandPlan(steps: [.editTask(id: task.id, CommandEdit(title: "Call the bank about the card"))]))
+    _ = try store.commitToday(task.id)
+    #expect(throws: LekonError.self) { try store.undo(receipt.undo) }
+    #expect(try store.today().committed.map(\.id) == [task.id], "the user's commitment survives")
+}
+
+@Test func undoRefusesAfterALaterCommitmentToACreatedTask() throws {
+    let store = try openStore()
+    let receipt = try store.apply(CommandPlan(steps: [.createTask(CommandNewTask(title: "Book flights", bucket: .nextAction))]))
+    _ = try store.commitToday(try #require(try store.tasks(with: [.nextAction]).first).id)
+    #expect(throws: LekonError.self) { try store.undo(receipt.undo) }
+    #expect(try store.tasks(with: [.nextAction]).count == 1)
+}
+
+@Test func undoRefusesAfterTheUserRenamedTheProjectAgain() throws {
+    let store = try openStore()
+    let work = try store.saveProject(title: "Work")
+    let receipt = try store.apply(CommandPlan(steps: [.renameProject(id: work.id, title: "Day job")]))
+    _ = try store.saveProject(id: work.id, title: "Studio")
+    #expect(throws: LekonError.self) { try store.undo(receipt.undo) }
+    #expect(try store.projects().map(\.title) == ["Studio"])
+}
+
+@Test func undoRefusesOnceAnotherTaskUsesAProjectItCreated() throws {
+    let store = try openStore()
+    let receipt = try store.apply(CommandPlan(steps: [.createTask(CommandNewTask(title: "Book flights", bucket: .nextAction, project: .create("Tokyo trip")))]))
+    let tokyo = try #require(try store.projects().first)
+    _ = try store.clarify(try store.capture(Capture(title: "Pack")).id, as: Clarification(disposition: .nextAction, project: .existing(tokyo.id)))
+    #expect(throws: LekonError.self) { try store.undo(receipt.undo) }
+    #expect(try store.projects().map(\.title) == ["Tokyo trip"])
+}
+
+// Review finding 5: a plan that changes nothing writes nothing, not even the settled marker.
+@Test func aPlanThatChangesNothingThrowsAndLeavesTheSubmissionOpen() throws {
+    let store = try openStore()
+    _ = try store.saveProject(title: "Home")
+    #expect(throws: CommandChangedNothing.self) { try store.apply(CommandPlan(steps: [.createProject(title: "home")]), reference: "quick-capture:a", text: "create project home") }
+    #expect(try !store.isSettled(reference: "quick-capture:a"))
+    _ = try store.apply(CommandPlan(steps: [.capture(title: "create project home", notes: nil)]), reference: "quick-capture:a", text: "create project home")
+    #expect(throws: CommandAlreadySettled.self) { try store.apply(CommandPlan(steps: [.capture(title: "again", notes: nil)]), reference: "quick-capture:a", text: "again") }
+    #expect(try store.tasks(with: [.inbox]).map(\.title) == ["create project home"])
+}

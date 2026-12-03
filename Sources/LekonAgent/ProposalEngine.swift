@@ -523,6 +523,7 @@ public actor ProposalEngine {
         try Task.checkCancellation()
         if let pausedUntil { throw SuggestError.rateLimited(until: pausedUntil) }
         guard case .ready(let executable, _) = availability, let backend = configuration.manifest.backend(configuration.kind) else { throw SuggestError.unavailable(availability) }
+        guard text.count <= CommandRequest.textLimit else { throw MorningFailure.failed("The text is longer than Suggestions read (\(CommandRequest.textLimit) characters).") }
         let request = try CommandRequest(text: text, store: store, now: Date(), timeZone: configuration.timeZone)
         let session: AgentSession
         do {

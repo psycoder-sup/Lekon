@@ -61,6 +61,7 @@ struct LekonApplication: App {
                 .onAppear {
                     if captureController == nil {
                         captureController = CaptureController(model: model)
+                        captureController?.capture.recoverPending()
                     }
                     if todayChip == nil {
                         todayChip = TodayChipController(model: model)
