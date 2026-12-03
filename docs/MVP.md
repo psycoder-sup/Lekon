@@ -33,6 +33,9 @@ system loses trust. Lekon's bet is that this step belongs in a conversation.
   user's own `claude` or `codex` binary with no tools and stores a proposed
   clarification for each new inbox item. Nothing is filed until the user accepts.
   See [DECISIONS.md](DECISIONS.md) 0005 and 0010.
+- **Quick capture commands**: with Suggestions on, text typed into the capture bar
+  goes to the same agent, which answers with a plan of Lekon operations. Lekon
+  validates and applies it with Undo; see [DECISIONS.md](DECISIONS.md) 0011.
 
 ## Out of scope
 

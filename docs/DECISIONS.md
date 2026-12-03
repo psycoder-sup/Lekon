@@ -94,6 +94,11 @@ The rule that the AI proposes and never files is unchanged.
 **Consequence:** proposals were deferred out of the MVP with the model layer
 (0007). 0010 brings them back.
 
+**Amended 2026-12-03.** A command the user types into the quick capture bar is
+not an inbox item waiting for triage: the user asked for it to be done. 0011
+lets Lekon apply the plan the agent returns for it, with Undo. Proposals for
+inbox items, made in the background, still file nothing until the user accepts.
+
 ---
 
 ## 0006 — Bring your own model, with an on-device default
@@ -321,3 +326,37 @@ Suggestions.
 table. `REVIEW.md` failure mode 6 now guards the new rule. The proposal store is
 in `LekonCore`: proposals live in their own table, and accepting one is a single
 transaction that files the task and marks the proposal accepted.
+
+---
+
+## 0011 — Quick capture commands are applied, with Undo
+
+**Status:** Accepted. Amends 0005 and 0010 for the quick capture bar only.
+
+**Decided 2026-12-03** by the owner. With Suggestions on, Return in the quick
+capture bar (Command-Shift-L) sends the typed text to the user's agent, run as
+in 0010: the user's own binary, no tools, no MCP server, one JSON object out.
+That object is a plan of steps from a closed list of Lekon operations: capture,
+create a task (bucket, project or new project, contexts, due, waiting on,
+estimate, today), edit a task, complete, commit or uncommit today, drop a task,
+create, rename or archive a project. `CommandRequest.validate` keeps only steps
+that name listed ids and that the store would accept, and `LekonStore.apply`
+runs the plan in one transaction. The agent never writes to the store.
+
+- Lekon applies the plan without asking, and the notch shows a one-line result
+  with Undo. `LekonStore.undo` puts every touched task, commitment and project
+  back, and removes what the plan created, in one transaction. It refuses when
+  the user changed a touched task afterwards.
+- Dropping a task, archiving a project, and changing more than three existing
+  tasks in one plan wait for **Run** in the notch. **Cancel** runs nothing and
+  saves the text to Inbox as typed.
+- The typed text is never lost. Option-Return, Suggestions turned off, an agent
+  that is unavailable, fails, times out, or returns nothing usable, and a plan
+  the store refuses all save the text to Inbox as typed; the notch says why.
+- The bar closes as soon as Return is pressed, so it never blocks the user.
+- Background proposals for inbox items keep the 0005 rule.
+
+**Why.** The owner wants to run Lekon by typing what they mean, and a typed
+command is the user's own decision, which 0005 exists to protect. Undo and the
+confirmation for drops, archives and bulk changes keep a wrong plan cheap to
+take back.
