@@ -161,6 +161,23 @@ private func fresh(now: Date = instant("2026-10-30T03:00:00Z"), origin: String =
     patch.project = .clear
     #expect(try store.update(task.id,with:patch).projectTitle == nil)
 }
+@Test func archivingAProjectKeepsItsTasksAndNeedsAnExactId() throws {
+    let store = try fresh(), garden = try store.saveProject(title:"Garden"), kept = try store.saveProject(title:"Kitchen")
+    let task = try store.capture(Capture(title:"Plant bulbs"))
+    _ = try store.clarify(task.id,as:Clarification(disposition:.nextAction,project:.existing(garden.id)))
+    #expect(throws:LekonError.self) { try store.archiveProject("Garden") }
+    #expect(try store.projects().map(\.id).sorted() == [garden.id,kept.id].sorted())
+    #expect(try store.archiveProject(garden.id) == Project(id:garden.id,title:"Garden",archived:true))
+    #expect(try store.archiveProject(garden.id).archived)
+    #expect(try store.projects().map(\.id) == [kept.id])
+    let after = try store.show(task.id).task
+    #expect(after.status == .nextAction); #expect(after.project == garden.id); #expect(after.projectTitle == "Garden")
+    #expect(try store.list().items.map(\.id).contains(task.id))
+    #expect(!(try store.review().stalledProjects.map(\.id).contains(garden.id)))
+    var patch = TaskPatch(); patch.project = .set(.existing(garden.id))
+    #expect(throws:LekonError.self) { try store.update(task.id,with:patch) }
+    #expect(throws:LekonError.self) { try store.archiveProject("no-such-project") }
+}
 @Test func clarifySetsPreservesAndClearsNotes() throws {
     let store = try fresh()
     let kept = try store.capture(Capture(title:"Book flights",notes:"captured"))

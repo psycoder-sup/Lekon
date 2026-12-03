@@ -33,7 +33,8 @@
     { "name": "list", "description": "List tasks by status, project, tag or due date." },
     { "name": "show", "description": "Show one task with every field and its commitment history." },
     { "name": "search", "description": "Search task titles and notes." },
-    { "name": "review", "description": "The weekly review: stalled projects, old waiting-for and someday items, commitment stats." }
+    { "name": "review", "description": "The weekly review: stalled projects, old waiting-for and someday items, commitment stats." },
+    { "name": "archive_project", "description": "Remove a project by its exact id. Its tasks are kept." }
   ],
   "keywords": ["todo", "tasks", "ai-agent", "productivity", "macos"],
   "compatibility": {

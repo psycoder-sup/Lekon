@@ -74,6 +74,7 @@ actor LekonAdapter {
             case "complete": return try result(store.complete(arguments.requiredString("id")))
             case "commit_today": return try result(store.commitToday(arguments.requiredString("id")))
             case "uncommit_today": return try result(store.uncommitToday(arguments.requiredString("id")))
+            case "archive_project": return try result(store.archiveProject(arguments.requiredString("id")))
             case "today": return try result(store.today())
             case "list":
                 return try result(store.list(TaskQuery(

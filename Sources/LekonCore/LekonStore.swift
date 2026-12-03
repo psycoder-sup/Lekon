@@ -359,7 +359,13 @@ public final class LekonStore: @unchecked Sendable {
             try db.execute(sql:"INSERT INTO contexts(id,label) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label",arguments:[value.id,value.label]); return value
         }
     }
-    public func archiveProject(_ id: String) throws { try write { try $0.execute(sql:"UPDATE projects SET archived = 1 WHERE id = ?",arguments:[id]) } }
+    /// Lekon's only way to remove a project, shared by the app's Archive button and the MCP archive_project tool. The row stays, so its tasks keep their project and stay in their buckets.
+    @discardableResult public func archiveProject(_ id: String) throws -> Project {
+        try write { db in
+            guard let title = try String.fetchOne(db,sql:"SELECT title FROM projects WHERE id = ?",arguments:[id]) else { throw LekonError("Project not found. Read lekon://projects and pass its exact id.") }
+            try db.execute(sql:"UPDATE projects SET archived = 1 WHERE id = ?",arguments:[id]); return Project(id:id,title:title,archived:true)
+        }
+    }
     public func archiveContext(_ id: String) throws { try write { try $0.execute(sql:"UPDATE contexts SET archived = 1 WHERE id = ?",arguments:[id]) } }
     private func proposal(_ row: Row) throws -> Proposal {
         guard let agent = AgentKind(rawValue: row["agent"]), let state = ProposalState(rawValue: row["state"]) else { throw InvalidProposal(message: "A stored proposal has an unknown agent or state.") }

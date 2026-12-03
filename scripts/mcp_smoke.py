@@ -86,6 +86,7 @@ class Client:
 TOOL_NAMES = {
     "capture", "clarify", "update", "complete", "commit_today",
     "uncommit_today", "today", "list", "show", "search", "review", "merge",
+    "archive_project",
 }
 
 
@@ -99,8 +100,10 @@ def exercise(binary, database):
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             clients = list(pool.map(lambda _: Client(binary, database), range(2)))
         first, second = clients
-        names = {tool["name"] for tool in first.request("tools/list")["tools"]}
-        assert names == TOOL_NAMES, names
+        listed = {tool["name"]: tool for tool in first.request("tools/list")["tools"]}
+        assert set(listed) == TOOL_NAMES, set(listed)
+        assert listed["archive_project"]["annotations"]["destructiveHint"] is True, listed["archive_project"]
+        assert listed["archive_project"]["inputSchema"]["required"] == ["id"], listed["archive_project"]
         resources = first.request("resources/list")["resources"]
         assert {item["uri"] for item in resources} == {"lekon://projects", "lekon://contexts"}
         first.resource("lekon://contexts")
@@ -187,6 +190,17 @@ def exercise(binary, database):
         first.tool("list", {"cursor": "invalid"}, error=True)
         review = first.tool("review")
         assert review is not None
+        project = next(item for item in first.resource("lekon://projects") if item["title"] == "Celebrate birthday")
+        first.tool("archive_project", {"id": project["title"]}, error=True)
+        first.tool("archive_project", {"id": "no-such-project"}, error=True)
+        archived = first.tool("archive_project", {"id": project["id"]})
+        assert archived == {"id": project["id"], "title": "Celebrate birthday", "archived": True}, archived
+        assert first.tool("archive_project", {"id": project["id"]}) == archived
+        assert project["id"] not in identifiers(first.resource("lekon://projects"))
+        kept = first.tool("show", {"id": task_id})["task"]
+        assert kept["status"] == "done" and kept["project"] == project["id"], kept
+        assert kept["project_title"] == "Celebrate birthday", kept
+        first.tool("list", {"project": project["id"]}, error=True)
         for client in clients:
             client.close()
         clients = [Client(binary, database)]
@@ -219,8 +233,8 @@ def exercise(binary, database):
         connection.commit()
         connection.close()
         assert len(running.tool("list", {"status": "inbox"})["items"]) == count
-        print("PASS. Twelve tools, two resources, concurrent startup and capture, provenance,")
-        print("validation, project atomicity, Today, commitment history, paging, literal search,")
+        print("PASS. Thirteen tools, two resources, concurrent startup and capture, provenance,")
+        print("validation, project atomicity, project archiving, Today, commitment history, paging, literal search,")
         print("disk persistence, reconnect idempotency, experimental client capabilities,")
         print("refusal to write to a newer schema, and clean EOF shutdown.")
     finally:

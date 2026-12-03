@@ -4,7 +4,7 @@
 > the same contract is the source for the remote HTTPS transport later.
 
 The tool surface *is* the product in the MVP — it is the only way an assistant
-reaches Lekon. Twelve tools and two resources.
+reaches Lekon. Thirteen tools and two resources.
 
 ## Design rules
 
@@ -44,7 +44,7 @@ These belong in the tool descriptions, where the model will actually read them.
 | --- | --- |
 | Capture freely — anything the user mentions can go to the inbox | `capture` |
 | Never commit to today unless the user said so in this conversation | `commit_today` |
-| Never drop or delete; surface it and let the user decide | `update` |
+| Never drop or delete; surface it and let the user decide | `update`, `archive_project` |
 | Ask before filing a likely duplicate; never merge or confirm distinct on your own | `clarify`, `merge` |
 | Someday is a judgment about the user's life, not a text pattern — ask | `clarify` |
 | Waiting-for comes *after* you ask someone, not before | `clarify` |
@@ -101,6 +101,14 @@ Sets or clears the Today stamp. The status does not change — a commitment is a
 intention that expires tonight, not a bucket. Description states the guardrail:
 only when the user explicitly said they would do it today.
 
+**`archive_project(id)`**
+Removes a project, and only after the user asked for that project to go. It is
+the app's own Archive action, the only way Lekon removes a project: the project
+leaves `lekon://projects`, pickers, `list` filters and `review`, while its tasks
+keep their status and still name it. Nothing is deleted. Takes the exact id,
+never a title, so a fuzzy match cannot remove the wrong project. Annotated
+destructive; repeating it is safe.
+
 ### Reading
 
 **`today()`**
@@ -137,7 +145,8 @@ resources rather than tools so they do not consume tool slots.
 
 ## Not in the contract
 
-- No tool deletes anything permanently. `dropped` is a status with a tombstone.
+- No tool deletes anything permanently. `dropped` is a status with a tombstone,
+  and `archive_project` hides a project without deleting it or its tasks.
 - No tool reads or writes settings.
 - No bulk write. An assistant clarifying ten items makes ten calls, each one
   individually visible and individually undoable.
