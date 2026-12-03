@@ -1,0 +1,874 @@
+# Sync with Supabase — design
+
+> Status: **proposed**, design only. Nothing here is built. The decision it asks
+> for is [DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person-proposed).
+> Written 2026-12-03 from the code at `67153af` (release 0.2.5), and revised
+> the same day with the owner's answers to the first open questions (see
+> "Decided by the owner" at the end).
+
+## The goal
+
+Each person who uses Lekon has their own account, and their tasks follow them
+to their other Macs, a future iPhone app, and the planned Windows app. The
+hosted side is one Supabase project on the free plan.
+
+Fixed by the owner before this design:
+
+- **Accounts:** a public release. Anyone can sign up for their own account
+  (Supabase Auth, email and password, behind a CAPTCHA). Row Level Security (RLS) isolates every user; one user never
+  sees another's data.
+- **Local-first:** the local SQLite file stays the store the app works from.
+  The notch, quick capture, Glance, the MCP helper and the agent runner keep
+  reading and writing it, at local speed. Sync runs in the background, the app
+  works fully offline, and changes sync when the network comes back.
+- **Devices:** more Macs now; an iPhone app later (not built here); the Windows
+  app (Tauri) in mind. The protocol must not depend on Swift.
+
+## What exists today
+
+Read from `Sources/LekonCore/LekonStore.swift` and `QuickCommand.swift`.
+
+| Table | Key | Timestamps | Deletes | Notes |
+| --- | --- | --- | --- | --- |
+| `tasks` | `seq` (local autoincrement) + `id` TEXT UNIQUE (lowercase UUID) | `created_at`, `updated_at` REAL seconds; `completed_at`, `dropped_at`, `waiting_since` | Only quick capture **Undo** hard-deletes a task it created | `seq` orders lists and backs the `list` cursor. Coupled invariants: `waiting_for` needs `waiting_on`, `scheduled` needs a due, `due_day` xor `due_at` |
+| `projects` | `id` TEXT (UUID) | none | Undo deletes a project it created when unused, else archives it | `title` not unique; `archived` flag |
+| `contexts` | `id` TEXT (UUID) | none | none (archive) | `label` is `UNIQUE COLLATE NOCASE` across **all** rows, archived included |
+| `task_contexts` | (`task_id`, `context_id`) | none | `persist` deletes and reinserts every tag on every task write | |
+| `commitments` | (`task_id`, `local_day`) | `committed_at`, `withdrawn_at`, `completed_at` | Undo deletes and reinserts a task's rows | Decision 0004's history table |
+| `capture_requests` | (`source`, `client_ref`) | none | none | MCP `capture` idempotency and the quick capture "settled" journal (0011). Per device by nature |
+| `proposals` | `id` TEXT (UUID) | `created_at`, `task_updated_at` | Re-proposing deletes the old row | Model output, one pending per task (0005, 0010) |
+
+Facts that shape the design:
+
+1. **Ids are already client-generated lowercase UUIDs** (`UUID().uuidString.lowercased()`
+   for tasks, projects, contexts and proposals). No id rewrite is needed;
+   migration only has to validate them. `seq` stays local and never syncs.
+2. **Three processes write the file.** The app, the stdio MCP helper
+   (`LekonMCP`, one per connected assistant, `origin` = client name) and the
+   agent probe all open it through `LekonStore.open`. Change tracking therefore
+   has to live in SQLite (triggers), not in app-side Swift, or MCP writes would
+   never sync.
+3. **`updated_at` cannot be the sync clock.** Undo (0011) writes the task's
+   *old* snapshot back through `persist`, including its old `updated_at`. Under
+   0003's "last write wins on `updated_at`" that restore would lose to the
+   server's newer copy and Undo would silently not sync. `updated_at` stays a
+   domain field ("last edited"), synced like any other, and a separate clock
+   orders writes.
+4. **There are hard deletes** (Undo of created tasks, projects, commitments and
+   tag rows), so tombstones are needed even though the user-facing model never
+   deletes (`dropped` is a status).
+5. **No timestamps on projects, contexts, tag links.** The clock has to be added
+   for them.
+6. The app already polls the store (`refreshToday`), because the MCP helper
+   writes from another process. Remote changes arriving through the app's own
+   sync engine can refresh the UI directly.
+
+Existing decisions this touches: 0002 (Windows "not designed for"), 0003 (the
+hub: kept in spirit, two rules changed), 0007 (MVP has no hub or sync —
+superseded for sync), 0008 (encrypted hub vs remote MCP — still open, this
+design keeps the door open), and `REVIEW.md` failure mode 6, which today calls a
+sync or remote dependency a bad change. See the proposed record 0012.
+
+## 1. Sync approach
+
+### Options
+
+| | Hand-rolled push/pull over Supabase (RPC + RLS, Realtime as a poke) | PowerSync + Supabase | ElectricSQL + Supabase | CloudKit / iCloud |
+| --- | --- | --- | --- | --- |
+| How it works | Two Postgres functions, `sync_push` and `sync_pull`, called over PostgREST with the user's JWT. A per-user change sequence is the cursor. Merge runs in Postgres and on each client by the same written rules | A hosted PowerSync service streams "buckets" defined by sync rules from Postgres logical replication into a client SQLite; writes go up through your own upload code (PostgREST) | Electric streams "shapes" (read path) over HTTP; writes are entirely yours | Apple's private database per iCloud account |
+| Client fit | Any HTTP client: Swift on Mac and iPhone, TypeScript or Rust in Tauri | Swift SDK; its GRDB integration is **alpha** (shares the `DatabasePool`; schema updates not supported yet). JS and others exist | No Swift client; you would write one | Apple only — rules out Windows and conflicts with the Supabase decision |
+| Free tier | Supabase free only | Supabase free **plus** PowerSync free: soft caps, 50 concurrent clients, and the instance is **deactivated after a week of inactivity** — a second pause on top of Supabase's | Electric Cloud or self-host; another service | Free, but not Supabase |
+| Offline correctness | As good as the merge rules below; we own and test them | Strong read path; conflict handling on writes is still yours (it just replays your upload queue) | Read path only | Record-level, server change tags |
+| Complexity | Medium: triggers, a merge module, two SQL functions, tests | Lower on the read path, but its SQLite schema is views over JSON tables, which fights `LekonStore`'s typed schema and `CHECK` constraints; GRDB bridge alpha | High for this stack | Low for Apple, impossible for Windows |
+| Lock-in | Plain Postgres + PostgREST; moving off Supabase means re-pointing two functions and auth | PowerSync service and sync-rules format | Electric protocol | Apple |
+
+### Recommendation: hand-rolled push/pull over Supabase
+
+It is the 0003 hub design on Supabase's Postgres: client UUIDs, tombstones, a
+server-assigned delta cursor. It needs one hosted service, not two, it keeps
+GRDB and `LekonStore` as they are, and the protocol is two JSON calls any
+platform can make. The data is small (one person's tasks), so the work
+PowerSync saves at scale does not pay for its second free-tier pause, its alpha
+GRDB bridge, or its schema model. Realtime is used only as a "you have changes"
+poke; correctness never depends on it.
+
+Revisit PowerSync if the Windows or iPhone client turns out to need a managed
+read path, or the GRDB integration leaves alpha.
+
+### Shape of the protocol
+
+```
+client                                   Supabase
+------                                   --------
+local write (any process) → trigger marks (table,row,group) dirty with an HLC
+app sync loop:
+  POST /rpc/sync_push {changes:[…]}  →  per user: lock, merge each change by
+                                         group clock, bump user's seq, stamp
+                                         row.server_seq, return accepted/rejected
+  POST /rpc/sync_pull {after_seq,limit} → rows with server_seq > after_seq,
+                                         ordered, has_more
+  apply pulled rows locally (same merge rules), advance cursor
+Realtime: subscribe to own row in sync_heads → on change, pull
+fallback: pull every 15 min while the app runs, and on wake/reachability
+```
+
+**Gap-free cursor.** A global `bigserial` can commit out of order, so a puller
+could skip a row whose lower sequence committed late. `sync_push` takes
+`pg_advisory_xact_lock(hashtextextended(user_id::text, 0))` and assigns
+`server_seq` from a per-user counter row (`sync_heads.last_seq`) updated in the
+same transaction. Pushes are serialized per user (cheap: one person, a few
+devices), and each user's sequence is gap-free and commit-ordered.
+
+## 2. Data model
+
+### Postgres (Supabase)
+
+One table per synced entity. Every table:
+
+```sql
+user_id     uuid not null default auth.uid() references auth.users on delete cascade,
+id          uuid not null,             -- the client UUID
+clocks      jsonb not null,            -- {"<group>": "<hlc>"} per field group (§3)
+deleted     boolean not null default false,  -- tombstone
+server_seq  bigint not null,           -- per-user change sequence
+server_at   timestamptz not null default now(),
+primary key (user_id, id)
+```
+
+`(user_id, id)` rather than `id` alone: with a global key, a user who pushes an
+id another user owns would get a conflict, which leaks that the id exists.
+
+| Postgres table | Columns beyond the common ones | Key |
+| --- | --- | --- |
+| `tasks` | `title`, `notes`, `status`, `project_id`, `due_day`, `due_at`, `due_timezone`, `waiting_on`, `waiting_since`, `estimate_minutes`, `source`, `created_at`, `updated_at`, `completed_at`, `dropped_at`, `merged_into` (timestamps as `timestamptz`), with the same `CHECK`s as SQLite | `(user_id, id)` |
+| `projects` | `title`, `archived` | `(user_id, id)` |
+| `contexts` | `label`, `archived`; unique `(user_id, lower(label)) where not archived and not deleted` | `(user_id, id)` |
+| `task_contexts` | `task_id`, `context_id`, `present boolean` | `(user_id, task_id, context_id)` |
+| `commitments` | `task_id`, `local_day`, `time_zone`, `committed_at`, `withdrawn_at`, `completed_at` | `(user_id, task_id, local_day)` |
+| `devices` | `name`, `suggestions_on`, `last_seen_at` (synced like the others, for §5) | `(user_id, id)` |
+| `sync_heads` | `last_seq bigint`, rate counters (§7); written only by `sync_push`/`sync_pull` | `(user_id)` |
+
+Not synced, and why:
+
+- `capture_requests`: idempotency for one device's MCP retries and quick
+  capture journal. A retry always hits the device that made it.
+- `proposals`: model output from one Mac's agent. They stay per device, and
+  Suggestions runs on one Mac only (owner's decision, §5).
+- `seq`, `grdb_migrations`, settings in user defaults, agent folders: local.
+- Nothing from the Keychain, ever (0006).
+
+Synced but small: `devices` (`device_id`, name, `suggestions_on`,
+`last_seen_at`), used only for the one-Mac Suggestions rule (§5).
+
+`sync_push` enforces field size limits, rate limits and a global size stop
+(§7), because the 500 MB is shared by every user. A change over a limit is
+rejected, not truncated.
+
+Foreign keys are not declared between synced tables on the server (a pull or a
+push can arrive in any order across devices); the client enforces them on
+apply (§3, "References").
+
+### RLS and grants
+
+```sql
+alter table tasks enable row level security;   -- every synced table
+create policy own_rows on tasks for select to authenticated
+  using (user_id = (select auth.uid()));   -- own rows stay readable whatever the plan (§9)
+create policy own_insert on tasks for insert to authenticated
+  with check (user_id = (select auth.uid()) and (select private.sync_can_write()));
+create policy own_update on tasks for update to authenticated
+  using (user_id = (select auth.uid()) and (select private.sync_can_write()))
+  with check (user_id = (select auth.uid()));
+-- no delete policy: tombstones only; rows leave by account deletion (cascade)
+revoke all on tasks from anon;
+grant select, insert, update on tasks to authenticated;
+```
+
+- `sync_push` and `sync_pull` are `security invoker` with `set search_path = ''`,
+  so RLS applies to them as defence in depth, and they read the user only from
+  `auth.uid()`, never from an argument.
+- `private.sync_can_write()` reads the caller's row in `entitlements` (§9).
+  The insert and update policies call it, so a lapsed or never-entitled
+  account cannot write, refused by Postgres itself, not only by the app or
+  `sync_push`, which also checks first to return a clear "sync is not active
+  for this account" error. Reading needs no entitlement: a signed-in user can
+  always pull their own rows.
+- Reports say projects created after 2026-05-30 (and free projects from
+  2026-10-30) no longer expose new tables to the Data API by default; the
+  migrations grant explicitly either way. Verify against Supabase's changelog
+  when phase 3 starts.
+- Direct PostgREST writes to the tables are possible for a signed-in user and
+  can only touch their own rows. They skip merge, so a client should never use
+  them; the price of a misbehaving client is its own data only.
+
+### Local SQLite (migration `v5`, phase 1)
+
+The domain tables do not change shape, except one fix:
+
+- `contexts`: rebuild with a partial unique index on `label` for active rows
+  only, so an archived duplicate from another device can be applied.
+
+New tables:
+
+```sql
+-- One clock per (row, field group). dirty = not yet acknowledged by the server.
+CREATE TABLE sync_clocks (tbl TEXT, row_id TEXT, grp TEXT, hlc TEXT NOT NULL,
+                          dirty INTEGER NOT NULL, PRIMARY KEY (tbl, row_id, grp));
+-- Single row: the account this file belongs to, the pull cursor, and the apply flag.
+CREATE TABLE sync_state (id INTEGER PRIMARY KEY CHECK (id = 1), account_id TEXT,
+                         device_id TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0,
+                         applying INTEGER NOT NULL DEFAULT 0, last_hlc TEXT);
+-- Staging for a pull that spans several pages (see "References").
+CREATE TABLE sync_incoming (tbl TEXT, row_id TEXT, body TEXT, server_seq INTEGER);
+```
+
+Triggers on every synced table, `AFTER INSERT/UPDATE/DELETE ... WHEN
+(SELECT applying FROM sync_state) = 0`: for each field group whose columns
+changed (`OLD.x IS NOT NEW.x`), upsert `sync_clocks` with `hlc =
+lekon_hlc()` and `dirty = 1`; on delete, the group `deleted`. `lekon_hlc()` is
+a SQL function `LekonStore` registers on every connection
+(`Configuration.prepareDatabase`), so the app, the MCP helper and the probe all
+stamp writes the same way, and a tool that writes the file without
+`LekonStore` fails loudly instead of writing an unclocked change. Triggers keep
+working while signed out, so the clocks are already right on first sign-in.
+
+`persist` currently deletes and reinserts all `task_contexts`; phase 1 changes
+it to insert and delete only the difference, so an edit to a title does not
+churn tag clocks.
+
+## 3. Conflict rules
+
+### Clock
+
+A **hybrid logical clock** per device: `<wall ms, 13 digits>-<counter, 4 hex>-<device id>`,
+fixed width so string order is time order. It is `max(local wall, last seen)`
+plus a counter, and it advances past every clock the device pulls, so causal
+order holds even when a Mac's clock is behind.
+
+A clock far ahead would win every merge forever. `sync_push` rejects a change
+whose wall time is more than 5 minutes ahead of the server's `now()`; the
+client keeps the change queued and shows "This Mac's clock is wrong" in sync
+status. The server's time comes back on every call, so the client can show the
+skew.
+
+### Merge: last writer wins per field group
+
+0003 says row-level last-writer-wins. Per row is too coarse: editing the title
+on one Mac and completing the task on another, both offline, would lose one of
+them. Per single field is too fine: it can combine `status = waiting_for` from
+one device with `waiting_on = NULL` from another and break the store's
+invariants. So fields merge in **groups**, each group a unit:
+
+| Table | Group | Columns |
+| --- | --- | --- |
+| tasks | `title` | `title` |
+| | `notes` | `notes` |
+| | `state` | `status`, `completed_at`, `dropped_at`, `merged_into`, `waiting_on`, `waiting_since`, `due_day`, `due_at`, `due_timezone` |
+| | `project` | `project_id` |
+| | `estimate` | `estimate_minutes` |
+| | `meta` | `updated_at` (max of both), `created_at`, `source` (first write) |
+| projects | `title`, `archived` | |
+| contexts | `label`, `archived` | |
+| task_contexts | `present` | per (task, context) pair: tag add and remove merge independently |
+| commitments | `committed`, `withdrawn`, `completed` | each timestamp separately; a row per (task, day) |
+| all | `deleted` | tombstone |
+
+Every invariant the store checks lives inside one group, so any combination of
+winning groups is a valid row. The merge for a row is: for each group, keep the
+side with the greater clock; equal clocks are the same write. The same rules
+run in `sync_push` (Postgres) and in the client's apply, and are pinned by a
+shared set of JSON test vectors that the Swift, SQL and later TypeScript
+implementations must all pass.
+
+Other rules:
+
+- **Delete vs edit:** a tombstone wins over edits with an older clock, and
+  loses to a later one (the row comes back). In practice tombstones come only
+  from Undo of something just created.
+- **References:** a pulled tombstone for a project or context that a local live
+  row still uses becomes `archived` instead — the same thing Undo already does
+  for a used project. A task tombstone also tombstones its tag links and
+  commitments. A pull is staged in `sync_incoming` until `has_more` is false and
+  applied in one transaction with `PRAGMA defer_foreign_keys = ON`, because a
+  row's `server_seq` is its last change, so a tag link can arrive in an earlier
+  page than the task it points to.
+- **Context labels:** two devices offline both create "phone". When applying
+  makes two active contexts share a label (case-insensitive), every device keeps
+  the smaller id, re-points tag links from the other, and archives it. The rule
+  is deterministic, so every device makes the same change.
+- **Undo across devices:** Undo restores through `persist`, which the triggers
+  see as a new write with a new clock, so it syncs. Undo already refuses when
+  `updated_at` changed; a pulled change sets `updated_at`, so Undo also refuses
+  after another device touched the task — correct.
+- **Commitments and time zones:** keyed by `local_day` string, so a Mac in
+  another time zone commits to its own day. Decision 0004 is unaffected.
+- **Duplicate titles** are never merged automatically; `clarify`'s duplicate
+  check and `merge` stay the user's call.
+
+Notes edited on two devices offline: the newest edit wins and the other is
+lost (owner's decision). This is the one place a user could lose typed text;
+a local conflict list can be added later if it is ever reported.
+
+## 4. Accounts and sign-in
+
+Owner's decisions (2026-12-03): sign-up is **open to anyone, behind a
+CAPTCHA**; sign-in is **email and password**; Supabase's **Confirm email is
+off**, so the project sends no auth email and needs no custom SMTP at first;
+password reset by email waits for a custom SMTP provider; Sign in with Apple
+comes with the iPhone app.
+
+### Supabase settings
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Email provider | on | Email and password |
+| Confirm email | **off** | No email is sent, so the built-in sender's limits never matter. A new account is signed in at once |
+| Secure password change | **off** | When on, it emails a reauthentication code |
+| Minimum password length | 10, letters and digits | Free plan setting |
+| Leaked password protection | off on free; **on when moving to Pro** | It is a Pro plan feature |
+| CAPTCHA (Bot and Abuse Protection) | **Cloudflare Turnstile** | See §7 |
+| Before User Created hook | Postgres function, on | Refuses sign-ups when the database is near full (§7) |
+| Anonymous sign-ins, phone, OAuth providers | off | Not used until the iPhone app adds Apple |
+| Auth rate limits | tightened (§7) | |
+
+### Sign-up and sign-in in the app
+
+Settings → Account shows **Create account** and **Sign in**, both with email
+and password. Before either call, Lekon shows the Turnstile check in a small
+sheet (§7) and passes its token as `captchaToken`; with CAPTCHA on, Supabase
+requires a token for sign-up, password sign-in, and password recovery, but not
+for refreshing a session, so a signed-in Mac never sees the check again.
+
+Create account also shows, and asks the user to accept:
+
+- the privacy notice (§8),
+- "There is no password reset yet. Keep this password in a password manager,"
+- "Lekon does not check that this email address is yours yet; it is your
+  sign-in name."
+
+With Confirm email off, an email address is a login name, not a verified
+contact: anyone can register any address, and an existing address answers
+"already registered". Both are accepted for now and fixed when email
+confirmation arrives with SMTP.
+
+The app never stores the password. The `supabase-swift` Auth module stores the
+session (access and refresh token) in the Keychain, this device only, and
+refreshes it. Only the app process signs in and talks to the network. The MCP
+helper never reads the Keychain item and never opens a connection: sync is the
+app's job, and a write the helper makes while the app is closed waits in
+`sync_clocks` until the app runs. Decision 0010's rule that Lekon never
+touches the *agent vendor's* credentials is unaffected: these are Lekon's own
+account tokens.
+
+### Until there is a password reset
+
+No auth email can be sent, so "Forgot password?" is not offered. What a user
+does instead:
+
+1. **Still signed in on any device** (the common case: sessions do not expire
+   on their own): Settings → Account → **Set a new password**. Lekon first
+   asks macOS to confirm the person at the Mac (Touch ID or the Mac login
+   password, through `LocalAuthentication`), then calls `updateUser(password:)`.
+   The old password is not asked, because the user who needs this has
+   forgotten it; the Mac's own login check stands in for it (owner's
+   decision). Supabase's "require current password" option stays off for
+   this. Every other device stays signed in.
+2. **Signed out everywhere and the password is lost:** the account cannot be
+   recovered, and the owner does not reset passwords on request, because
+   without email there is no way to check who is asking. The tasks are not
+   lost: every Mac that was signed in kept a full copy (sign-out keeps it by
+   default, §5). The user creates a new account on that Mac; first sign-in
+   adds this Mac's copy to it. The old account stays on the server, untouched:
+   accounts are never deleted automatically (owner's decision, §7).
+3. **When custom SMTP is added** (for example Resend): turn on password
+   recovery (`resetPasswordForEmail`, CAPTCHA-protected) with a 6-digit
+   recovery code typed into the app, so no URL scheme is needed; turn on
+   Confirm email for new sign-ups; ask existing accounts to confirm their
+   address at their next sign-in, without blocking sync (owner's decision).
+   These become a later phase.
+
+### Sign-out
+
+The session is revoked (`signOut(scope: .local)`) and deleted from the
+Keychain, the sync loop stops, and Lekon **asks each time**:
+
+- **Keep a copy on this Mac** (default). The file is detached: `account_id`
+  is cleared, so the Mac is local-only, and the next sign-in is a first
+  sign-in.
+- **Remove from this Mac.** A backup is written first (`VACUUM INTO`), then
+  the store is emptied.
+
+Signed out — the default, and forever for anyone who never signs in — Lekon is
+exactly today's app: no network call, no account UI beyond a "Sign in to sync"
+row in Settings.
+
+### Account deletion
+
+Settings → Account → **Delete account** asks for the password (and a Turnstile
+check), then calls a Supabase Edge Function `delete-account`. The function
+verifies the caller's JWT and calls `auth.admin.deleteUser(uid)` with the
+service role key, which exists only in the Edge Function's environment.
+`on delete cascade` removes every synced row and the user's `sync_heads`.
+Local data is then handled like sign-out (keep or remove). Deleted data
+remains only in the owner's encrypted backups until they age out (§6). The
+iPhone app will need the same button (App Store rule 5.1.1(v)).
+
+### Sign in with Apple
+
+Not on the Mac for now: Lekon ships outside the Mac App Store with Developer
+ID, and Apple supports the Sign in with Apple capability only for Mac App
+Store distribution. It arrives with the iPhone app, where it is native
+(`signInWithIdToken`, no rotating secret). An existing email account links an
+Apple identity through Supabase identity linking.
+
+## 5. First sign-in and more Macs
+
+First sign-in on a Mac:
+
+1. Write a backup with `VACUUM INTO` beside the database
+   (`Lekon-before-sync-<date>.sqlite`).
+2. Validate that every synced id is a UUID. Any that is not (only hand-made test
+   data) is rewritten in one transaction with its references.
+3. Set `account_id`, a fresh `device_id`, and mark every row's clocks dirty.
+4. Pull the account. If the account is empty, push everything. If both sides
+   have data, ask once:
+   - **Merge this Mac into your account** (default): push and pull; the merge
+     rules above settle overlaps, and context labels deduplicate. Identical
+     tasks made separately on two Macs stay two tasks (different ids); the
+     user can merge them.
+   - **Use your account's data on this Mac**: replace the local store with the
+     account (the backup from step 1 stays).
+5. If the file still belongs to a *different* account (`account_id` set and
+   not this user, for example a session that ended without a sign-out), Lekon
+   never merges silently. It offers "Use this account's data", "Add these
+   tasks to this account" (named as tasks from another account, confirmed
+   separately — the password-lost path in §4 needs it), or Cancel.
+
+A second Mac signing in to the same account is the same flow. Each device has
+its own `device_id` in the HLC and its own cursor. The MCP helper on each Mac
+keeps writing its own local file; its writes sync through that Mac's app.
+
+### Suggestions on one Mac
+
+Owner's decision: proposals stay per device, and Suggestions runs on one Mac
+only. The Suggestions switch stays a per-Mac setting, and a small synced
+`devices` table (`device_id`, a name such as "MacBook Air", `suggestions_on`,
+`last_seen_at`) lets the app enforce "one Mac": turning Suggestions on asks
+"Suggestions is on for MacBook Air. Move it to this Mac?", and moving it
+switches the other Mac's row off, which that Mac obeys at its next pull. A
+device not seen for 30 days does not block. That Mac proposes for every inbox
+item, including items captured on other devices, and its proposals show only
+on that Mac. Accepting one files the task, which syncs like any other edit.
+
+## 6. Supabase plan, region, backups
+
+The project is in **Seoul (`ap-northeast-2`)**, chosen by the owner; a region
+cannot be changed after creation. It starts on the **free plan** and moves to
+**Pro** when the signals below appear.
+
+Free plan numbers checked 2026-12-03 against Supabase's pricing and docs pages
+and recent summaries; recheck before launch.
+
+| Limit | Free plan | What it means for Lekon |
+| --- | --- | --- |
+| Database | 500 MB per project | Field limits, rate limits, a sign-up stop and a push block protect it (§7); there is no per-user quota. A task with clocks is ~1 KB with indexes. Tombstones older than 180 days are purged by `pg_cron`; a device whose cursor is older than the purge horizon does a full resync. |
+| Egress | 5 GB / month | An empty pull is under 1 KB. Pulls happen on Realtime pokes, on wake, and every 15 minutes as a fallback: 100 users × 2 devices × ~100 calls/day ≈ 20 MB/day. |
+| Pausing | Paused after 7 days of low activity | Active users keep it awake. When paused, sync fails and the app says "Sync server is asleep" and keeps working; the owner restores the project from the dashboard. No keep-alive pinger is shipped. |
+| Auth users | 50,000 MAU | Not a constraint. |
+| Projects | 2 active free projects per account | One for production. Tests use the local Supabase CLI stack, not a second hosted project. |
+| Backups | None (no daily backup, no point-in-time recovery) | The owner's routine below. Every signed-in device also holds a full copy. |
+| Email | Built-in sender: team members only, about 2 per hour | Unused: Confirm email and secure password change are off, so no auth email is sent. |
+| Leaked password protection | Pro only | Turned on with Pro. |
+| Realtime | Concurrent connection and message caps | One tiny message per push; watched as a Pro signal. |
+
+### The owner's backup routine while on free
+
+- **Weekly**, a launchd job on the owner's Mac runs `supabase db dump` three
+  times against the production database: roles (`--role-only`), schema, and
+  data (`--data-only`), as Supabase's backup guide describes. The database
+  password is read from the owner's login Keychain at run time; it is never in
+  the repository, CI, or a script file.
+- The dumps hold every user's tasks in plaintext, so they are written only to
+  an encrypted APFS disk image (or volume), never to the repository, and to
+  cloud storage only inside that encrypted image.
+- **Keep** 8 weekly and 3 monthly dumps; delete older ones. So a deleted
+  account's data is gone from backups within about three months, which the
+  privacy notice says.
+- **Quarterly**, restore the latest dump into a local `supabase start` stack and
+  run the isolation tests against it, so a backup is known to restore.
+- A failed dump (for example because the project paused) raises a macOS
+  notification; the owner checks the dashboard.
+
+### Signals to move to Pro ($25/month)
+
+Move when any one of these holds; the owner checks them monthly in the
+dashboard (and the weekly dump job prints the database size):
+
+- Database size passes **300 MB** (60 % of 500 MB), or the 400 MB sign-up
+  stop in §7 refused anyone.
+- Egress passes **3 GB** in a month (60 %).
+- Around **100 monthly active users**, or people the owner does not know
+  personally rely on it daily: no backups and pausing become an unfair risk.
+- Realtime connections approach the free cap, or auth abuse needs leaked
+  password protection or longer-lived controls only Pro has.
+- Any restore from the weekly dump was needed, or any data was lost.
+
+Once Lekon Pro subscriptions exist (§9), their revenue pays for Supabase Pro.
+
+On Pro: daily backups replace the dump routine (keep one monthly dump as a
+second copy), leaked password protection goes on, and the 400 MB and 450 MB
+stops move up with the larger disk.
+
+## 7. Open sign-up: abuse and safety
+
+Open sign-up with plaintext data means strangers can create accounts and store
+text in the owner's project. These measures keep one user from hurting the
+service or other users.
+
+### CAPTCHA: Cloudflare Turnstile
+
+| | Cloudflare Turnstile | hCaptcha |
+| --- | --- | --- |
+| Cost | Free | Free tier |
+| User friction | Usually invisible, no puzzles | Often an image puzzle |
+| Privacy | No ad tracking; Cloudflare states it does not use the data for ads | Business model includes data labelling |
+| Supabase support | Yes | Yes |
+
+**Turnstile.** A native app has no web page for the widget, so a tiny static
+page holding only the Turnstile widget is served from the owner's site,
+`psycoder.dev` (owner's decision; see "The pages on psycoder.dev" below). The
+app opens it in a `WKWebView` sheet; the page posts the token back through a
+`WKScriptMessageHandler`; the app passes it to Supabase. The Turnstile site
+key is public and sits in that page; the secret key goes only into Supabase's
+dashboard. Tokens are single use and expire in five minutes, so the check runs
+just before the auth call. The same page serves the iPhone and Windows apps
+later.
+
+### The pages on psycoder.dev
+
+The owner's site is the repository `psycoder-sup/psycoder-home`: Astro, built
+to `dist/` and served as static assets by Cloudflare Workers Builds on every
+merge to its main branch (`wrangler.jsonc`, `site: 'https://psycoder.dev'`).
+That repository is **not** changed by this PR; a later phase (§10, phase 4)
+opens a PR there with:
+
+- `public/lekon/turnstile.html` → `https://psycoder.dev/lekon/turnstile.html`.
+  Plain HTML, not an Astro page, so it carries none of the site's layout or any
+  other script. It loads only `https://challenges.cloudflare.com/turnstile/v0/api.js`,
+  renders the widget with Lekon's site key, and on success calls
+  `window.webkit.messageHandlers.lekonTurnstile.postMessage({token})`; on
+  error or expiry it posts `{error}` so the app can retry. Outside the app
+  (no `window.webkit`) it shows "Open this from Lekon" and nothing else.
+- `public/_headers` rules for `/lekon/turnstile.html`: a Content Security
+  Policy allowing scripts and frames only from `challenges.cloudflare.com`,
+  `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, and
+  `Cache-Control: no-store`. Workers static assets honour a `_headers` file;
+  confirm in that phase.
+- `src/pages/lekon/privacy.astro` and `src/pages/lekon/terms.astro`, the
+  privacy policy and terms (§8), in the site's normal layout, linked from
+  Lekon's Settings → Account and from the Create account sheet.
+- In the Cloudflare dashboard (owner): a Turnstile widget with hostname
+  `psycoder.dev`, mode "Managed", whose site key goes in the page and whose
+  secret key goes in Supabase → Authentication → Bot and Abuse Protection.
+
+The app loads the page only from that exact `https://` URL, compiled in, and
+accepts messages only while the web view's URL is that page.
+
+### Rate limits
+
+- **Auth** (Authentication → Rate Limits): sign-ups and password sign-ins
+  about 10 per 5 minutes per IP; token refreshes left at the default. CAPTCHA
+  already gates sign-up and sign-in.
+- **Sync**, enforced inside `sync_push` and `sync_pull` using counters in the
+  user's `sync_heads` row (they run under that user's lock, so no new
+  service is needed): at most 500 changes per push call, 60 push calls and
+  120 pull calls per minute, and 20,000 changes per day. Over a limit the call
+  fails with a "slow down" error that carries a retry-after; the app backs off.
+  Normal use is far below all of them.
+
+### Size limits
+
+Owner's decision: **no per-user quota.** The 500 MB is protected by limits on
+each field, the rate limits above, and two global stops.
+
+- Field limits: title ≤ 1,000 characters, notes ≤ 20,000, `waiting_on` ≤ 500,
+  labels ≤ 100. Over a limit, the change is refused, never truncated, and the
+  app keeps it locally and says so.
+- **Global cap:** the Before User Created hook refuses new sign-ups once
+  `pg_database_size()` passes **400 MB**, with "Lekon is not taking new
+  accounts right now." Existing users keep syncing. At 450 MB `sync_push`
+  refuses changes that add data, so the database never reaches the 500 MB
+  limit, where Supabase can stop the database from accepting writes for
+  everyone.
+
+Without a quota, one account could fill the shared database: the sync rate
+limits bound how fast (20,000 changes a day of at most ~21 KB each), not how
+far, so a determined user could reach the 450 MB block within a day and stop
+growth for everyone. Owner's decision: there is **no storage monitoring
+policy** (no largest-accounts job, no per-account warning, no beta sign-up
+cap). The defence is the 450 MB push block, which protects existing data, and
+deleting an abusive account if it is noticed (below); the database size is
+also one of the Pro signals in §6.
+
+### Inactive and abusive accounts
+
+- **Inactive accounts are left alone** (owner's decision): no automatic
+  deletion, whatever their age. They cost a little space; the Pro signals in
+  §6 cover the day that matters.
+- The terms (§8) forbid storing anything but the user's own
+  tasks and say the owner may delete an account that abuses the service. The
+  owner deletes one from the dashboard (Authentication → Users → Delete);
+  `on delete cascade` removes its rows.
+- No content scanning: the owner does not read users' tasks to police them.
+  Abuse is noticed through size, rate, and reports.
+
+## 8. Security and privacy
+
+### Privacy notice
+
+Owner's decision: data is stored in plaintext, with a plain notice; no
+end-to-end encryption for now. Shown on Create account (must be accepted) and
+always in Settings → Account:
+
+> **Before you turn on sync**
+> Your tasks, projects and contexts are copied to a server run by Lekon's
+> developer, on Supabase in Seoul, South Korea, so your other devices can get
+> them. They are encrypted on the way and on the server's disks, but they are
+> **not end-to-end encrypted: Lekon's developer can read them.** They are used
+> only to sync your devices: never sold, shared, analysed, or used to train AI.
+> Weekly backups are kept for up to three months. Delete your account in
+> Settings at any time to remove your data from the server. Without sync,
+> nothing leaves this Mac.
+> Sync is in **beta**: free while the beta lasts, and it may change or stop.
+> Your tasks on this Mac keep working whatever happens to sync.
+
+### Privacy policy and terms
+
+Owner's decision: a privacy policy page and a terms page, at
+`https://psycoder.dev/lekon/privacy` and `https://psycoder.dev/lekon/terms`
+(§7), with a dedicated contact email for deletion requests, questions and
+abuse reports. The owner has chosen the address. It is deliberately **not** in
+this design or anywhere in this repository: it appears only on the live
+privacy and terms pages.
+
+- **Privacy policy:** the notice above in full: items collected (email,
+  password hash kept by Supabase, synced tables, sign-in times and IP addresses
+  in Supabase's auth logs, the Turnstile check run by Cloudflare), purpose
+  (sync only), where (Supabase, Seoul), who can read it (the developer),
+  retention (until the user deletes the account; backups up to three months;
+  inactive accounts are kept), how to delete (in the app, or by writing to the
+  contact address), and the contact. Korea's personal information law likely
+  applies to a service offered to people in Korea; this design is not legal
+  advice.
+- **Terms:** the account is for the user's own tasks; no illegal content, no
+  use as file storage, no automated abuse; the developer may delete an account
+  that abuses the service; the service is free, offered as is, may pause or
+  end, and the local copy on the user's devices is theirs. Sync is a
+  **beta**, free during the beta, and may later become part of a paid Lekon
+  Pro subscription with notice (§9); the local app stays free.
+- Both pages say "Sync (beta)" in their title while the beta runs.
+
+### Isolation and data handling
+
+- **Isolation tests (pgTAP)** run against the local Supabase stack in CI: user
+  A cannot select, insert, update or pull user B's rows by any route
+  (PostgREST tables, `sync_push` with B's ids, `sync_pull`, Realtime
+  subscription to B's `sync_heads`); `anon` can do nothing; a push with
+  `user_id` set to someone else is refused; field limits, rate limits and
+  the 400 MB and 450 MB stops hold;
+  deleting a user removes all their rows.
+- **In transit:** HTTPS only (Supabase enforces TLS); no plain-HTTP fallback.
+- **At rest:** Supabase encrypts storage at rest. Task text is plaintext to
+  Postgres and to the project owner, as the notice says. Field groups stay the
+  unit of merge, so end-to-end encryption can be added later without changing
+  the protocol: the server compares only clocks. Decision 0008 stays open.
+- **Local file:** unchanged (folder `0700`). The Keychain holds the session,
+  never SQLite (0006).
+- **What leaves the device:** with sync off, nothing new. With sync on, only the
+  synced tables, to the user's own account, over the two RPCs and the Realtime
+  socket, plus the Turnstile check when signing up or in. No analytics, no
+  crash reports with task text, no sync logs with task text (logs carry counts
+  and ids).
+- **AI engine and MCP:** unchanged. The agent still runs with no tools and no
+  MCP server and never sees the Supabase session; the MCP helper never opens a
+  network connection. Neither gains a route to the network through sync.
+- **Keys:** see "Open source and secrets" below.
+- **Review gate:** `REVIEW.md` failure mode 6 is amended in the same PR that
+  accepts 0012: sync to the user's own account through the app is allowed; a
+  change that replaces local SQLite as the working store, sends data anywhere
+  else, gives the MCP helper or the agent network or session access, ships a
+  service role key, commits any secret, the project URL or the publishable
+  key, or weakens RLS, entitlement checks, the size and rate limits or
+  CAPTCHA, is bad.
+
+### Open source and secrets
+
+Owner's decision. Lekon is open source, and the sync stays inspectable:
+
+- **Public in this repository:** the sync code (`LekonSync`, the store
+  triggers), every SQL migration in `supabase/`, the RLS policies, the
+  entitlement checks, `sync_push` and `sync_pull`, the Edge Functions' source,
+  the test vectors and pgTAP tests, and the backup script (without
+  credentials). Anyone can read exactly what the server does with their data.
+- **Never in the repository** (nor in CI logs, issues or PRs): the service
+  role key (Supabase Edge Function secrets only), the database password (the
+  owner's Keychain only), the Turnstile secret key (Supabase auth settings
+  only), payment provider keys and webhook secrets (Edge Function secrets
+  only, §9), and backup credentials and dumps (the owner's Keychain and
+  encrypted disk image).
+- **Not committed either, though not secret:** the production project URL and
+  its publishable (anon) key. `scripts/release.sh` injects them into
+  `Info.plist` only for **official release builds**, from the maintainer's
+  private configuration outside the repository (the way
+  `LEKON_RELEASE_SIGNER` already works). A build from source has no project
+  URL, so it runs **local-only**: the Account section says "Sync is available
+  in official Lekon releases." Debug builds may read `LEKON_SUPABASE_URL` and
+  `LEKON_SUPABASE_ANON_KEY` from the environment, for development against a
+  local `supabase start` stack or a developer's own project; release builds
+  ignore the environment.
+- Contributors test sync end to end on the local Supabase stack; nothing in
+  the test suite needs the production project.
+- The contact email is kept out of the repository (§8, "Privacy policy and
+  terms").
+
+## 9. Beta now, Lekon Pro later
+
+Owner's direction (2026-12-03): sync launches now as a **beta**, free for beta
+users and labelled beta in the app ("Sync (beta)" in Settings and the sign-up
+sheet) and on the policy and terms pages. Later, sync becomes a feature of a
+paid **Lekon Pro** subscription; the local app stays free forever, and the
+revenue also pays for Supabase Pro. Payments are not built now, but the
+server enforces entitlement from the first release, so turning on paid sync
+needs no change to the protocol or to RLS.
+
+### Entitlements
+
+```sql
+create table entitlements (
+  user_id     uuid primary key references auth.users on delete cascade,
+  plan        text not null check (plan in ('beta','pro','none')),
+  source      text not null check (source in ('beta','app_store','merchant','grant')),
+  active_until timestamptz,          -- null = open-ended (the beta)
+  updated_at  timestamptz not null default now()
+);
+-- users may read their own row; nobody but the service role writes it
+alter table entitlements enable row level security;
+create policy own_entitlement on entitlements for select to authenticated
+  using (user_id = (select auth.uid()));
+revoke insert, update, delete on entitlements from authenticated, anon;
+```
+
+- A trigger on `auth.users` insert gives every new account a row with
+  `plan = 'beta'`, `source = 'beta'`, while `app_config.beta_open` is true.
+  The beta flag is that row, set on the server; the app only displays it.
+- `private.sync_can_write()` is true when the caller's plan is `beta` or
+  `pro` and `active_until` is null or in the future. It is `security
+  definer`, `stable`, and reads only the caller's own row.
+- Writing is enforced in two places: the insert and update RLS policies on
+  every synced table (§2) and the start of `sync_push`. The app reads the row
+  only to explain the state; removing the check from the app gains nothing.
+- **Reading is not gated** (owner's decision): the select policies, `sync_pull`
+  and the Realtime subscription on `sync_heads` need only that the rows are
+  the caller's own. A lapsed account can always pull its data.
+- Later, payment webhooks (Edge Functions holding the provider's secret) set
+  `plan = 'pro'` and `active_until` to the end of the paid period, plus a few
+  days of slack for renewals. `source = 'grant'` lets the owner give Pro by
+  hand (for example to beta testers).
+- Account deletion still works whatever the entitlement: the
+  `delete-account` function uses the service role.
+
+### When the beta ends or a subscription lapses
+
+- **Notice:** beta end is announced in the app at least 30 days ahead
+  (`app_config.beta_ends_at`, read by the app), and on the policy page.
+- **At the end:** each beta row becomes `plan = 'none'`, unless the user has
+  subscribed. A lapsed subscription does the same at `active_until`.
+- **Devices:** pushes are refused; every device shows "Sync is paused: your
+  subscription has ended" (or "the sync beta has ended") and keeps working
+  locally, unchanged. Local edits keep their clocks and dirty marks.
+- **Server data stays readable indefinitely** (owner's decision): pulls keep
+  working, only pushes stop, until the user subscribes again or deletes the
+  account. A user can still sign in on a new device and get a copy of their
+  data as it was when sync stopped. Because no device of the account can
+  push, the server copy is frozen, so this is a read-only copy, not a free
+  sync tier. A lapsed device stops polling and Realtime; it pulls only on
+  first sign-in or when the user asks.
+- The **30-day read grace** of the previous draft no longer means anything,
+  because reads never end; it and the `read_until` column are removed. The
+  30 days survive only as the notice period before the beta ends.
+- Server data is kept, consistent with not deleting inactive accounts.
+- **On resubscribing,** sync resumes from each device's cursor. The paused
+  edits push and merge by the usual clock rules; a device whose cursor is
+  older than the tombstone purge horizon does a full resync.
+- The local copy always keeps working. No server state can lock a user out of
+  their own Mac's tasks.
+
+### Payments (decided later)
+
+| Platform | Options | Notes |
+| --- | --- | --- |
+| iPhone | **App Store in-app purchase** (auto-renewing subscription) | Required for digital subscriptions sold in the iOS app; App Store Server Notifications V2 to an Edge Function that writes `entitlements`. |
+| Mac (outside the App Store) and Windows | **Paddle**, **Lemon Squeezy** (merchants of record: they sell, collect and pay VAT and sales tax worldwide, and handle refunds), or **Stripe** (lowest fees; the owner is the seller and handles tax, unless Stripe's own merchant-of-record offering fits) | Checkout in the browser, webhook to an Edge Function, entitlement keyed by the Lekon account's user id passed as checkout metadata. |
+| Both | A purchase on either platform unlocks sync everywhere | One `entitlements` row per account; an aggregator such as RevenueCat is an option if the two sources get hard to reconcile. |
+
+The iPhone uses App Store in-app purchase in any case. The provider for the
+Mac and Windows is **decided later** (owner's decision), among the options
+above; a merchant of record spares the owner registering for and filing sales
+taxes in many countries alone, and whichever is chosen must pay out to the
+owner's country.
+
+## 10. Implementation plan
+
+Small PRs, each with its own tests. Nothing changes for signed-out users until
+phase 5, and phases 1–2 need no Supabase project at all. Sync ships as a
+beta (§9).
+
+| # | PR | Tests |
+| --- | --- | --- |
+| 0 | This design and proposed decision 0012 | — |
+| 1 | Local bookkeeping: migration `v5` (`sync_clocks`, `sync_state`, `sync_incoming`, triggers, `lekon_hlc()`, contexts partial unique index), tag-diffing `persist` | Every write path — store API, `apply`, `undo`, `merge`, proposals accept, MCP tools through the helper — marks exactly the groups it changed; writes with `applying = 1` mark nothing; older builds still refuse the newer schema (`NewerSchemaError`) |
+| 2 | `LekonSync` module (no network): HLC, group merge, apply with staging, label dedupe, reference rules; JSON test vectors in `Tests/Fixtures/sync-vectors/` | Vector tests; randomized tests that run interleaved offline edits on 3 in-memory replicas through a fake server and assert they converge and keep every invariant |
+| 3 | `supabase/` folder: migrations (tables, `devices`, `entitlements` with the beta default, `sync_can_write`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with rate counters, field limits, Before User Created hook, tombstone purge job), the same vectors run in SQL | pgTAP isolation, entitlement (beta, pro, lapsed: reads allowed and writes refused, none), field-limit, rate-limit, sign-up stop, push block and merge tests on `supabase start`; vectors agree with Swift |
+| 4 | Accept 0012, amend `REVIEW.md` mode 6 and `MVP.md`; the Turnstile page, privacy and terms pages in a separate PR to `psycoder-sup/psycoder-home` (§7); Settings → Account: create account, sign in, privacy notice, Keychain session, set new password behind `LocalAuthentication`, sign-out with keep/remove | Session-state unit tests; no network call when signed out (URL protocol stub); the CAPTCHA token reaches the auth call; the notice must be accepted before sign-up |
+| 5 | Sync loop in the app: push, staged pull, backoff and retry-after, offline, paused, full-database, not-entitled and clock-skew states; "Sync (beta)" labels; first sign-in flow with backup and merge/replace/other-account choices; Suggestions one-Mac rule | Engine against a local Supabase stack; e2e: two app instances with isolated databases sync a capture, a completion, an Undo |
+| 6 | Realtime poke, `delete-account` Edge Function, release config in `scripts/release.sh` (URL and publishable key from the maintainer's private configuration, official builds only), the owner's backup script and runbook in `docs/` | Deletion removes every row (pgTAP); a release dry run without the private configuration builds local-only; no secret in the bundle; a dump restores into the local stack |
+| 7 | When custom SMTP is added: password recovery code, Confirm email for new accounts, confirmation for existing ones | Recovery needs CAPTCHA and a valid code |
+| later | Lekon Pro: payment provider webhooks writing `entitlements`, purchase and restore UI, beta-end notices (§9); iPhone app on the same `LekonCore` + `LekonSync`, with Sign in with Apple; Windows client from the vectors; leaked password protection with Pro; end-to-end encryption if ever decided | |
+
+## Decided by the owner (2026-12-03)
+
+| # | Question | Decision |
+| --- | --- | --- |
+| 1 | Who can sign up | Anyone, protected by CAPTCHA (§4, §7) |
+| 2 | Sign-in | Email and password; Confirm email off; reset by email deferred until custom SMTP; Apple with the iPhone app (§4) |
+| 3 | Privacy | Plaintext, with a plain in-app notice that the project owner can read it; no end-to-end encryption for now (§8) |
+| 4 | Region | Seoul, `ap-northeast-2` (§6) |
+| 5 | Suggestions | Per device, on for one Mac only (§5) |
+| 6 | Sign-out | Ask each time; default keeps a detached local copy (§4) |
+| 7 | Notes edited on two devices offline | Newest wins (§3) |
+| 8 | Plan | Free first, Pro when users grow, with the backup routine and signals in §6 |
+| N1 | Turnstile page host | The owner's site `psycoder.dev` (`psycoder-sup/psycoder-home`), changed in a later phase (§7) |
+| N2 | Inactive accounts | Left alone; never deleted automatically (§7) |
+| N3 | Per-user quota | None; field limits, rate limits, the 400 MB sign-up stop and the 450 MB push block stay (§7) |
+| N4 | Privacy policy and terms | Both pages, with a dedicated contact email chosen by the owner (§8) |
+| N5 | New password while signed in | Allowed after the Mac login check (§4) |
+| N6 | Accounts made before email confirmation | Asked to confirm, without blocking sync (§4) |
+| — | Open source and secrets | Sync code, migrations and RLS public; secrets, the project URL and the publishable key never committed; official releases only get the URL and key, so builds from source run local-only (§8) |
+| — | Contact email | Kept out of the design and the repository; only on the live privacy and terms pages (§8) |
+| — | Product direction | Sync launches as a free beta, labelled beta; later a paid Lekon Pro feature, enforced server-side by entitlements; the local app stays free (§9) |
+| N7 | Storage monitoring | None; field limits, rate limits, the 400 MB sign-up stop and the 450 MB push block stay (§7) |
+| B2 | Server data after a lapse | Readable indefinitely; only pushes stop, until the user resubscribes or deletes the account (§9) |
+
+## Deferred decisions
+
+None of these blocks the beta; each is decided before payments are built.
+
+- **B1. What beta users get when Lekon Pro starts** (for example nothing
+  extra, an early-user discount, or free months through `source = 'grant'`).
+- **B3. Payment provider for the Mac and Windows:** Paddle, Lemon Squeezy, or
+  Stripe (§9). App Store in-app purchase on iPhone in every case.
+- **B4. Price,** and whether Lekon Pro holds more than sync.
+
+## Open questions
+
+None at the moment.

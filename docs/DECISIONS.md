@@ -376,3 +376,93 @@ runs the plan in one transaction. The agent never writes to the store.
 command is the user's own decision, which 0005 exists to protect. Undo and the
 confirmation for drops, archives and bulk changes keep a wrong plan cheap to
 take back.
+
+---
+
+## 0012 — Sync through Supabase, local-first, one account per person (proposed)
+
+**Status:** Proposed 2026-12-03, not accepted. Design in
+[design/sync.md](design/sync.md). When accepted it supersedes the "no hub, no
+sync, no iOS" clause of 0007, amends 0003 and 0002, and `REVIEW.md` failure
+mode 6 changes in the same PR.
+
+The owner wants each person's tasks on their other Macs, a future iPhone app,
+and the planned Windows app, through one Supabase project in Seoul
+(`ap-northeast-2`), on the free plan first and Pro when users grow. Sign-up is
+open to anyone, and Row Level Security keeps every user's rows apart.
+
+- The local SQLite file stays the working store. The app, the notch, quick
+  capture, Glance, the MCP helper and the agent runner read and write it as
+  today. Sync is a background job in the app process, and Lekon works fully
+  offline and fully signed out.
+- The protocol is Lekon's own: two Postgres functions, `sync_push` and
+  `sync_pull`, over Supabase's Data API with the user's session, a gap-free
+  per-user change sequence as the cursor, and Realtime only as a poke.
+  PowerSync and ElectricSQL were considered and not chosen (design §1).
+- **Amends 0003.** Client UUIDs, tombstones and the server cursor stay. Two
+  rules change: writes are ordered by a hybrid logical clock per device, not by
+  `updated_at` (Undo writes an old `updated_at` back, so it would never sync),
+  and last-writer-wins applies per field group, not per row, so two devices
+  editing different parts of a task both keep their edit. Notes edited on two
+  devices offline: the newest wins. SQLite triggers stamp the clocks, so
+  writes from the MCP helper sync too.
+- Only the app process talks to Supabase. The MCP helper and the agent get no
+  network access and never see the session. The session lives in the Keychain,
+  never in SQLite (0006).
+- **Open source and secrets.** Sync code, SQL migrations, RLS policies and
+  entitlement checks are public in this repository. Secrets never are: the
+  service role key, database password, Turnstile secret, payment keys and
+  backup credentials live in Supabase secrets or the owner's Keychain. The
+  project URL and publishable key are not committed either; only official
+  release builds get them, so a build from source runs local-only.
+- Accounts are email and password behind a Cloudflare Turnstile CAPTCHA, with
+  Confirm email off, so no auth email is sent and no SMTP provider is needed
+  yet. Password reset by email waits for one; until then a signed-in device
+  can set a new password after the Mac's own login check, and a user who loses
+  it everywhere starts a new account from a Mac's local copy. Sign-out asks
+  each time and keeps a detached local copy by default. When email
+  confirmation arrives, existing accounts are asked to confirm without sync
+  being blocked. Sign in with Apple
+  comes with the iPhone app; a Developer ID Mac app cannot use it natively.
+- Open sign-up is protected by a CAPTCHA page served from the owner's site
+  (`psycoder.dev/lekon/turnstile.html`, added to `psycoder-sup/psycoder-home`
+  in a later phase), auth and sync rate limits, field size limits, a sign-up
+  stop at 400 MB and a push block at 450 MB, and account deletion in the app.
+  There is no per-user quota, no storage monitoring policy, and inactive
+  accounts are never deleted automatically.
+- A privacy policy and terms on `psycoder.dev/lekon/`, with a dedicated
+  contact email that appears only on those live pages, never in this
+  repository.
+- **Beta now, Lekon Pro later.** Sync launches as a free beta, labelled beta
+  in the app and the policy. Later it becomes a feature of a paid Lekon Pro
+  subscription, and the local app stays free. A per-user `entitlements` row,
+  written only by the server, is enforced in RLS and in `sync_push` and
+  `sync_pull` from the first release. When the beta ends or a subscription
+  lapses, pushes stop while the user's data stays readable on the server
+  indefinitely, and every device keeps working locally. Payments are decided
+  later: App Store in-app purchase on iPhone, and a provider for the Mac and
+  Windows chosen then.
+- Proposals stay per device, and Suggestions runs on one Mac per account.
+- **Amends 0002.** The protocol is plain JSON over HTTPS so the Windows (Tauri)
+  client can implement it from the shared test vectors.
+- Data is plaintext in the hosted Postgres, and the app says plainly that the
+  project owner can read it. No end-to-end encryption for now; 0008 stays
+  open, and field groups stay the unit so values can be encrypted later.
+
+**Why.** Using Lekon from more than one device needs a meeting point, which
+0003 always planned and 0007 only deferred. Supabase gives Postgres, auth and
+RLS in one free service, and a protocol of our own keeps GRDB, the store's
+invariants, and the option to leave.
+
+**Decided by the owner, 2026-12-03:** open sign-up with CAPTCHA; email and
+password with Confirm email off; plaintext with a notice; Seoul; Suggestions on
+one Mac; sign-out asks and keeps a copy by default; newest notes edit wins;
+free plan first; the CAPTCHA, privacy and terms pages on `psycoder.dev`; no
+automatic deletion of inactive accounts; no per-user quota; a new password can
+be set on a signed-in Mac after its login check; older accounts confirm their
+email without blocking; the open-source and secrets policy; the contact email
+only on the live pages; sync as a beta, later a paid Lekon Pro feature.
+No storage monitoring policy; after a lapse, data stays readable and only
+pushes stop. **Deferred until payments are built:** what beta users get when
+Pro starts, the payment provider for the Mac and Windows, and price (design,
+"Deferred decisions"). Nothing else is open.
