@@ -7,6 +7,7 @@ import GRDB
 /// that would leave two active contexts with one label (checked at the end, so a swap passes). `sync_pull` pages rows after a cursor.
 /// A tombstoned row keeps its columns, so a pull carries the data a client needs to bring it back.
 final class FakeServer {
+    let world = WorldClock()
     private(set) var rows: [SyncKey: (row: SyncRow, seq: Int64)] = [:]
     private(set) var seq: Int64 = 0
 
@@ -32,13 +33,22 @@ final class FakeServer {
     var liveRows: [SyncRow] { rows.values.map(\.row).filter(\.isLive).sorted { $0.key < $1.key } }
 }
 
-/// Moves forward on every reading, so each write gets a new updated_at. `skew` shifts this device's wall clock.
-final class DeviceClock: @unchecked Sendable {
+/// One wall clock for every device in a test, as in the real world: it moves forward on every reading, so each write gets a new updated_at.
+final class WorldClock: @unchecked Sendable {
     private let lock = NSLock()
-    private var current: Date
-    init(_ start: Date) { current = start }
-    func next() -> Date { lock.withLock { current = current.addingTimeInterval(1); return current } }
+    private var current = testStart
+    func tick() -> Date { lock.withLock { current = current.addingTimeInterval(1); return current } }
     func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+}
+
+/// A device's view of the world clock, off by a fixed `skew` (kept within the design's five-minute bound).
+final class DeviceClock: @unchecked Sendable {
+    let world: WorldClock
+    let skew: TimeInterval
+    init(_ world: WorldClock, skew: TimeInterval) { self.world = world; self.skew = skew }
+    func next() -> Date { world.tick().addingTimeInterval(skew) }
+    /// Moves the shared world clock, so every device of the test moves with it.
+    func advance(_ seconds: TimeInterval) { world.advance(seconds) }
 }
 
 let testStart = ISO8601DateFormatter().date(from: "2026-10-30T03:00:00Z")!
@@ -56,9 +66,9 @@ final class Device {
     var skewed = false
     var lastPush = LastPush.accepted
 
-    init(_ name: String, skew: TimeInterval = 0) throws {
+    init(_ name: String, skew: TimeInterval = 0, on server: FakeServer) throws {
         self.name = name
-        let clock = DeviceClock(testStart.addingTimeInterval(skew))
+        let clock = DeviceClock(server.world, skew: skew)
         self.clock = clock
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-sync-\(UUID().uuidString)/db.sqlite")
         store = try LekonStore.open(databaseURL: url, origin: name, now: { clock.next() }, timeZone: testZone)

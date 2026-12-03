@@ -28,7 +28,7 @@ private func clarify(_ store: LekonStore, _ title: String, project: ProjectSelec
 }
 
 @Test func aPulledStoreMatchesAndMarksNothing() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air")
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
     let phone = try mac.store.saveContext(label: "phone")
     let task = try clarify(mac.store, "Call the bank", project: .create("Money"), tags: [phone.id])
     _ = try mac.store.commitToday(task.id)
@@ -47,7 +47,7 @@ private func clarify(_ store: LekonStore, _ title: String, project: ProjectSelec
 }
 
 @Test func offlineEditsToDifferentGroupsBothSurvive() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air", skew: 30)
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", skew: 30, on: server)
     let task = try clarify(mac.store, "Book the plumber")
     try settle(server, [mac, air])
     _ = try mac.store.update(task.id, with: TaskPatch(title: "Book the plumber for Monday"))
@@ -60,7 +60,7 @@ private func clarify(_ store: LekonStore, _ title: String, project: ProjectSelec
 }
 
 @Test func twoContextsWithOneLabelKeepTheSmallerIdAndItsTags() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air")
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
     let first = try mac.store.saveContext(label: "phone"), second = try air.store.saveContext(label: "Phone")
     let task = try clarify(air.store, "Call mum", tags: [second.id])
     try settle(server, [mac, air])
@@ -74,7 +74,7 @@ private func clarify(_ store: LekonStore, _ title: String, project: ProjectSelec
 
 /// A project made by quick capture on one Mac, used on another, then undone on the first before it saw that use.
 private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, air: Device, project: String, task: String) {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air")
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
     let receipt = try mac.store.apply(CommandPlan(steps: [.createProject(title: "Garden")]))
     try settle(server, [mac, air])
     let project = try #require(try air.store.projects().first?.id)
@@ -125,7 +125,7 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
 }
 
 @Test func aTaskUndoneOnOneMacTakesTheOtherMacsTagsAndCommitmentsWithIt() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air")
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
     let phone = try air.store.saveContext(label: "phone")
     let receipt = try mac.store.apply(CommandPlan(steps: [.createTask(CommandNewTask(title: "Renew passport", bucket: .nextAction))]))
     try settle(server, [mac, air])
@@ -144,7 +144,7 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
 }
 
 @Test func undoRefusesAfterAnotherMacEditedTheTask() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air")
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
     let task = try clarify(mac.store, "Pay rent")
     try settle(server, [mac, air])
     let receipt = try mac.store.apply(CommandPlan(steps: [.editTask(id: task.id, CommandEdit(title: "Pay rent by Friday"))]))
@@ -155,7 +155,7 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
 }
 
 @Test func undoOnOneMacSyncsToTheOther() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air")
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
     let task = try clarify(mac.store, "Pay rent")
     try settle(server, [mac, air])
     let receipt = try mac.store.apply(CommandPlan(steps: [.editTask(id: task.id, CommandEdit(title: "Pay rent by Friday")), .complete(id: task.id)]))
@@ -169,7 +169,7 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
 }
 
 @Test func aDedupedLabelNeverSplitsAcrossPushCalls() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air")
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server)
     let theirs = try air.store.saveContext(label: "desk")
     try air.sync(with: server)
     // Mac's own "Desk" has the smallest id, so the dedupe keeps it and archives Air's, and it sorts before the archive in a push.
@@ -185,11 +185,11 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
 }
 
 @Test func twoMacsCarryOverTheSameDayAndKeepOneCommitmentEach() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air", skew: 20)
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", skew: 20, on: server)
     let tasks = try ["Write the report", "Call the bank"].map { try clarify(mac.store, $0) }
     for task in tasks { _ = try mac.store.commitToday(task.id) }
     try settle(server, [mac, air])
-    for device in [mac, air] { device.clock.advance(24 * 3600) }
+    server.world.advance(24 * 3600)
     let carried = try (mac.store.carryOverToToday(), air.store.carryOverToToday())
     #expect(Set(carried.0.map(\.id)) == Set(tasks.map(\.id)) && Set(carried.1.map(\.id)) == Set(tasks.map(\.id)), "each Mac carried both tasks on its own")
     try settle(server, [mac, air])
@@ -204,7 +204,7 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
 
 /// The reviewer's sequence: Air removes the project through a pulled tombstone, then pulls the task that uses it before Phone pushes its revival.
 @Test func aTaskPulledAfterItsProjectsTombstoneKeepsTheProject() throws {
-    let server = FakeServer(), mac = try Device("mac"), air = try Device("air"), phone = try Device("phone")
+    let server = FakeServer(), mac = try Device("mac", on: server), air = try Device("air", on: server), phone = try Device("phone", on: server)
     let receipt = try mac.store.apply(CommandPlan(steps: [.createProject(title: "Garden")]))
     try settle(server, [mac, air, phone])
     let project = try #require(try phone.store.projects().first?.id)
@@ -227,7 +227,7 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
 }
 
 @Test func aMalformedPulledRowIsRefusedBeforeItIsStaged() throws {
-    let device = try Device("mac")
+    let device = try Device("mac", on: FakeServer())
     let kept = try device.store.saveProject(title: "Keep")
     let clock = "1793329200000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
     let crafted = SyncRow(table: "projects WHERE 1 = 1; --", id: kept.id, clocks: ["deleted": clock])
@@ -240,4 +240,50 @@ private func undoneProjectInUse() throws -> (server: FakeServer, mac: Device, ai
     #expect(try device.sync.pullCursor() == 0, "nothing from a bad page is staged")
     try device.sync.applyStaged(lastPush: .accepted)
     #expect(try device.store.projects().map(\.id) == [kept.id])
+}
+
+@Test func aHostileClockNeverBlocksLocalWrites() throws {
+    let server = FakeServer(), device = try Device("mac", on: server)
+    let far = "9999999999999-ffff-aaaaaaaa-0000-4000-8000-00000000000a"
+    let hostile = SyncRow(table: "projects", id: "22222222-2222-4222-8222-222222222222", fields: ["title": .text("Far"), "archived": .bool(false)], clocks: ["title": far, "archived": far])
+    let error = #expect(throws: SyncInputError.self) { try device.sync.stage([PulledRow(row: hostile, serverSeq: 1)]) }
+    #expect(error?.reason.contains("ahead") == true)
+    #expect(try device.sync.pullCursor() == 0)
+    _ = try device.store.capture(Capture(title: "still works"))
+    // Even a last_hlc that got past every check, unreadable or at the end of the clock's range, never stops a local write.
+    for bad in [far, "garbage"] {
+        try device.store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET last_hlc = ?", arguments: [bad]) }
+        let task = try device.store.capture(Capture(title: "after \(bad)"))
+        _ = try device.store.clarify(task.id, as: Clarification(disposition: .nextAction, duplicates: .allow))
+        let stamped = try device.store.syncRead { try String.fetchOne($0, sql: "SELECT last_hlc FROM sync_state")! }
+        #expect(HLC.parse(stamped) != nil, "the write stamped a readable clock")
+    }
+}
+
+@Test func aPulledRowThatBreaksTheStoresRulesIsRefusedAndTheStoreStaysUsable() throws {
+    let server = FakeServer(), device = try Device("mac", on: server)
+    let clock = "1793329200000-0000-aaaaaaaa-0000-4000-8000-00000000000a"
+    var fields: [String: SyncValue] = ["title": .text("Wait for Kim"), "notes": .null, "status": .text("waiting_for"), "project_id": .null, "estimate_minutes": .null,
+                                      "updated_at": .number(1), "created_at": .number(1), "source": .text("mac_app")]
+    for column in ["completed_at", "dropped_at", "merged_into", "waiting_on", "waiting_since", "due_day", "due_at", "due_timezone"] { fields[column] = .null }
+    let clocks = Dictionary(uniqueKeysWithValues: ["title", "notes", "state", "project", "estimate", "meta"].map { ($0, clock) })
+    let id = "11111111-1111-4111-8111-111111111111"
+    for broken in [SyncRow(table: "tasks", id: id, fields: fields, clocks: clocks),
+                   SyncRow(table: "tasks", id: id, fields: ["title": .text("Partial")], clocks: ["title": clock])] {
+        #expect(throws: SyncInputError.self) { try device.sync.stage([PulledRow(row: broken, serverSeq: 1)]) }
+    }
+    fields["waiting_on"] = .text("Kim")
+    try device.sync.stage([PulledRow(row: SyncRow(table: "tasks", id: id, fields: fields, clocks: clocks), serverSeq: 1)])
+    try device.sync.applyStaged(lastPush: .accepted)
+    #expect(try device.store.show(id).task.waitingOn == "Kim")
+}
+
+@Test func aLocalRowThatBreaksTheInputRulesIsNeverPushed() throws {
+    let server = FakeServer(), device = try Device("mac", on: server)
+    _ = try device.store.capture(Capture(title: "fine"))
+    try device.store.syncWrite { try $0.execute(sql: "INSERT INTO projects(id,title) VALUES ('p1','Hand-made')") }
+    let error = #expect(throws: SyncLocalRowError.self) { try device.sync.pendingChanges() }
+    #expect(error?.id == "p1")
+    #expect(throws: SyncLocalRowError.self) { try device.sync(with: server) }
+    #expect(server.seq == 0, "nothing reached the server")
 }

@@ -51,7 +51,7 @@ public enum SyncApply {
     public static let projectRemovedNote = "Lekon took this task out of its project: the project was undone on this device before sync could share it."
 
     public static func run(local: [SyncRecord], incoming: [SyncRow], device: String, lastClock: String?, now: Date, lastPush: LastPush) throws -> SyncApplyResult {
-        for row in incoming { try SyncValidation.check(row) }
+        for row in incoming { try SyncValidation.check(row, now: now) }
         let before = Dictionary(local.map { ($0.key, $0) }, uniquingKeysWith: { $1 })
         var remote: [SyncKey: SyncRow] = [:]
         for row in incoming { remote[row.key] = SyncMerge.merge(remote[row.key], row) }

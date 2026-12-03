@@ -82,6 +82,11 @@ private func date(_ millis: Int64) -> Date { Date(timeIntervalSince1970: Double(
         let run = { try SyncApply.run(local: vector.local.map(\.record), incoming: vector.incoming.map(\.row), device: vector.device, lastClock: vector.last_hlc, now: date(vector.now_ms), lastPush: vector.last_push) }
         if let failure = vector.expect.error {
             let key = SyncKey(failure.table, failure.id)
+            if failure.kind == "invalid_input" {
+                let error = #expect(throws: SyncInputError.self, "\(vector.name)") { try run() }
+                #expect(error.map { SyncKey($0.table, $0.id) } == key, "\(vector.name)")
+                continue
+            }
             let expected: SyncApplyError = failure.kind == "push_first" ? .pushFirst(key) : .missingReference(key)
             #expect(throws: expected, "\(vector.name)") { try run() }
             continue

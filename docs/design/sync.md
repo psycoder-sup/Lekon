@@ -399,9 +399,18 @@ Found while building it:
   and adds `sync_tombstones`, the last columns of projects and contexts a
   pulled tombstone removed.
 - **Strict input.** Every pulled row is checked before it is staged (table,
-  id parts, groups, fields, clocks, value kinds; the vectors' README lists the
-  rules); a bad row refuses its page. Clocks parse strictly, and the next clock
-  is never made from an unreadable previous one.
+  id parts, groups, fields, clocks, value kinds, whole rows, and the store's
+  own CHECK and NOT NULL rules; the vectors' README lists them); a bad row
+  refuses its page. Clocks parse strictly, and a pulled clock more than five
+  minutes ahead of this device's wall clock is refused, so it can never become
+  `last_hlc`. A device whose own clock is far behind therefore refuses pages
+  until its clock is right; phase 5 shows that as the clock-skew state. A
+  device also checks its own rows by the same rules before it pushes them, and
+  keeps one that fails as a local error instead of sending it.
+- **Local writes never depend on sync.** The trigger's `lekon_hlc` counts on
+  from `last_hlc` as usual, but if that clock is unreadable or at the end of its
+  range it stamps the wall clock instead of failing the write. The rule writes
+  of an apply use the strict clock and fail the apply instead.
 - **Push order.** A push lists rows parents first (projects, contexts, tasks,
   tag links, commitments), so a push split over several calls never leaves a
   child on the server without its parent.
@@ -931,9 +940,9 @@ beta (§9).
 | 0 | This design and proposed decision 0012 | — |
 | 1 | Local bookkeeping: migration `v5` (`sync_clocks`, `sync_state`, `sync_incoming`, triggers, `lekon_hlc()`, contexts partial unique index), tag-diffing `persist` | Every write path — store API, `apply`, `undo`, `merge`, proposals accept, MCP tools through the helper — marks exactly the groups it changed; writes with `applying = 1` mark nothing; older builds still refuse the newer schema (`NewerSchemaError`) |
 | 2 | `LekonSync` module (no network): HLC, group merge, apply with staging, label dedupe, reference rules; JSON test vectors in `Tests/Fixtures/sync-vectors/`; migration `v6` (exact comparison in the update triggers) | Vector tests; randomized tests that run interleaved offline edits, quick capture commands, Undo and carry-over on 3 replicas through a fake server and assert they converge and keep every invariant |
-| 3 | `supabase/` folder: migrations (tables, `devices`, `entitlements` with the beta default, `sync_can_write`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with rate counters, field limits, Before User Created hook, tombstone purge job), the same vectors run in SQL | pgTAP isolation, entitlement (beta, pro, lapsed: reads allowed and writes refused, none), field-limit, rate-limit, sign-up stop, push block and merge tests on `supabase start`; vectors agree with Swift |
+| 3 | `supabase/` folder: migrations (tables, `devices`, `entitlements` with the beta default, `sync_can_write`, RLS, grants, `sync_push`, `sync_pull`, `sync_heads` with rate counters, field limits, Before User Created hook, tombstone purge job), the same vectors run in SQL. With the server's purge, clients purge `sync_tombstones` rows past the same horizon (a device that missed the window does a full resync anyway) | pgTAP isolation, entitlement (beta, pro, lapsed: reads allowed and writes refused, none), field-limit, rate-limit, sign-up stop, push block and merge tests on `supabase start`; vectors agree with Swift |
 | 4 | Accept 0012, amend `REVIEW.md` mode 6 and `MVP.md`; the Turnstile page, privacy and terms pages in a separate PR to `psycoder-sup/psycoder-home` (§7); Settings → Account: create account, sign in, privacy notice, Keychain session, set new password behind `LocalAuthentication`, sign-out with keep/remove | Session-state unit tests; no network call when signed out (URL protocol stub); the CAPTCHA token reaches the auth call; the notice must be accepted before sign-up |
-| 5 | Sync loop in the app: push, staged pull, backoff and retry-after, offline, paused, full-database, not-entitled and clock-skew states; "Sync (beta)" labels; first sign-in flow with backup and merge/replace/other-account choices; Suggestions one-Mac rule | Engine against a local Supabase stack; e2e: two app instances with isolated databases sync a capture, a completion, an Undo |
+| 5 | Sync loop in the app: push, staged pull, backoff and retry-after, offline, paused, full-database, not-entitled and clock-skew states; a recovery path for an apply that keeps failing (clear the staged rows and pull again from cursor 0; if that fails too, a lasting visible error in Settings rather than silent retries); a visible error for a local row `pendingChanges` refuses; "Sync (beta)" labels; first sign-in flow with backup and merge/replace/other-account choices; Suggestions one-Mac rule | Engine against a local Supabase stack; e2e: two app instances with isolated databases sync a capture, a completion, an Undo |
 | 6 | Realtime poke, `delete-account` Edge Function, release config in `scripts/release.sh` (URL and publishable key from the maintainer's private configuration, official builds only), the owner's backup script and runbook in `docs/` | Deletion removes every row (pgTAP); a release dry run without the private configuration builds local-only; no secret in the bundle; a dump restores into the local stack |
 | 7 | When custom SMTP is added: password recovery code, Confirm email for new accounts, confirmation for existing ones | Recovery needs CAPTCHA and a valid code |
 | later | Lekon Pro: payment provider webhooks writing `entitlements`, purchase and restore UI, beta-end notices (§9); iPhone app on the same `LekonCore` + `LekonSync`, with Sign in with Apple; Windows client from the vectors; leaked password protection with Pro; end-to-end encryption if ever decided | |

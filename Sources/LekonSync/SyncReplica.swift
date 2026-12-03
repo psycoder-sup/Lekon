@@ -33,6 +33,7 @@ public final class SyncReplica: Sendable {
 
     /// Rows with a change the server has not acknowledged, parents first, so a push split into calls never sends a child before its parent.
     /// A live row goes whole; a deleted row goes as a tombstone with only its `deleted` clock, and a removed tag link as `present = false`.
+    /// Throws `SyncLocalRowError` for a row that breaks the input rules, and sends nothing.
     /// The dirty contexts always travel in one call, past `limit` if they must: the server checks active labels at the end of each call,
     /// so a context archived in one call and its namesake activated in an earlier one would be refused every time.
     public func pendingChanges(limit: Int = 500) throws -> [SyncRow] {
@@ -43,10 +44,13 @@ public final class SyncReplica: Sendable {
         let contexts = dirty.filter { $0.key.table == "contexts" }.count
         let firstContext = dirty.firstIndex { $0.key.table == "contexts" } ?? dirty.count
         let count = firstContext < limit ? max(limit, firstContext + contexts) : limit
-        return dirty.prefix(count).map { record in
+        let rows = dirty.prefix(count).map { record in
             guard !record.row.isLive, record.key.table != "task_contexts" else { return record.row }
             return SyncRow(table: record.row.table, id: record.row.id, clocks: record.row.clocks[SyncTable.deleted].map { [SyncTable.deleted: $0] } ?? [:])
         }
+        // A local row that breaks the wire rules stays here, as an error, instead of reaching other devices.
+        for row in rows { try SyncValidation.checkLocal(row) }
+        return rows
     }
 
     /// Cleans the groups the server accepted. A group written again since the push keeps its newer clock and stays dirty.
@@ -67,7 +71,8 @@ public final class SyncReplica: Sendable {
     /// Keeps one pull page until the whole pull has arrived (`has_more` false), so a tag link never lands before the task it points to.
     /// Every row is checked first (`SyncValidation`); one bad row stages nothing from the page and throws `SyncInputError`.
     public func stage(_ page: [PulledRow]) throws {
-        for pulled in page { try SyncValidation.check(pulled.row) }
+        let now = store.syncNow()
+        for pulled in page { try SyncValidation.check(pulled.row, now: now) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         try store.syncWrite { db in

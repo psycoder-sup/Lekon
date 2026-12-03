@@ -103,7 +103,7 @@ private let seedBase = UInt64(ProcessInfo.processInfo.environment["SEED_BASE"] ?
 func threeReplicasConverge(seed: UInt64) throws {
     var rng = Seeded(state: seed)
     let server = FakeServer()
-    let devices = [try Device("mac", skew: 0), try Device("air", skew: -90), try Device("phone", skew: 45)]
+    let devices = [try Device("mac", skew: 0, on: server), try Device("air", skew: -90, on: server), try Device("phone", skew: 45, on: server)]
     for step in 0..<400 {
         let device = devices.randomElement(using: &rng)!
         switch Int.random(in: 0..<20, using: &rng) {

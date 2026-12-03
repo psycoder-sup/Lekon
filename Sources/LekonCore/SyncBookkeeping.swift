@@ -129,7 +129,7 @@ enum SyncBookkeeping {
     static func clockFunction(now: @escaping @Sendable () -> Date) -> DatabaseFunction {
         DatabaseFunction("lekon_hlc", argumentCount: 2, pure: false) { values in
             guard let device = String.fromDatabaseValue(values[1]), !device.isEmpty else { throw LekonError("lekon_hlc needs a device id.") }
-            return try HLC.next(after: String.fromDatabaseValue(values[0]), device: device, now: now())
+            return HLC.nextForLocalWrite(after: String.fromDatabaseValue(values[0]), device: device, now: now())
         }
     }
 }
@@ -158,6 +158,11 @@ extension LekonStore {
         }
         guard millis <= 9_999_999_999_999 else { throw LekonError("Lekon's sync clock ran past its range. Nothing was changed.") }
         return format(millis: millis, counter: counter, device: device)
+    }
+    /// The clock a local write stamps. A local write must never fail because of `last_hlc`: when the previous clock is unreadable or would run
+    /// past the clock's range, the write takes the wall clock instead. Sync refuses such clocks before they can become `last_hlc`, so this is a last resort.
+    public static func nextForLocalWrite(after previous: String?, device: String, now: Date) -> String {
+        (try? next(after: previous, device: device, now: now)) ?? (try? next(after: nil, device: device, now: now)) ?? format(millis: 0, counter: 0, device: device)
     }
     public static func format(millis: Int64, counter: Int, device: String) -> String {
         let wall = String(millis), count = String(counter, radix: 16)

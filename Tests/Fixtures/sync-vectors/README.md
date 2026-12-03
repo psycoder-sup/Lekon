@@ -62,14 +62,30 @@ applied. A row is valid when:
 - `id` has one part per key (two for tag links and commitments, joined by
   `|`), each a lowercase UUID, or a `YYYY-MM-DD` day for `local_day`;
 - every clock key is a group of that table and every clock is valid (above);
+- no clock is more than five minutes (300,000 ms, the design's skew bound)
+  ahead of the receiving device's wall clock, or it would become that device's
+  `last_hlc` (`apply.json` checks this against `now_ms`; exactly five minutes
+  ahead passes);
 - with no fields, its only clock is `deleted` (a tag link always has fields);
-- with fields, every field is a column of the table, each group with a clock
-  has all its columns, a group without a clock has none, and a tag link has its
-  `present` clock;
+- with fields, the row is whole: every group of its table has a clock and
+  every column, and no field is outside the table (a tag link: `present`);
 - values fit their columns: text or `null` for text (`project_id` and
   `merged_into` must be lowercase UUIDs), a finite number or `null` for
   timestamps, a whole number that fits a signed 64-bit integer or `null` for
-  `estimate_minutes`, a boolean for `archived` and `present`.
+  `estimate_minutes`, a boolean for `archived` and `present`;
+- with fields, the store's own rules hold, so writing the row can never fail:
+  a task has a title that is not blank (blank = empty after removing white
+  space and line breaks), a known `status` (`inbox`, `next_action`,
+  `waiting_for`, `scheduled`, `someday`, `done`, `dropped`), a `waiting_on`
+  that is not blank when `waiting_for`, a `due_day` or `due_at` when
+  `scheduled`, never both, an `estimate_minutes` above 0 when set, and
+  non-null `source`, `created_at` and `updated_at`; a project has a title and
+  a context a label that are not blank; a commitment has `committed_at` and a
+  `time_zone` that is not blank.
+
+A device checks its own rows by the same rules (without the clock distance)
+before it pushes them; a row that fails stays on the device as an error and is
+never sent.
 
 Table and column names in SQL come from the client's own schema, never from a
 row. `invalid.json` lists `valid` rows that must pass and `invalid` rows, each
@@ -155,4 +171,5 @@ Steps:
 
 `expect` is either the whole model afterwards (`records`, every row with its
 `dirty` groups sorted) and `last_hlc`, or an `error` with `kind`, `table` and
-`id`. On an error nothing is applied.
+`id` (`invalid_input` for a row that breaks the input rules). On an error
+nothing is applied.
