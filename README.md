@@ -64,7 +64,7 @@ If you move the app, update the path. The app never edits assistant configuratio
 claude mcp add --transport stdio lekon -- "$PWD/build/Lekon.app/Contents/Helpers/LekonMCP"
 ```
 
-The server exposes [twelve tools and two resources](docs/MCP_CONTRACT.md). The initializing client's name supplies capture provenance. `client_ref` deduplicates captures within that identity, including after reconnect. Reusing a key with different original capture content returns an error.
+The server exposes [thirteen tools and two resources](docs/MCP_CONTRACT.md). The initializing client's name supplies capture provenance. `client_ref` deduplicates captures within that identity, including after reconnect. Reusing a key with different original capture content returns an error.
 
 ## Keep development data separate
 

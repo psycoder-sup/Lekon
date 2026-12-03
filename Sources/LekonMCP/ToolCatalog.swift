@@ -29,9 +29,9 @@ enum ToolCatalog {
         ])
     }
 
-    static func tool(_ name: String, _ description: String, _ properties: [String: Value] = [:], required: [String] = [], readOnly: Bool = false) -> Tool {
+    static func tool(_ name: String, _ description: String, _ properties: [String: Value] = [:], required: [String] = [], readOnly: Bool = false, destructive: Bool? = nil) -> Tool {
         Tool(name: name, description: description, inputSchema: schema(properties, required: required),
-             annotations: .init(readOnlyHint: readOnly, openWorldHint: false))
+             annotations: .init(readOnlyHint: readOnly, destructiveHint: destructive, openWorldHint: false))
     }
 
     static let clarificationFields: [String: Value] = [
@@ -74,6 +74,9 @@ enum ToolCatalog {
         tool("complete", "Mark a task done after the user says it is finished. Repeating completion is safe. Preserves its commitment history and updates today's completion counts.", ["id": id], required: ["id"]),
         tool("commit_today", "Commit a next_action task to today ONLY when the user explicitly said in this conversation they will do it today. Never infer this intention from urgency or a due date. The commitment expires tonight without changing the task's GTD status; history is preserved.", ["id": id], required: ["id"]),
         tool("uncommit_today", "Withdraw today's intention for this task without changing its GTD status or deleting commitment history.", ["id": id], required: ["id"]),
+        tool("archive_project", "Remove a project from Lekon, ONLY after the user asked in this conversation to delete, remove, or archive that specific project; never archive on your own judgment, for example because review lists it as stalled. This is the same Archive the Lekon app's Projects page offers, and Lekon has no other way to delete a project. The project disappears from lekon://projects, project pickers, list filters, and review. Its tasks are NOT deleted or moved: they keep their status and still name the archived project, and no task can be newly assigned to it. Takes the exact project id from lekon://projects, never a title. Repeating it is safe. Returns the archived project.", [
+            "id": string("Exact project id from lekon://projects. Titles are not accepted."),
+        ], required: ["id"], destructive: true),
         tool("today", "Answer what to do now with the server's three disjoint bands: must (due today or overdue), committed (today's explicit intentions, including finished work), and available next actions. Includes total and done commitment counts, including committed must work. Today uses the user's local timezone; never assemble it from list calls.", readOnly: true),
         tool("list", "Browse GTD lists. Defaults to all active buckets, including inbox. Results are items plus next_cursor: keep fetching with identical filters until next_cursor is absent to see the full backlog. The cursor bounds the traversal so new captures do not shift pages. Use show for commitment history.", [
             "status": status(allStatuses),
