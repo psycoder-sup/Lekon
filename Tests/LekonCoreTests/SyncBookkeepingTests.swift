@@ -254,3 +254,21 @@ private func marks(_ store: LekonStore, _ write: () throws -> Void) throws -> Se
     let error = #expect(throws: NewerSchemaError.self) { try store.pool.read { try LekonStore.refuseNewerSchema($0, known: olderBuild) } }
     #expect(error?.unknownMigrations == ["v5"])
 }
+
+@Test func carryOverMarksOnlyTheCommitmentsItCreates() throws {
+    let url = databaseURL()
+    let monday = try LekonStore.open(databaseURL: url, origin: "tests", now: { ISO8601DateFormatter().date(from: "2026-11-02T01:00:00Z")! }, timeZone: zone)
+    let open = try monday.clarify(try monday.capture(Capture(title: "open")).id, as: Clarification(disposition: .nextAction))
+    let removed = try monday.clarify(try monday.capture(Capture(title: "removed today")).id, as: Clarification(disposition: .nextAction))
+    let finished = try monday.clarify(try monday.capture(Capture(title: "finished")).id, as: Clarification(disposition: .nextAction))
+    for task in [open, removed, finished] { _ = try monday.commitToday(task.id) }
+    _ = try monday.complete(finished.id)
+    let tuesday = try LekonStore.open(databaseURL: url, origin: "tests", now: { ISO8601DateFormatter().date(from: "2026-11-03T01:00:00Z")! }, timeZone: zone)
+    // The user takes one task off today before the carry runs, so its row today exists and must keep its clocks.
+    _ = try tuesday.commitToday(removed.id); _ = try tuesday.uncommitToday(removed.id)
+    let (carried, changed) = try marked(tuesday) { try tuesday.carryOverToToday() }
+    #expect(carried.map(\.id) == [open.id])
+    // One new commitment row, every group stamped; no task, Monday commitment or withdrawn row is touched.
+    #expect(changed == groups("commitments", "\(open.id)|2026-11-03", ["committed", "withdrawn", "completed"]))
+    #expect(try marks(tuesday) { _ = try tuesday.carryOverToToday() }.isEmpty, "a second run changes nothing")
+}
