@@ -60,7 +60,7 @@ select isnt(tests.refusal('insert into private.sync_counters (user_id) values (a
 -- The marker sync_push sets ends with its call: a direct write after it in the same transaction is still refused.
 create function pg_temp.push_then_insert() returns void language plpgsql as $f$
 begin
-  perform tests.push('[]');
+  perform tests.push(jsonb_build_array(tests.project(gen_random_uuid(), 'marker', tests.clock(-60000))));
   insert into public.projects (id, title, archived, clocks, server_seq) values (gen_random_uuid(), 'x', false, '{}', 99);
 end
 $f$;

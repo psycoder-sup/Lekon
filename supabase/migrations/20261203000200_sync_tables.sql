@@ -211,17 +211,22 @@ $$;
 
 -- At most 20 devices per account. A device that registers again (an upsert of its own id) is never refused. A new device at
 -- the cap takes the place of the one seen longest ago (never seen first), so a fresh device id per sign-in never locks an
--- account out of registering its next Mac.
+-- account out of registering its next Mac. The device running Suggestions (suggestions_on) is never the one replaced.
 create or replace function private.devices_cap() returns trigger
 language plpgsql security definer set search_path = '' as $$
+declare excess bigint;
 begin
   perform pg_advisory_xact_lock(hashtextextended('devices:' || new.user_id::text, 0));
   if exists (select 1 from public.devices d where d.user_id = new.user_id and d.id = new.id) then return new; end if;
+  excess := (select count(*) from public.devices c where c.user_id = new.user_id) - 19;
+  if excess <= 0 then return new; end if;
   delete from public.devices d
   where d.user_id = new.user_id
-    and d.id in (select o.id from public.devices o where o.user_id = new.user_id
-                 order by o.last_seen_at asc nulls first, o.updated_at asc, o.id
-                 limit greatest(0, (select count(*) from public.devices c where c.user_id = new.user_id) - 19));
+    and d.id in (select o.id from public.devices o where o.user_id = new.user_id and not o.suggestions_on
+                 order by o.last_seen_at asc nulls first, o.updated_at asc, o.id limit excess);
+  if (select count(*) from public.devices c where c.user_id = new.user_id) >= 20 then
+    raise exception 'lekon:too_many_devices' using errcode = 'P0001', detail = '{"limit": 20}';
+  end if;
   return new;
 end
 $$;

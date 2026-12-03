@@ -147,7 +147,7 @@ check(status == 200 and body[0]["title"] == "A's project" and body[0]["server_se
 # The write marker cannot be set through the API, and the private schema is not exposed.
 status, body = call("POST", "/rest/v1/rpc/set_config", {"setting_name": "lekon.sync_push", "new_value": "on", "is_local": True}, token_a)
 check(status == 404, "set_config is not callable", f"{status} {body}")
-status, body = call("POST", "/rest/v1/rpc/sync_next_seq", {}, token_a, {"Content-Profile": "private"})
+status, body = call("POST", "/rest/v1/rpc/sync_reserve_seq", {}, token_a, {"Content-Profile": "private"})
 check(status in (404, 406), "the private schema is not exposed", f"{status} {body}")
 
 # anon can do nothing.
@@ -174,6 +174,38 @@ status, body = graphql("{ projectsCollection { edges { node { id } } } }")
 check(isinstance(body, dict) and (body.get("errors") or not body["data"]["projectsCollection"]["edges"]), "anon sees nothing through GraphQL", f"{status} {body}")
 status, body = call("GET", f"/rest/v1/projects?id=eq.{pid}&select=title", token=token_a)
 check(status == 200 and body == [{"title": "A's project"}], "the row is unchanged after the GraphQL attempts", f"{status} {body}")
+
+# A body that is not the changes array (PostgREST passes a scalar as an empty array) is refused, as is an empty array.
+for raw_body in (5, "x", True, {"rows": []}, []):
+    status, body = push(raw_body, token_a)
+    check(status == 400 and refusal(body)[0] == "lekon:invalid_input", f"a body of {json.dumps(raw_body)} is refused", f"{status} {body}")
+
+# The largest calls the limits allow finish far inside sync_push's 5-second statement timeout.
+def task(task_id, title, at, notes=None):
+    fields = {"title": title, "notes": notes, "status": "next_action", "completed_at": None, "dropped_at": None, "merged_into": None,
+              "waiting_on": None, "waiting_since": None, "due_day": None, "due_at": None, "due_timezone": None, "project_id": None,
+              "estimate_minutes": None, "updated_at": 1793329210.25, "created_at": 1793329200.125, "source": "mac_app"}
+    return {"table": "tasks", "id": task_id, "fields": fields, "clocks": {g: at for g in ("title", "notes", "state", "project", "estimate", "meta")}}
+
+
+def context(context_id, label, at):
+    return {"table": "contexts", "id": context_id, "fields": {"label": label, "archived": False}, "clocks": {"label": at, "archived": at}}
+
+
+status, heavy = sign_up()
+token_h = heavy["access_token"]
+task_ids, context_ids = [str(uuid.uuid4()) for _ in range(500)], [str(uuid.uuid4()) for _ in range(1000)]
+timings = {}
+for name, make in [
+    ("500 new tasks and 1,000 new contexts", lambda at: [task(t, f"task {i}", at) for i, t in enumerate(task_ids)] + [context(c, f"context {i}", at) for i, c in enumerate(context_ids)]),
+    ("the same 1,500 rows edited", lambda at: [task(t, f"task {i} edited", at) for i, t in enumerate(task_ids)] + [context(c, f"context {i} edited", at) for i, c in enumerate(context_ids)]),
+    ("a 4 MB call: 200 tasks with 20,000-character notes", lambda at: [task(t, "long", at, "n" * 20000) for t in task_ids[:200]]),
+]:
+    changes = make(clock(-30_000 + len(timings) * 1000))
+    started = time.monotonic()
+    status, body = push(changes, token_h)
+    timings[name] = time.monotonic() - started
+    check(status == 200 and body["accepted"] == len(changes) and timings[name] < 2.5, f"{name}: {timings[name]:.2f} s", f"{status} {str(body)[:300]}")
 
 # Devices: written directly, own rows only.
 device = str(uuid.uuid4())

@@ -2,7 +2,7 @@
 -- sync_push and by RLS itself, but keeps reading its rows indefinitely (owner's decision B2) and keeps its device rows.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(32);
+select plan(33);
 
 select tests.create_user('beta@example.test') as beta, tests.create_user('pro@example.test') as pro,
        tests.create_user('lapsed@example.test') as lapsed, tests.create_user('none@example.test') as none_user,
@@ -71,8 +71,10 @@ select is((select count(*)::int from public.app_config where not beta_open), 1, 
 
 -- Devices: at most 20 per account. Registering again never fails; a new device at the cap replaces the one seen longest ago
 -- (never seen first); an account may delete its own devices. Names are at most 100 characters; nobody sees another's devices.
-select is(tests.refusal($$insert into public.devices (id, name, last_seen_at)
-  select ('d0000000-0000-4000-8000-0000000000' || lpad(n::text, 2, '0'))::uuid, 'Mac ' || n, case when n = 7 then null else 1000 + n end
+-- Mac 3 runs Suggestions and was seen longest ago of all; it is never the one replaced.
+select is(tests.refusal($$insert into public.devices (id, name, suggestions_on, last_seen_at)
+  select ('d0000000-0000-4000-8000-0000000000' || lpad(n::text, 2, '0'))::uuid, 'Mac ' || n, n = 3,
+         case when n = 7 then null when n = 3 then 1 else 1000 + n end
   from generate_series(1, 20) n$$), 'ok', '20 devices fit');
 select is(tests.refusal($$insert into public.devices (id, name) values ('d0000000-0000-4000-8000-000000000005', 'Mac 5 renamed')
   on conflict (user_id, id) do update set name = excluded.name$$), 'ok', 'a device at the cap registers again (upsert)');
@@ -84,6 +86,8 @@ select is((select array_agg(name order by name) filter (where id in ('d0000000-0
            || array[count(*)::text] from public.devices), array['new Mac', '20'], 'it replaces the device never seen, and the count stays 20');
 select 1 from (select tests.refusal($$insert into public.devices (id, name, last_seen_at) values ('d0000000-0000-4000-8000-000000000022', 'newer Mac', 2001)$$) as r offset 0) x where x.r is null;
 select is((select count(*)::int from public.devices where id = 'd0000000-0000-4000-8000-000000000001'), 0, 'the next one replaces the device seen longest ago');
+select is((select count(*)::int from public.devices where id = 'd0000000-0000-4000-8000-000000000003' and suggestions_on), 1,
+  'but never the device running Suggestions');
 select is(tests.refusal($$delete from public.devices where id = 'd0000000-0000-4000-8000-000000000022'$$), 'ok', 'an account deletes its own device');
 select is((select count(*)::int from public.devices), 19, 'and it is gone');
 select 1 from (select tests.refusal('delete from public.devices where user_id <> auth.uid()') as r offset 0) x where x.r is null;

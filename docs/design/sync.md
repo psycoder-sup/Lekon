@@ -450,7 +450,8 @@ stack.
    never refuses: a device that registers again (an upsert of its own id) is
    left alone, and a new device at the cap replaces the one seen longest ago
    (one never seen first), so a fresh device id per sign-in never locks an
-   account out.
+   account out. The device running Suggestions (`suggestions_on`) is never the
+   one replaced.
 3. **Clients purge `sync_tombstones`** past the same 180-day horizon. Migration
    `v7` adds `stored_at` (rows kept before `v7` count from the migration), and
    `SyncReplica.purgeTombstones()` removes the old ones; phase 5's sync loop
@@ -487,8 +488,9 @@ stack.
 8. **The SQL tests run `merge.json`, `invalid.json` and `hlc.json`**, and every
    `invalid.json` row through `sync_push` as well. `apply.json` is not run: the
    server runs no apply rules.
-9. **Rate limits:** 500 changes a call, not counting contexts (a client's dirty
-   contexts always travel in one call); 60 push and 120 pull calls a minute;
+9. **Rate limits:** 500 changes a call besides contexts, plus at most 1,000
+   contexts (a client's dirty contexts always travel in one call; item 11);
+   60 push and 120 pull calls a minute;
    20,000 changes a UTC day. A refused call counts, so failing calls cannot
    be repeated without limit.
 10. **No text holds U+0000.** Postgres text cannot store it, so a row with one
@@ -499,7 +501,25 @@ stack.
     as is), so such a row reaches it and is refused with its index, table and
     id, rather than failing the whole request before it starts. The changes
     array is the request body; `{"changes": [...]}` is accepted too, but a
-    U+0000 in that form cannot be traced to its row.
+    U+0000 in that form cannot be traced to its row. PostgREST refuses an
+    array body whose rows do not all have the same keys (`PGRST102`), so a
+    client sends every row with `table`, `id`, `fields` and `clocks` (and
+    `deleted` on all or none), as `SyncRow` encodes them. PostgREST passes any
+    other body (a scalar) as an empty array; an empty call is refused as
+    `invalid_input`.
+11. **Every call is small and linear.** A call holds at most 4 MB of JSON
+    (`too_large`), 500 changes besides contexts and 1,000 contexts
+    (`too_many_changes`), checked before any heavy work. Because all of a
+    client's dirty contexts travel in one call, an account holds at most
+    1,000 contexts, archived ones included (`too_many_contexts`; a tombstone
+    frees a place), far above real use. `sync_push` loads the rows a call
+    touches with one query per table, merges each row once over its changes,
+    and writes with one statement per table, so the work grows linearly. On
+    the local stack over HTTP, 500 new tasks with 1,000 new contexts take
+    0.25 s, the same 1,500 rows edited 0.37 s, and a 4 MB call of 200 tasks
+    with 20,000-character notes 0.21 s, against the 5-second timeout; the API
+    checks fail above 2.5 s. Phase 5's client splits a push by size as well as
+    count, and shows an error when its contexts pass 1,000.
 
 ## 4. Accounts and sign-in
 

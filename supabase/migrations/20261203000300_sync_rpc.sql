@@ -65,14 +65,14 @@ begin
 end
 $$;
 
--- The caller's next change sequence. Runs as owner, so sync_heads stays read-only to the API roles.
-create or replace function private.sync_next_seq() returns bigint
+-- Reserves `n` sequences for the caller and returns the first. Runs as owner, so sync_heads stays read-only to the API roles.
+create or replace function private.sync_reserve_seq(n integer) returns bigint
 language plpgsql volatile security definer set search_path = '' as $$
-declare seq bigint;
+declare last bigint;
 begin
   insert into public.sync_heads (user_id) values (auth.uid()) on conflict (user_id) do nothing;
-  update public.sync_heads set last_seq = last_seq + 1, updated_at = now() where user_id = auth.uid() returning last_seq into seq;
-  return seq;
+  update public.sync_heads set last_seq = last_seq + n, updated_at = now() where user_id = auth.uid() returning last_seq into last;
+  return last - n + 1;
 end
 $$;
 
@@ -97,31 +97,43 @@ language sql immutable parallel safe set search_path = '' as $$
     'deleted', private.sync_is_tombstoned(rec -> 'clocks'))
 $$;
 
--- `where` for one row of a table by its key parts ($2, $3), the user being $1.
-create or replace function private.sync_key_where(tbl text) returns text
+-- The join of a table's rows (`t`) to key parts `k(a, b)`.
+create or replace function private.sync_key_join(tbl text) returns text
 language sql immutable parallel safe set search_path = '' as $$
-  select case tbl when 'task_contexts' then 't.task_id = $2::uuid and t.context_id = $3::uuid'
-                  when 'commitments' then 't.task_id = $2::uuid and t.local_day = $3'
-                  else 't.id = $2::uuid' end
+  select case tbl when 'task_contexts' then 't.task_id = k.a::uuid and t.context_id = k.b::uuid'
+                  when 'commitments' then 't.task_id = k.a::uuid and t.local_day = k.b'
+                  else 't.id = k.a::uuid' end
 $$;
 
--- Sends a client's changes (wire rows, parents first), as one JSON value: the array itself (the protocol's form) or
--- {"changes": [...]}. PostgREST
--- passes the request body as-is to a function with one unnamed json parameter, so a U+0000 in a text field (which jsonb cannot
--- hold) reaches this function and is refused with its row, instead of failing the request before it starts.
+-- Limits of one call (§7, docs/design/sync.md §3 "Details settled when phase 3 was built"): at most 4 MB of JSON, 500
+-- changes besides contexts, and 1,000 contexts (an account holds at most 1,000 contexts, and its dirty contexts travel in one
+-- call), so the largest call allowed stays far inside the statement timeout.
+create or replace function private.sync_call_limits() returns jsonb
+language sql immutable parallel safe set search_path = '' as $$
+  select '{"bytes": 4194304, "changes": 500, "contexts": 1000, "account_contexts": 1000}'::jsonb
+$$;
+
+-- Sends a client's changes (wire rows, parents first). The request body is the JSON array of rows; PostgREST passes it as-is
+-- to a function with one unnamed json parameter, so a U+0000 in a text field (which jsonb cannot hold) reaches this function
+-- and is refused with its row instead of failing the request before it starts. PostgREST refuses an array whose rows do not
+-- all have the same keys (PGRST102), so every row carries table, id, fields and clocks (and deleted, or none of them does),
+-- as the Swift client encodes them. {"changes": [...]} is accepted too. A body that is not an array or that object, which
+-- PostgREST passes as an empty array, and an empty array are refused.
 --
--- Everything that can refuse the call runs before anything is written: the input rules, field limits and clock skew for each
--- change, then the merges in memory, the push block and the label check on their result. Only a call that passes writes: each
--- row that changed gets the account's next sequence. Returns {accepted: rows changed, last_seq, server_time_ms}.
+-- Everything that can refuse the call runs before anything is written, cheapest first: the size and count limits, the input
+-- rules, field limits and clock skew of each change, then the merges in memory, the push block, the context cap and the label
+-- check on their result. Only a call that passes writes: each row that changed gets the account's next sequence, in the order
+-- of its last change in the call. All of it is linear in the size of the call. Returns {accepted, last_seq, server_time_ms}.
 create or replace function public.sync_push(json) returns jsonb
 language plpgsql volatile security invoker set search_path = '' as $$
 declare
   uid uuid := auth.uid();
   now_ms bigint := private.sync_now_ms();
+  limits jsonb := private.sync_call_limits();
   body json := $1;
   raw json;
   item json;
-  changes jsonb := '[]'::jsonb;
+  changes jsonb;
   change jsonb;
   refusal jsonb;
   idx integer := 0;
@@ -130,66 +142,81 @@ declare
   field text;
   tbl text;
   rid text;
-  key text;
-  parts text[];
+  g record;
   cur jsonb;
   merged jsonb;
+  current_rows jsonb := '{}'::jsonb;
   over_block boolean;
   keys text[] := '{}';
+  tbls text[] := '{}';
   origs jsonb[] := '{}';
   mergeds jsonb[] := '{}';
   firsts integer[] := '{}';
   lasts integer[] := '{}';
   pos integer;
   spec jsonb;
+  parts text[];
   rec jsonb;
-  cols text[];
+  recs jsonb := '{}'::jsonb;
   data_cols text[];
   key_cols text[];
+  cols text[];
   accepted integer := 0;
   seq bigint;
   dupes jsonb;
+  context_count bigint;
 begin
   if uid is null then return private.sync_refusal('not_signed_in', 401); end if;
+  if octet_length(body::text) > (limits ->> 'bytes')::integer then
+    return private.sync_refusal('too_large', 413, jsonb_build_object('limit_bytes', limits -> 'bytes'));
+  end if;
   -- Pushes are serialized per account, so each account's sequence is gap-free and commit-ordered.
   perform pg_advisory_xact_lock(hashtextextended(uid::text, 0));
   if not private.sync_can_write() then return private.sync_refusal('not_entitled', 403); end if;
   begin
     raw := case json_typeof(body) when 'array' then body when 'object' then body -> 'changes' end;
   exception when others then
-    -- Reading a field of the object form de-escapes its strings; send the array form to have such a row named.
+    -- Reading a field of the object form de-escapes its strings; the array form gets such a row named.
     return private.sync_refusal('invalid_input', 400, jsonb_build_object('reason', 'a text value contains U+0000'));
   end;
-  if json_typeof(raw) is distinct from 'array' then
-    return private.sync_refusal('invalid_input', 400, jsonb_build_object('reason', 'changes is not an array'));
+  if json_typeof(raw) is distinct from 'array' or json_array_length(raw) = 0 then
+    return private.sync_refusal('invalid_input', 400, jsonb_build_object('reason', 'changes is not a non-empty array'));
   end if;
   n := json_array_length(raw);
   refusal := private.sync_take('push', n);
   if refusal is not null then return refusal; end if;
+  if n > (limits ->> 'changes')::integer + (limits ->> 'contexts')::integer then
+    return private.sync_refusal('too_many_changes', 413, jsonb_build_object('limit', limits -> 'changes', 'contexts_limit', limits -> 'contexts'));
+  end if;
 
-  -- Each change as jsonb. jsonb cannot hold U+0000, so a change with one in a text field is refused here, by its index.
-  for item in select value from json_array_elements(raw) loop
-    begin
-      change := item::jsonb;
-    exception when others then
-      -- Reading any field de-escapes the whole object, so the row is named from a copy without its U+0000 escapes.
+  -- The changes as jsonb. jsonb cannot hold U+0000, so a call with one is taken apart to name the row.
+  begin
+    changes := raw::jsonb;
+  exception when others then
+    for item in select value from json_array_elements(raw) loop
       begin
-        change := replace(item::text, '\u0000', '')::jsonb;
-        tbl := case when jsonb_typeof(change) = 'object' then change ->> 'table' end;
-        rid := case when jsonb_typeof(change) = 'object' then change ->> 'id' end;
+        change := item::jsonb;
       exception when others then
-        tbl := null; rid := null;
+        -- Reading any field de-escapes the whole object, so the row is named from a copy without its U+0000 escapes.
+        begin
+          change := replace(item::text, '\u0000', '')::jsonb;
+          tbl := case when jsonb_typeof(change) = 'object' then change ->> 'table' end;
+          rid := case when jsonb_typeof(change) = 'object' then change ->> 'id' end;
+        exception when others then
+          tbl := null; rid := null;
+        end;
+        return private.sync_refusal('invalid_input', 400, jsonb_build_object('index', idx, 'table', tbl, 'id', rid,
+          'reason', 'a text value contains U+0000'));
       end;
-      return private.sync_refusal('invalid_input', 400, jsonb_build_object('index', idx, 'table', tbl, 'id', rid,
-        'reason', 'a text value contains U+0000'));
-    end;
-    changes := changes || jsonb_build_array(change);
-    idx := idx + 1;
-  end loop;
+      idx := idx + 1;
+    end loop;
+  end;
 
-  -- At most 500 changes a call, but a client's dirty contexts always travel together, so contexts do not count (§3, phase 2 item 1).
-  if (select count(*) from jsonb_array_elements(changes) c where c ->> 'table' is distinct from 'contexts') > 500 then
-    return private.sync_refusal('too_many_changes', 413, jsonb_build_object('limit', 500));
+  -- At most 500 changes a call besides contexts, which always travel together (§3, phase 2 item 1), and 1,000 contexts.
+  if (select count(*) filter (where c ->> 'table' is distinct from 'contexts') > (limits ->> 'changes')::integer
+          or count(*) filter (where c ->> 'table' = 'contexts') > (limits ->> 'contexts')::integer
+      from jsonb_array_elements(changes) c) then
+    return private.sync_refusal('too_many_changes', 413, jsonb_build_object('limit', limits -> 'changes', 'contexts_limit', limits -> 'contexts'));
   end if;
 
   idx := 0;
@@ -211,26 +238,36 @@ begin
     idx := idx + 1;
   end loop;
 
-  -- Merge in memory: every change into the stored row, or into the result of an earlier change to the same row in this call.
-  idx := 0;
-  for change in select value from jsonb_array_elements(changes) loop
-    tbl := change ->> 'table';
-    key := tbl || '/' || (change ->> 'id');
-    pos := array_position(keys, key);
-    if pos is null then
-      parts := string_to_array(change ->> 'id', '|');
-      execute format('select private.sync_to_wire(%L, to_jsonb(t)) from public.%I t where t.user_id = $1 and %s for update',
-                     tbl, tbl, private.sync_key_where(tbl))
-        into cur using uid, parts[1], parts[2];
-      keys := array_append(keys, key); origs := array_append(origs, cur); mergeds := array_append(mergeds, cur);
-      firsts := array_append(firsts, idx); lasts := array_append(lasts, idx);
-      pos := array_length(keys, 1);
-    end if;
-    mergeds[pos] := private.sync_merge(mergeds[pos], jsonb_build_object('table', tbl, 'id', change ->> 'id',
-      'fields', coalesce(nullif(change -> 'fields', 'null'::jsonb), '{}'::jsonb),
-      'clocks', coalesce(nullif(change -> 'clocks', 'null'::jsonb), '{}'::jsonb)));
-    lasts[pos] := idx;
-    idx := idx + 1;
+  -- The stored rows the call touches, one query per table, as {"<table>": {"<id>": wire row}}.
+  for tbl in select distinct c ->> 'table' from jsonb_array_elements(changes) c loop
+    execute format('select coalesce(jsonb_object_agg(k.id, private.sync_to_wire(%L, to_jsonb(t))), ''{}'') from public.%I t
+                    join (select distinct c ->> ''id'' as id, split_part(c ->> ''id'', ''|'', 1) as a, split_part(c ->> ''id'', ''|'', 2) as b
+                          from jsonb_array_elements($2) c where c ->> ''table'' = %L) k on %s
+                    where t.user_id = $1', tbl, tbl, tbl, private.sync_key_join(tbl))
+      into cur using uid, changes;
+    current_rows := current_rows || jsonb_build_object(tbl, cur);
+  end loop;
+
+  -- Merge in memory, one row at a time: every change to it, in call order, into the stored row.
+  for g in
+    select c ->> 'table' as tbl, c ->> 'id' as id, min(o)::integer - 1 as first, max(o)::integer - 1 as last,
+           jsonb_agg(c order by o) as rows
+    from jsonb_array_elements(changes) with ordinality e(c, o)
+    group by 1, 2 order by 3
+  loop
+    cur := current_rows -> g.tbl -> g.id;
+    merged := cur;
+    for change in select value from jsonb_array_elements(g.rows) loop
+      merged := private.sync_merge(merged, jsonb_build_object('table', g.tbl, 'id', g.id,
+        'fields', coalesce(nullif(change -> 'fields', 'null'::jsonb), '{}'::jsonb),
+        'clocks', coalesce(nullif(change -> 'clocks', 'null'::jsonb), '{}'::jsonb)));
+    end loop;
+    -- Unchanged rows (an older or repeated change) are dropped here: they take no sequence and are not written.
+    continue when cur is not null and merged - 'deleted' = cur - 'deleted';
+    continue when cur is null and merged -> 'clocks' = '{}'::jsonb;
+    keys := array_append(keys, g.id); tbls := array_append(tbls, g.tbl);
+    origs := array_append(origs, cur); mergeds := array_append(mergeds, merged);
+    firsts := array_append(firsts, g.first); lasts := array_append(lasts, g.last);
   end loop;
 
   -- Near the 500 MB limit, only changes that add no data pass (§7): no new row, and no row whose columns grow, tombstoned or not.
@@ -238,46 +275,52 @@ begin
   over_block := private.sync_database_bytes() >= (select push_block_bytes from public.app_config where id = 1);
   if over_block then
     for pos in 1 .. coalesce(array_length(keys, 1), 0) loop
-      continue when origs[pos] is not null and mergeds[pos] - 'deleted' = origs[pos] - 'deleted';
-      continue when origs[pos] is null and mergeds[pos] -> 'clocks' = '{}'::jsonb;
       if origs[pos] is null
          or octet_length(coalesce(mergeds[pos] -> 'fields', '{}'::jsonb)::text) > octet_length(coalesce(origs[pos] -> 'fields', '{}'::jsonb)::text) then
-        return private.sync_refusal('database_full', 507, jsonb_build_object('index', firsts[pos],
-          'table', split_part(keys[pos], '/', 1), 'id', substr(keys[pos], position('/' in keys[pos]) + 1)));
+        return private.sync_refusal('database_full', 507, jsonb_build_object('index', firsts[pos], 'table', tbls[pos], 'id', keys[pos]));
       end if;
     end loop;
   end if;
 
-  -- Active labels stay unique, folding ASCII case only, checked on the call's result so a label swap within one call passes.
-  if exists (select 1 from unnest(keys) k where k like 'contexts/%') then
+  -- Contexts: at most 1,000 per account (tombstones aside), and active labels unique, folding ASCII case only, both checked
+  -- on the call's result, so a label swap within one call passes.
+  if 'contexts' = any (tbls) then
     with incoming as (
       select m ->> 'id' as id, m from unnest(mergeds) m where m ->> 'table' = 'contexts'
-    ), active as (
-      select c.id::text as id, c.label from public.contexts c
-      where c.user_id = uid and not c.deleted and c.label is not null and c.archived = false
-        and not exists (select 1 from incoming i where i.id = c.id::text)
+    ), stored as (
+      select c.id::text as id, c.label, c.archived from public.contexts c
+      left join incoming i on i.id = c.id::text
+      where c.user_id = uid and i.id is null and not c.deleted and c.label is not null
+    ), live as (
+      select id, label, archived from stored
       union all
-      select i.id, i.m -> 'fields' ->> 'label' from incoming i
+      select i.id, i.m -> 'fields' ->> 'label', (i.m -> 'fields' ->> 'archived')::boolean from incoming i
       where i.m -> 'fields' ->> 'label' is not null and not private.sync_is_tombstoned(i.m -> 'clocks')
-        and i.m -> 'fields' -> 'archived' = 'false'::jsonb
     )
-    select jsonb_agg(jsonb_build_object('table', 'contexts', 'id', d.id) order by d.id) into dupes
-    from (select a.id, count(*) over (partition by private.sync_fold_label(a.label)) cnt from active a) d where d.cnt > 1;
+    select count(*), (select jsonb_agg(jsonb_build_object('table', 'contexts', 'id', d.id) order by d.id)
+                      from (select l.id, count(*) over (partition by private.sync_fold_label(l.label)) cnt from live l where not l.archived) d
+                      where d.cnt > 1)
+    into context_count, dupes from live;
+    if context_count > (limits ->> 'account_contexts')::integer then
+      return private.sync_refusal('too_many_contexts', 409, jsonb_build_object('limit', limits -> 'account_contexts'));
+    end if;
     if dupes is not null then return private.sync_refusal('duplicate_label', 409, jsonb_build_object('rows', dupes)); end if;
   end if;
 
-  -- Write, in the order of each row's last change, so a row's sequence follows the call.
-  perform set_config('lekon.sync_push', 'on', true);
+  accepted := coalesce(array_length(keys, 1), 0);
+  if accepted = 0 then
+    return jsonb_build_object('accepted', 0, 'last_seq', (select h.last_seq from public.sync_heads h where h.user_id = uid),
+      'server_time_ms', private.sync_now_ms());
+  end if;
+
+  -- Write: sequences in the order of each row's last change, then one statement per table.
+  seq := private.sync_reserve_seq(accepted);
   for pos in select p from generate_subscripts(keys, 1) p order by lasts[p] loop
-    continue when origs[pos] is not null and mergeds[pos] - 'deleted' = origs[pos] - 'deleted';
-    continue when origs[pos] is null and mergeds[pos] -> 'clocks' = '{}'::jsonb;
     merged := mergeds[pos];
-    tbl := merged ->> 'table';
-    spec := private.sync_schema() -> tbl;
-    parts := string_to_array(merged ->> 'id', '|');
-    seq := private.sync_next_seq();
+    spec := private.sync_schema() -> tbls[pos];
+    parts := string_to_array(keys[pos], '|');
     key_cols := array(select jsonb_array_elements_text(spec -> 'keys'));
-    data_cols := array(select c ->> 0 from jsonb_each(spec -> 'groups') g, jsonb_array_elements(g.value) c);
+    data_cols := array(select c ->> 0 from jsonb_each(spec -> 'groups') gg, jsonb_array_elements(gg.value) c);
     rec := jsonb_build_object('user_id', uid, 'clocks', merged -> 'clocks', 'server_seq', seq, 'server_at', now());
     for i in 1 .. array_length(key_cols, 1) loop rec := rec || jsonb_build_object(key_cols[i], parts[i]); end loop;
     for i in 1 .. array_length(data_cols, 1) loop
@@ -286,16 +329,23 @@ begin
              then to_jsonb(private.sync_number(merged -> 'fields' -> data_cols[i])::bigint)
              else coalesce(merged -> 'fields' -> data_cols[i], 'null'::jsonb) end);
     end loop;
+    mergeds[pos] := rec;
+    seq := seq + 1;
+  end loop;
+  perform set_config('lekon.sync_push', 'on', true);
+  for tbl in select distinct t from unnest(tbls) t loop
+    spec := private.sync_schema() -> tbl;
+    key_cols := array(select jsonb_array_elements_text(spec -> 'keys'));
+    data_cols := array(select c ->> 0 from jsonb_each(spec -> 'groups') gg, jsonb_array_elements(gg.value) c);
     cols := array['user_id'] || key_cols || data_cols || array['clocks', 'server_seq', 'server_at'];
-    execute format('insert into public.%I as t (%s) select %s from jsonb_populate_record(null::public.%I, $1) on conflict (%s) do update set %s',
+    execute format('insert into public.%I as t (%s) select %s from jsonb_populate_recordset(null::public.%I, $1) on conflict (%s) do update set %s',
       tbl,
       (select string_agg(format('%I', c), ', ') from unnest(cols) c),
       (select string_agg(format('%I', c), ', ') from unnest(cols) c),
       tbl,
       (select string_agg(format('%I', c), ', ') from unnest(array['user_id'] || key_cols) c),
       (select string_agg(format('%1$I = excluded.%1$I', c), ', ') from unnest(data_cols || array['clocks', 'server_seq', 'server_at']) c))
-      using rec;
-    accepted := accepted + 1;
+      using (select jsonb_agg(r) from unnest(tbls, mergeds) u(t, r) where u.t = tbl);
   end loop;
   perform set_config('lekon.sync_push', '', true);
 
@@ -304,7 +354,8 @@ begin
     'server_time_ms', private.sync_now_ms());
 end
 $$;
--- PostgREST applies a function's statement_timeout to the request, so a heavy call is cut off early.
+-- PostgREST applies a function's statement_timeout to the request, so a heavy call is cut off early. The largest call the
+-- limits allow takes a fraction of it (supabase/README.md).
 alter function public.sync_push(json) set statement_timeout = '5s';
 
 -- Reads the caller's rows changed after `after_seq`, in sequence order, at most `max_rows` (1 to 1000) per page.
@@ -365,6 +416,6 @@ grant execute on function
   private.sync_is_day(text), private.sync_is_clock(text), private.sync_fold_label(text), private.sync_is_blank(text),
   private.sync_number(jsonb), private.sync_clock_ms(text), private.sync_is_tombstoned(jsonb), private.sync_check(jsonb, numeric),
   private.sync_field_over_limit(jsonb), private.sync_merge(jsonb, jsonb), private.sync_can_write(), private.sync_now_ms(),
-  private.sync_refusal(text, integer, jsonb), private.sync_take(text, integer), private.sync_next_seq(), private.sync_database_bytes(),
-  private.sync_to_wire(text, jsonb), private.sync_key_where(text)
+  private.sync_refusal(text, integer, jsonb), private.sync_take(text, integer), private.sync_reserve_seq(integer), private.sync_database_bytes(),
+  private.sync_to_wire(text, jsonb), private.sync_key_join(text), private.sync_call_limits()
 to authenticated;

@@ -58,7 +58,7 @@ select is((select array_agg((r ->> 'server_seq')::int) from jsonb_array_elements
 select is((public.sync_pull((public.sync_pull(0, 2) ->> 'cursor')::bigint, 1000) -> 'rows' -> 0 ->> 'server_seq')::bigint,
   (select min(s) from (select server_seq s from public.tasks union all select server_seq from public.projects) x where s > (public.sync_pull(0, 2) ->> 'cursor')::bigint),
   'the next page starts after the cursor');
-select ok(public.sync_pull(0, 1) ? 'server_time_ms' and tests.push('[]') ? 'server_time_ms', 'both calls return the server''s time');
+select ok(public.sync_pull(0, 1) ? 'server_time_ms' and tests.push(jsonb_build_array(tests.project(gen_random_uuid(), 'time', :'c1'))) ? 'server_time_ms', 'both calls return the server''s time');
 select is(tests.refusal('select public.sync_pull(0, 1001)'), 'lekon:invalid_input', 'a page is at most 1,000 rows');
 
 -- Labels: active labels stay unique, folding ASCII case only, checked at the end of the call.

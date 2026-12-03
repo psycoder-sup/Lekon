@@ -12,7 +12,7 @@ Supabase stack in Docker; nothing here links or talks to a hosted project.
 | Path | What |
 | --- | --- |
 | `migrations/…_sync_rules.sql` | The wire rules in SQL: schema of field groups, input validation (`private.sync_check`), field limits, group merge (`private.sync_merge`), clocks, ASCII-only label folding |
-| `migrations/…_sync_tables.sql` | `tasks`, `projects`, `contexts`, `task_contexts`, `commitments`, `devices` (20 per account; a new one at the cap replaces the one seen longest ago), `sync_heads`, `entitlements`, `app_config`; RLS, grants, the write guard, the new-account trigger |
+| `migrations/…_sync_tables.sql` | `tasks`, `projects`, `contexts`, `task_contexts`, `commitments`, `devices` (20 per account; a new one at the cap replaces the one seen longest ago, never the Suggestions Mac), `sync_heads`, `entitlements`, `app_config`; RLS, grants, the write guard, the new-account trigger |
 | `migrations/…_sync_rpc.sql` | `sync_push`, `sync_pull`, rate limits, the push block |
 | `migrations/…_sync_jobs.sql` | The Before User Created hook (sign-up stop) and the daily tombstone purge (`pg_cron`) |
 | `config.toml` | Local stack settings. Ports are moved to `544xx` so they do not clash with other local tools; the hook is enabled |
@@ -35,10 +35,12 @@ After changing `config.toml`, restart the stack (`supabase stop && supabase star
 
 ## The protocol in brief
 
-- `sync_push`: the request body is the JSON array of wire rows (`Tests/Fixtures/sync-vectors/README.md`), parents first
-  (`{"changes": [...]}` works too). Every row is checked like the client's `SyncValidation` and every merge, the push block
-  and the label check run before anything is written. Returns `{accepted, last_seq, server_time_ms}`. At most 500 changes a
-  call, not counting contexts, which always travel together; a 5-second statement timeout.
+- `sync_push`: the request body is the JSON array of wire rows (`Tests/Fixtures/sync-vectors/README.md`), parents first,
+  every row with the same keys (`table`, `id`, `fields`, `clocks`; PostgREST refuses mixed keys with `PGRST102`).
+  `{"changes": [...]}` works too. Every row is checked like the client's `SyncValidation` and every merge, the push block,
+  the context cap and the label check run before anything is written. Returns `{accepted, last_seq, server_time_ms}`. A call
+  holds at most 4 MB, 500 changes besides contexts and 1,000 contexts; an account at most 1,000 contexts. The largest
+  allowed call takes well under half a second locally (the API checks time it), against a 5-second statement timeout.
 - `sync_pull(after_seq bigint, max_rows int)`: the account's rows changed after the cursor, in sequence order:
   `{rows: [{row, server_seq}], has_more, cursor, last_seq, server_time_ms}`, or `{resync_required: true}` when the cursor
   predates the tombstone purge or the account's last change.
@@ -50,11 +52,13 @@ After changing `config.toml`, restart the stack (`supabase stop && supabase star
 | --- | --- | --- |
 | `not_signed_in` | 401 | No user in the JWT |
 | `not_entitled` | 403 | Plan `none`, or `active_until` passed. Pulls still work |
-| `invalid_input` | 400 | A row breaks the input rules (a U+0000 in text included), or the arguments are malformed |
+| `invalid_input` | 400 | A row breaks the input rules (a U+0000 in text included), the body is not a non-empty changes array, or the pull arguments are malformed |
 | `field_too_long` | 400 | Over a field limit (`details.limit`) |
 | `clock_skew` | 409 | A clock more than five minutes ahead of the server |
 | `duplicate_label` | 409 | Two active contexts would share a label (`details.rows`) |
-| `too_many_changes` | 413 | More than 500 non-context changes in one call |
+| `too_large` | 413 | A call over 4 MB of JSON |
+| `too_many_changes` | 413 | More than 500 changes besides contexts, or more than 1,000 contexts, in one call |
+| `too_many_contexts` | 409 | The account would hold more than 1,000 contexts (tombstones aside) |
 | `rate_limited` | 429 | `details.limit` and `details.retry_after` (seconds) |
 | `database_full` | 507 | Past the 450 MB block, a change that would add data |
 
