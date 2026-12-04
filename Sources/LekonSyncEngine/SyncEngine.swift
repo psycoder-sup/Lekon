@@ -28,7 +28,8 @@ public struct SyncStatus: Equatable, Sendable {
         /// The session ended on the server; the account is signed out on this Mac.
         case signedOut
     }
-    public enum Wait: Equatable, Sendable { case busy, rateLimited, serverError(String) }
+    /// `localChanges`: this Mac's own writes kept landing while a pull was applied (`SyncReplica.ApplyBusy`); a short retry, never a growing backoff.
+    public enum Wait: Equatable, Sendable { case busy, rateLimited, localChanges, serverError(String) }
 
     public var phase: Phase
     public var lastSynced: Date?
@@ -112,6 +113,10 @@ public actor SyncEngine {
     private var failures = 0
     private var lastPurge: Date?
     private var betaEnded: Bool?
+    /// Tests replace the apply to make it busy; nil applies through the replica.
+    var applyOverride: (@Sendable (LastPush, Date?) throws -> SyncReplica.Applied)?
+
+    func overrideApply(_ apply: (@Sendable (LastPush, Date?) throws -> SyncReplica.Applied)?) { applyOverride = apply }
 
     public init(replica: SyncReplica, service: SyncService, options: Options = Options(), now: @escaping @Sendable () -> Date = { Date() },
                 sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) },
@@ -196,6 +201,11 @@ public actor SyncEngine {
                 let after = backoff()
                 return finish(.waiting(until: now().addingTimeInterval(after), reason: .serverError(message.isEmpty ? "The sync server answered with an error (\(code))." : message)), changed: 0, retryAfter: after)
             }
+        } catch is SyncReplica.ApplyBusy {
+            // The pushes went up; only the apply waits, because local writes kept coming (an agent or quick capture busy on this Mac). That is
+            // no failure of the server, so it does not grow the backoff: under continuous local edits the pull would otherwise wait up to 15 min.
+            let after = 5 * (1 + random())
+            return finish(.waiting(until: now().addingTimeInterval(after), reason: .localChanges), changed: 0, retryAfter: after)
         } catch let refusal as SyncRefusal where refusal.known == .rateLimited || refusal.known == .busy {
             // From the pull (or a refresh the auth server rate limited): wait what the server asked, plus jitter, like a push.
             let after = refusal.known == .busy ? (refusal.retryAfter ?? 1) * (1 + 4 * random()) + 5 : (refusal.retryAfter ?? 60) + random() * 5
@@ -383,7 +393,7 @@ public actor SyncEngine {
                     cursor = answer.rows.last?.serverSeq ?? answer.cursor
                     if !answer.hasMore { break }
                 }
-                let applied = try replica.applyStaged(lastPush: lastPush, clockBound: serverTime)
+                let applied = try applyOverride?(lastPush, serverTime) ?? replica.applyStaged(lastPush: lastPush, clockBound: serverTime)
                 return (applied.changed, false)
             } catch SyncApplyError.pushFirst {
                 // Only after a clock-skew refusal: the staged pull waits until this Mac's changes can go up first.

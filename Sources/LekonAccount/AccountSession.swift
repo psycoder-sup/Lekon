@@ -117,6 +117,34 @@ public actor AccountSession {
         }
     }
 
+    /// Deletes the account on the server (sync.md §4, "Account deletion"): signs in again with `password` (and the CAPTCHA), so only the person
+    /// who knows the password can do it and the server sees a fresh password sign-in, then calls the `delete-account` function with that new
+    /// session. The account's rows, its devices and every session go with it. On success the session is removed from this device and the state
+    /// is signed out; on failure nothing changed and this device stays signed in.
+    public func deleteAccount(password: String, captchaToken: String?) async throws {
+        let client = try configured()
+        guard case .signedIn = try state(), let session = current else { throw AccountError.notSignedIn }
+        guard !password.isEmpty else { throw AccountError.invalidCredentials }
+        let fresh = try await client.signIn(email: session.user.email, password: password, captchaToken: captcha(captchaToken))
+        // The password must be this account's: an email address that now names another user cannot delete it.
+        guard fresh.user.id == session.user.id else {
+            try? await client.signOut(accessToken: fresh.accessToken)
+            throw AccountError.invalidCredentials
+        }
+        do {
+            try await client.deleteAccount(accessToken: fresh.accessToken)
+        } catch {
+            try? await client.signOut(accessToken: fresh.accessToken)
+            throw error
+        }
+        // Gone on the server, so gone here: only the session this deletion started from, if a sign-in replaced it meanwhile.
+        if current?.user.id == session.user.id {
+            try? store.remove()
+            current = nil
+            refreshing = nil
+        }
+    }
+
     public struct SignOutResult: Equatable, Sendable {
         /// False when the server could not be told (offline, or the session had already ended). The session is gone from this device anyway.
         public var revoked: Bool

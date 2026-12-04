@@ -15,6 +15,14 @@
 # approval for the app and the disk image. docs/RELEASING.md describes what it must do. Without
 # it, --dry-run signs ad hoc, which is enough to check the build but not to distribute it.
 #
+# Sync (beta) is configured only in official releases: the Supabase project URL and publishable key
+# come from the maintainer's private configuration, a file outside the repository named by
+# LEKON_RELEASE_CONFIG (docs/SYNC_OPERATIONS.md, "Release configuration"). Without it a dry run
+# builds local-only, exactly like a build from source. A real release needs it, or
+# LEKON_RELEASE_LOCAL_ONLY=1 to ship without sync on purpose. Every build is scanned for secrets
+# (the service role key, the database password, the Turnstile secret) before signing and again
+# in the disk image.
+#
 # The version comes from the VERSION file. The build number is the UTC time of the run, so a
 # later release always has a higher one. docs/RELEASING.md covers the one-time setup.
 #
@@ -31,6 +39,8 @@
 #                             added there too (default: psycoder-sup/lekon-releases; empty to stop)
 #   LEKON_SPARKLE_PUBLIC_KEY  public EdDSA key written into the app (default: the value below)
 #   LEKON_SPARKLE_ACCOUNT     keychain account of the Sparkle private key (default: the bundle id)
+#   LEKON_RELEASE_CONFIG      the private sync configuration file (outside the repository)
+#   LEKON_RELEASE_LOCAL_ONLY=1  a real release without sync, on purpose (no LEKON_RELEASE_CONFIG)
 #   LEKON_ALLOW_DIRTY=1       allow a release without --publish from a tree with uncommitted changes
 #   SCRATCH_PATH              SwiftPM scratch path (default: /tmp/lekon-build)
 set -euo pipefail
@@ -68,7 +78,7 @@ for argument in "$@"; do
     case "$argument" in
         --dry-run) dry_run=1 ;;
         --publish) publish=1 ;;
-        -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument $argument. Use --dry-run, --publish or --help." ;;
     esac
 done
@@ -111,6 +121,21 @@ elif [ "$dry_run" -eq 1 ]; then
 else
     die "a release needs LEKON_RELEASE_SIGNER. See docs/RELEASING.md, or use --dry-run."
 fi
+
+# Sync: the private configuration, checked now; it is written into the app after the build.
+RELEASE_CONFIG="${LEKON_RELEASE_CONFIG:-}"
+if [ -n "$RELEASE_CONFIG" ]; then
+    [ "${LEKON_RELEASE_LOCAL_ONLY:-0}" != "1" ] || die "LEKON_RELEASE_CONFIG and LEKON_RELEASE_LOCAL_ONLY=1 contradict each other. Unset one."
+    SYNC_HOST="$(python3 scripts/release_sync.py check "$RELEASE_CONFIG")" || die "the release configuration is not usable. See docs/SYNC_OPERATIONS.md."
+    printf 'Sync: official release configuration for %s\n' "$SYNC_HOST"
+elif [ "$dry_run" -eq 1 ] || [ "${LEKON_RELEASE_LOCAL_ONLY:-0}" = "1" ]; then
+    printf 'Sync: local-only. No LEKON_RELEASE_CONFIG, so this build has no sync server, like a build from source.\n'
+else
+    die "a release needs LEKON_RELEASE_CONFIG (the private sync configuration), or LEKON_RELEASE_LOCAL_ONLY=1 to ship without sync. See docs/SYNC_OPERATIONS.md."
+fi
+# --local-only also refuses any project URL or key in the bundle.
+scan_flags=()
+[ -n "$RELEASE_CONFIG" ] || scan_flags=(--local-only)
 
 if [ "$dry_run" -eq 1 ]; then
     printf 'Dry run: no Sparkle signature or upload.\n'
@@ -206,6 +231,11 @@ plutil -replace LSMinimumSystemVersion -string "$MINIMUM_SYSTEM" "$PLIST"
 plutil -replace LekonDataFolder -string "$DATA_FOLDER" "$PLIST"
 plutil -replace SUFeedURL -string "$FEED_URL" "$PLIST"
 plutil -replace SUPublicEDKey -string "$SPARKLE_PUBLIC_KEY" "$PLIST"
+if [ -n "$RELEASE_CONFIG" ]; then
+    python3 scripts/release_sync.py apply "$RELEASE_CONFIG" "$PLIST" || die "could not write the sync configuration."
+else
+    python3 scripts/release_sync.py clear "$PLIST"
+fi
 plutil -lint "$PLIST" >/dev/null
 printf 'Bundle id %s, data in ~/Library/Application Support/%s, feed %s\n' "$BUNDLE_ID" "$DATA_FOLDER" "$FEED_URL"
 # Lekon is not sandboxed, so Sparkle's XPC services are never used.
@@ -220,6 +250,10 @@ step "MCP bundle"
 python3 scripts/mcpb_smoke.py "$HELPER" --bundle "$MCPB"
 # Settings > Assistant > Connect to Claude Desktop opens this copy.
 cp "$MCPB" "$APP/Contents/Resources/Lekon.mcpb"
+
+step "Secret scan"
+# Before signing, so a secret never reaches the signer or Apple. Repeated on the app in the disk image.
+python3 scripts/release_sync.py scan "$APP" ${scan_flags[@]+"${scan_flags[@]}"} || die "the build holds a secret or, for a local-only build, a project URL or key."
 
 # Checks the signature of the app and of each piece of code in it. A distribution build must be
 # signed by one Developer ID team, with the hardened runtime and a secure timestamp throughout.
@@ -275,6 +309,13 @@ hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT" >/dev/null
 verify_app "$MOUNT/Lekon.app"
 [ "$(plutil -extract CFBundleVersion raw "$MOUNT/Lekon.app/Contents/Info.plist")" = "$BUILD_NUMBER" ] || die "the disk image holds a different build."
 cmp -s "$MCPB" "$MOUNT/Lekon.app/Contents/Resources/Lekon.mcpb" || die "the app in the disk image does not hold this release's MCP bundle."
+python3 scripts/release_sync.py scan "$MOUNT/Lekon.app" ${scan_flags[@]+"${scan_flags[@]}"} || die "the app in the disk image holds a secret."
+if [ -z "$RELEASE_CONFIG" ]; then
+    ! plutil -extract LekonSupabaseURL raw "$MOUNT/Lekon.app/Contents/Info.plist" >/dev/null 2>&1 || die "a local-only build carries a sync configuration."
+    printf 'Local-only: the app has no sync server and shows "Sync is available in official Lekon releases."\n'
+else
+    plutil -extract LekonSupabaseURL raw "$MOUNT/Lekon.app/Contents/Info.plist" >/dev/null || die "the app in the disk image lost its sync configuration."
+fi
 if [ "$dry_run" -eq 0 ]; then
     spctl --assess --type execute --verbose=2 "$MOUNT/Lekon.app" || die "Gatekeeper rejects the app in the disk image."
 fi

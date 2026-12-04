@@ -363,6 +363,70 @@ private struct Owner: OwnerCheck {
         #expect(try await account.state() == .signedOut)
     }
 
+    @Test func deleteAccountSignsInAgainThenCallsTheFunctionWithThatSession() async throws {
+        let http = StubHTTP { request in
+            request.url.path.hasSuffix("/token") ? AuthReply.session(access: "fresh-access") : (200, Data(#"{"deleted":true}"#.utf8))
+        }
+        let store = MemorySessionStore(storedSession())
+        let account = AccountSession(configuration: remote, store: store, http: http.session)
+        try await account.deleteAccount(password: strong, captchaToken: "turnstile-d")
+        let calls = http.requests
+        #expect(calls.count == 2)
+        #expect(calls[0].url.absoluteString == "https://example.supabase.co/auth/v1/token?grant_type=password")
+        #expect(calls[0].json["email"] as? String == "me@example.com" && calls[0].json["password"] as? String == strong)
+        #expect((calls[0].json["gotrue_meta_security"] as? [String: String])?["captcha_token"] == "turnstile-d")
+        #expect(calls[1].method == "POST")
+        #expect(calls[1].url.absoluteString == "https://example.supabase.co/functions/v1/delete-account")
+        #expect(calls[1].headers["Authorization"] == "Bearer fresh-access")
+        #expect(calls[1].headers["apikey"] == "sb_publishable_test")
+        #expect(try store.load() == nil)
+        #expect(try await account.state() == .signedOut)
+    }
+
+    @Test func aWrongPasswordDeletesNothingAndKeepsTheSession() async throws {
+        let http = StubHTTP { _ in AuthReply.error(400, code: "invalid_credentials") }
+        let store = MemorySessionStore(storedSession())
+        let account = AccountSession(configuration: remote, store: store, http: http.session)
+        await #expect(throws: AccountError.invalidCredentials) { try await account.deleteAccount(password: "wrong one 1", captchaToken: "t") }
+        #expect(http.requests.count == 1)
+        #expect(!http.requests.contains { $0.url.path.contains("functions") })
+        #expect(try store.load() == storedSession())
+        #expect(try await account.state() == .signedIn(user))
+    }
+
+    @Test func deletionNeedsTheCaptchaAndAPasswordBeforeAnyCall() async throws {
+        let http = StubHTTP { _ in AuthReply.session() }
+        let account = AccountSession(configuration: remote, store: MemorySessionStore(storedSession()), http: http.session)
+        await #expect(throws: AccountError.captchaRequired) { try await account.deleteAccount(password: strong, captchaToken: nil) }
+        await #expect(throws: AccountError.invalidCredentials) { try await account.deleteAccount(password: "", captchaToken: "t") }
+        let signedOut = AccountSession(configuration: remote, store: MemorySessionStore(), http: http.session)
+        await #expect(throws: AccountError.notSignedIn) { try await signedOut.deleteAccount(password: strong, captchaToken: "t") }
+        #expect(http.requests.isEmpty)
+    }
+
+    @Test func aFailedDeletionKeepsTheSessionAndEndsTheExtraOne() async throws {
+        let http = StubHTTP { request in
+            if request.url.path.hasSuffix("/token") { return AuthReply.session(access: "fresh-access") }
+            if request.url.path.hasSuffix("/logout") { return (204, Data()) }
+            return (500, Data(#"{"error":{"code":"server_error"}}"#.utf8))
+        }
+        let store = MemorySessionStore(storedSession())
+        let account = AccountSession(configuration: remote, store: store, http: http.session)
+        await #expect(throws: AccountError.self) { try await account.deleteAccount(password: strong, captchaToken: "t") }
+        #expect(http.requests.last?.url.path == "/auth/v1/logout")
+        #expect(http.requests.last?.headers["Authorization"] == "Bearer fresh-access")
+        #expect(try store.load() == storedSession())
+    }
+
+    @Test func aPasswordOfAnotherUserDeletesNothing() async throws {
+        let http = StubHTTP { request in
+            request.url.path.hasSuffix("/token") ? AuthReply.session(id: "00000000-0000-4000-8000-0000000000ff") : (204, Data())
+        }
+        let account = AccountSession(configuration: remote, store: MemorySessionStore(storedSession()), http: http.session)
+        await #expect(throws: AccountError.invalidCredentials) { try await account.deleteAccount(password: strong, captchaToken: "t") }
+        #expect(!http.requests.contains { $0.url.path.contains("functions") })
+    }
+
     @Test func appleIdTokenGrant() async throws {
         let http = StubHTTP { _ in AuthReply.session() }
         let session = try await AuthClient(configuration: remote, http: http.session).signIn(idToken: "apple-jwt", provider: "apple", nonce: "n")

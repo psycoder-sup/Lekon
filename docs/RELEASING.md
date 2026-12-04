@@ -62,12 +62,14 @@ The script never sees a password or a private key.
 
    `scripts/appcast.py` only updates a feed it wrote for `app.lekon.mac`, and `--publish` stops before building if a feed path holds anything else.
 
+4. **Sync configuration.** Sync (beta) works only in official releases: `scripts/release.sh` writes the production Supabase URL and publishable key into `Info.plist` from the maintainer's private configuration, a file outside the repository named by `LEKON_RELEASE_CONFIG`. [SYNC_OPERATIONS.md](SYNC_OPERATIONS.md#release-configuration) says what it holds and where it lives. Without it a `--dry-run` builds local-only, like a build from source, and a real release stops unless `LEKON_RELEASE_LOCAL_ONLY=1` says to ship without sync on purpose. Every build is scanned for secrets before signing and again inside the disk image (`scripts/release_sync.py scan`); a local-only build is also checked to hold no project URL or key.
+
 ## Cut a release
 
 1. Raise `VERSION` (`MAJOR.MINOR.PATCH`) and commit. Optionally add `docs/release-notes/<version>.md`; it becomes the text of the GitHub release. Push the commit: the release tag points at it.
-2. Run the tests: `swift test --scratch-path /tmp/lekon-build`, `python3 scripts/mcp_smoke.py /tmp/lekon-build/debug/LekonMCP` and `python3 scripts/mcpb_smoke.py /tmp/lekon-build/debug/LekonMCP`.
-3. Rehearse: `scripts/release.sh --dry-run`, with or without `LEKON_RELEASE_SIGNER`.
-4. Release: `LEKON_RELEASE_SIGNER=<path> LEKON_TEAM_ID=<team id> scripts/release.sh --publish`.
+2. Run the tests: `swift test --scratch-path /tmp/lekon-build`, `python3 scripts/mcp_smoke.py /tmp/lekon-build/debug/LekonMCP`, `python3 scripts/mcpb_smoke.py /tmp/lekon-build/debug/LekonMCP` and `python3 -m unittest discover -s scripts/tests`. When sync changed, also `supabase/tests/run.sh` and `e2e/sync-two-macs.sh`.
+3. Rehearse: `scripts/release.sh --dry-run`, with or without `LEKON_RELEASE_SIGNER` and `LEKON_RELEASE_CONFIG`.
+4. Release: `LEKON_RELEASE_SIGNER=<path> LEKON_TEAM_ID=<team id> LEKON_RELEASE_CONFIG=<path> scripts/release.sh --publish`.
 
 Run the script from a normal Terminal. The signer and Sparkle's tools read the keychain, and a sandboxed or non-interactive shell can leave them waiting on a prompt nobody sees. The first build after the Sparkle version changes may show a keychain prompt from `swift-package` asking for `github.com`; either answer works.
 
@@ -79,13 +81,13 @@ Run the script from a normal Terminal. The signer and Sparkle's tools read the k
 
 The steps, in order:
 
-1. Preflight: version, `<signer> check`, and for a real release a clean tree and the Sparkle key, and for `--publish` the pushed commit, the release tag and the feeds.
+1. Preflight: version, `<signer> check`, the sync configuration (or local-only), and for a real release a clean tree and the Sparkle key, and for `--publish` the pushed commit, the release tag and the feeds.
 2. Release build through `scripts/build-app.sh`. It refuses to link the e2e bridge.
-3. Release identity written into `Info.plist`: bundle id, version, build number, data folder, feed URL, public key. Sparkle's XPC services are removed because Lekon is not sandboxed.
-4. MCP bundle through `scripts/build-mcpb.sh`, checked with `scripts/mcpb_smoke.py` against this release's helper, then copied into the app as `Contents/Resources/Lekon.mcpb` so the app's signature covers it.
+3. Release identity written into `Info.plist`: bundle id, version, build number, data folder, feed URL, public key, and the sync URL and publishable key (none for a local-only build). Sparkle's XPC services are removed because Lekon is not sandboxed.
+4. MCP bundle through `scripts/build-mcpb.sh`, checked with `scripts/mcpb_smoke.py` against this release's helper, then copied into the app as `Contents/Resources/Lekon.mcpb` so the app's signature covers it. Then the secret scan of the app.
 5. `<signer> app`, then the signature checks and Gatekeeper.
 6. The disk image with an Applications shortcut, `<signer> dmg`, Gatekeeper.
-7. Mount the disk image and verify the app inside it, including its copy of the MCP bundle.
+7. Mount the disk image and verify the app inside it, including its copy of the MCP bundle, the secret scan again, and that a local-only build carries no sync configuration.
 8. Sign the disk image with the Sparkle key and write the feed entry.
 9. With `--publish`: upload the disk image and the MCP bundle first, then push the feeds, so no installed copy is offered a file that is not there yet. The disk image is uploaded twice, as `Lekon-<version>.dmg` and as a byte-identical copy `Lekon.dmg`, so `https://github.com/psycoder-sup/Lekon/releases/latest/download/Lekon.dmg` always downloads the newest release; the README and `docs/INSTALL.md` link there. The feed names only `Lekon-<version>.dmg`, whose URL never changes. A release uploaded by hand needs both names too.
 

@@ -26,6 +26,9 @@ __pycache__/
 *notar*.log
 release-signer*
 *-signer.sh
+# The sync release configuration and backup settings live outside the repository (docs/SYNC_OPERATIONS.md); never here.
+release.conf
+backup.conf
 
 # The maintainer's private review gate (local-review skill and hooks); not part of the public repository.
 .agents/

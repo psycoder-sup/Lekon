@@ -336,6 +336,26 @@ private func clarify(_ store: LekonStore, _ title: String, project: ProjectSelec
 
     /// Sync never holds SQLite's write lock for long: with 5,000 tasks, a capture made while a pull is applied waits only for the rows
     /// that change, not for the merge that reads the whole store; and a pass with nothing pulled takes no write lock for the apply at all.
+    @Test func anApplyKeptBusyByLocalWritesRetriesSoonWithoutGrowingTheBackoff() async throws {
+        let (_, _, macs) = try setup()
+        _ = try macs[0].store.capture(Capture(title: "From the other Mac"))
+        await macs[0].sync()
+        let mac = macs[1]
+        await mac.engine.overrideApply { _, _ in throw SyncReplica.ApplyBusy() }
+        var delays: [TimeInterval] = []
+        for _ in 0..<6 {
+            _ = try mac.store.capture(Capture(title: "Typed meanwhile"))
+            let report = await mac.sync()
+            guard case .waiting(_, .localChanges) = report.status.phase else { Issue.record("\(report.status.phase)"); return }
+            delays.append(report.retryAfter ?? 0)
+        }
+        #expect(delays.allSatisfy { $0 == 7.5 }, "a short fixed retry with jitter, never the 15-minute backoff: \(delays)")
+        #expect(try mac.replica.pendingCount() == 0, "the pushes still went up")
+        await mac.engine.overrideApply(nil)
+        #expect(await mac.sync().status.phase == .upToDate)
+        #expect(try mac.titles().contains("From the other Mac"))
+    }
+
     @Test func applyingAPullNeverHoldsUpALocalWrite() async throws {
         let (_, _, macs) = try setup()
         let (a, b) = (macs[0], macs[1])

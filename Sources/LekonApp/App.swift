@@ -612,6 +612,27 @@ enum E2EHost {
             return .object(["phase": .string(status.map { String(describing: $0.phase) } ?? "none"), "pending": .int(status?.pending ?? -1),
                             "held": .int(status?.held.count ?? 0), "setup": .string(await MainActor.run { String(describing: sync.setup) })])
         }
+        // Phase 6: the Realtime poke's state, and Delete Account (debug builds on the loopback stack only, which skip the CAPTCHA).
+        bridge.registry.register("lekon.sync.state") { _ in
+            await MainActor.run {
+                let account: String = switch model.account.state { case .unconfigured: "unconfigured"; case .signedOut: "signedOut"; case .signedIn: "signedIn" }
+                return .object(["account": .string(account), "phase": .string(model.account.sync?.status.map { String(describing: $0.phase) } ?? "none"),
+                                "realtime": .bool(model.account.sync?.realtimeSubscribed ?? false), "running": .bool(model.account.sync?.isRunning ?? false)])
+            }
+        }
+        bridge.registry.register("lekon.sync.deleteAccount") { args in
+            guard let password = args?["password"]?.stringValue else { throw E2EOpError(code: "invalid_args", message: "password is required") }
+            guard await MainActor.run(body: { model.account.isConfigured && !model.account.needsCaptcha }) else {
+                throw E2EOpError(code: "invalid_state", message: "sync is not configured for the local stack")
+            }
+            guard await model.account.deleteAccount(password: password, captchaToken: nil) else {
+                throw E2EOpError(code: "invalid_state", message: await MainActor.run { model.account.error ?? "deletion failed" })
+            }
+            return await MainActor.run {
+                model.reload()
+                return .object(["status": .string(model.account.status ?? ""), "error": .string(model.account.error ?? "")])
+            }
+        }
         bridge.registry.register("lekon.task.complete") { args in
             guard let title = args?["title"]?.stringValue else { throw E2EOpError(code: "invalid_args", message: "title is required") }
             try await MainActor.run {

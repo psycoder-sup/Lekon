@@ -1,7 +1,8 @@
-export const name = "two Macs sync a capture, a completion and an Undo through the local stack";
-export const timeout = 180000;
+export const name = "two Macs sync a capture, a completion and an Undo through the local stack, get Realtime pokes, and delete the account";
+export const timeout = 240000;
 
 import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
 
 // Run by e2e/sync-two-macs.sh: `d` drives Mac A, LEKON_E2E_PEER_SOCK names Mac B. Both are isolated instances with their own empty
 // databases, pointed at the local Supabase stack. Typing goes only into A's capture bar; everything else is an app op.
@@ -60,4 +61,26 @@ export default async ({ d, expect, log }) => {
   await synced(b);
   expect((await b.call("lekon.inbox.titles")).includes(second)).toBe(false);
   log(`the Undo on A removed "${second}" from B`);
+
+  // 4. Phase 6: a Realtime poke. B never runs Sync Now here, and its fallback poll is minutes away: only the poke brings A's capture.
+  await b.waitFor(async () => (await b.call("lekon.sync.state")).realtime === true, { desc: "B's Realtime subscription", timeoutMs: 30000 });
+  const poked = `e2e sync poke ${stamp}`;
+  await captureOnA(poked);
+  await synced(d);
+  await b.waitFor(async () => (await b.call("lekon.inbox.titles")).includes(poked), { desc: `"${poked}" on B by a poke`, timeoutMs: 20000 });
+  log(`B got "${poked}" from a Realtime poke, without Sync Now`);
+
+  // 5. Phase 6: B deletes the account. B keeps its tasks as a local copy; the server has nothing left; A is signed out at its next sync.
+  const deleted = await b.call("lekon.sync.deleteAccount", { password }, 60000);
+  expect(deleted.error).toBe("");
+  expect((await b.call("lekon.sync.state")).account).toBe("signedOut");
+  expect((await b.call("lekon.inbox.titles")).includes(poked)).toBe(true);
+  const left = execFileSync("docker", ["exec", process.env.LEKON_DB_CONTAINER ?? "supabase_db_lekon", "psql", "-X", "-q", "-t", "-A", "-U", "postgres", "-d", "postgres",
+    "-c", `select count(*) from auth.users where email = '${email}'`]).toString().trim();
+  expect(left).toBe("0");
+  const afterA = await d.call("lekon.sync.now", {}, 60000);
+  expect(afterA.phase).toBe("signedOut");
+  await d.waitFor(async () => (await d.call("lekon.sync.state")).account === "signedOut", { desc: "A signed out", timeoutMs: 30000 });
+  expect((await d.call("lekon.inbox.titles")).includes(poked)).toBe(true);
+  log("B deleted the account; both Macs keep their tasks, and A is signed out");
 };

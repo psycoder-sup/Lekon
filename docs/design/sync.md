@@ -1,11 +1,13 @@
 # Sync with Supabase — design
 
 > Status: **accepted** ([DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person)).
-> Phases 1 to 5 of §10 (local bookkeeping, migrations `v5` to `v7`; the
+> Phases 1 to 6 of §10 (local bookkeeping, migrations `v5` to `v7`; the
 > `LekonSync` module with no network; the `supabase/` server folder, tested on
 > the local stack only; Settings → Account with the `LekonAccount` module; the
-> sync loop with the `LekonSyncEngine` module) are built; nothing else is. No
-> build ships configured until phase 6.
+> sync loop with the `LekonSyncEngine` module; the Realtime poke, account
+> deletion, the release configuration and the owner's backups) are built.
+> Official releases carry the project only once the owner has set up the
+> hosted project ([SYNC_OPERATIONS.md](../SYNC_OPERATIONS.md)).
 > Written 2026-12-03 from the code at `67153af` (release 0.2.5), and revised
 > the same day with the owner's answers to the first open questions (see
 > "Decided by the owner" at the end).
@@ -744,6 +746,92 @@ items 3 to 9.
     not write the login keychain, because each run is a new ad hoc build that
     the keychain would ask the person at the Mac about.
 
+### Details settled when phase 6 was built (2026-12-04)
+
+Settled while the Realtime poke, account deletion, the release configuration and
+the backups were written. The runbook is [SYNC_OPERATIONS.md](../SYNC_OPERATIONS.md).
+
+1. **The poke** (`RealtimePoke` in `LekonSyncEngine`): Phoenix channels over a
+   WebSocket to `/realtime/v1/websocket`, joining Postgres changes of
+   `sync_heads` (event `UPDATE`, filter `user_id=eq.<own id>`) with the
+   session's access token, a heartbeat every 25 seconds, the new token sent on
+   the channel when the session refreshes, and a reconnect with a fresh token
+   after any close, refusal or 60 seconds of silence (backoff 1 s doubling to
+   60 s, with jitter). The channel counts as subscribed only when Realtime
+   confirms the Postgres subscription (`system`, `postgres_changes`, `ok`), and
+   every (re)subscription runs one pass to catch up on what came before it.
+2. **A poke runs a pass after a random 0.5 to 3 seconds**, because an
+   account's devices are poked by the same change at the same moment and the
+   server answers `busy` to their concurrent calls. A poke whose `last_seq` is
+   not past this Mac's pull cursor (its own push, or a change it already
+   pulled) is ignored. Pokes respect the backoff of `busy`, rate limits and
+   errors.
+3. **Polling stays the fallback**: every 15 minutes while the poke is
+   subscribed, every 5 minutes while it is not, and at launch, on wake, after
+   local changes and on Sync Now as before. A lapsed account stops the poke with
+   polling (§9) and starts it again after a pass that is not refused.
+4. **Realtime publishes no deletes.** Realtime checks RLS for inserts and
+   updates, but sends every delete to every subscriber of the table (it cannot
+   check a row that is gone). Deleting an account deletes its `sync_heads`
+   row, so any client subscribed to deletes would have learned the user id of
+   every deleted account; the live isolation test found it. Migration
+   `20261204000100_sync_realtime_no_deletes.sql` sets the publication to
+   `insert, update` (only `sync_heads` is in it), and
+   `09_realtime.test.sql` fails if that changes. The live tests
+   (`LocalStackRealtimeTests`) prove through the real Realtime server that a
+   device hears only its own account's row, whether it asks for its own row,
+   another account's row by name, or every row, and that nobody hears of a
+   deleted account.
+5. **Deletion re-checks the password on the server.** The app signs in again
+   with the password (and the CAPTCHA) and calls `delete-account` with that new
+   session; the function asks Supabase Auth whose token it is and requires a
+   password sign-in in the last five minutes (the token's `amr` claim), so a
+   stolen long-lived session alone cannot delete an account. It deletes the
+   user (hard delete) with the service role. The gateway's JWT check is off for
+   the function (`verify_jwt = false`, deployed with `--no-verify-jwt`),
+   because Supabase's newer signing keys are not checked there and the
+   function checks every token itself.
+6. **After deletion the Mac keeps a detached local copy** (the coordinator's
+   instruction for this phase): no Keep-or-Remove question, since nothing of
+   the account is left to remove from, and the tasks stay usable at once.
+   The account's **other devices** keep an access token that is valid for up
+   to an hour; every call they make is refused as `not_signed_in` (migration
+   `20261204000200_sync_deleted_account.sql`, instead of `not_entitled`, which
+   would say the beta ended), their refresh is refused, and they show signed
+   out at their next pass, keeping their copies attached to the deleted
+   account (signing in to another account later asks, §5). Nothing they send
+   can bring a row back: every row references `auth.users`.
+7. **Release configuration**: `LEKON_RELEASE_CONFIG` names a file outside the
+   repository (`~/Library/Application Support/Lekon Release/release.conf`)
+   with exactly `LEKON_SUPABASE_URL` and `LEKON_SUPABASE_PUBLISHABLE_KEY`.
+   `scripts/release_sync.py` refuses anything else, a file inside the
+   repository, and any key that is not publishable. A dry run without it builds
+   local-only; a real release without it stops, unless
+   `LEKON_RELEASE_LOCAL_ONLY=1` ships without sync on purpose. Every build is
+   scanned for secrets before signing and again in the disk image (the service
+   role key and secret keys, database passwords and connection strings, the
+   Turnstile secret, private keys, and the exact database password from the
+   owner's keychain); a local-only build also must hold no project URL or key.
+   Phase 4's item 9 is met: the Delete account button ships with the
+   configuration.
+8. **Backups** (`scripts/supabase-backup.sh`, `scripts/supabase-restore-test.sh`):
+   the dumps are written with the password in `PGPASSWORD`, never in a URL or
+   an argument, with a manifest of the database size and every table's row
+   count. A dump does not carry the trigger on `auth.users` that gives new
+   accounts their entitlement and sync head, the publication setting, the
+   database's `extra_float_digits` or the purge job: without the trigger every
+   new sign-up after a restore would be refused as `not_entitled` (the restore
+   test found it). `supabase/restore/after-restore.sql` puts them back, and the
+   restore test runs the whole pgTAP suite on the restored database. Storage's
+   tables are left out of a restore only when the dump holds no Storage rows.
+9. **The phase 5 review's two follow-ups are fixed.** `ApplyBusy` (local
+   writes kept landing while a pull was applied) now waits 5 to 10 seconds
+   (`Wait.localChanges`) and does not grow the failure backoff, which under
+   continuous local edits had reached 15 minutes. And when the engine reports
+   the session over while the Keychain still holds one (a sign-in replaced it
+   mid-pass), Settings shows "Waiting to retry" instead of "Signed out" while
+   the loop waits its minute.
+
 ## 4. Accounts and sign-in
 
 Owner's decisions (2026-12-03): sign-up is **open to anyone, behind a
@@ -841,12 +929,12 @@ row in Settings.
 
 ### Account deletion
 
-Settings → Account → **Delete account** asks for the password (and a Turnstile
-check), then calls a Supabase Edge Function `delete-account`. The function
-verifies the caller's JWT and calls `auth.admin.deleteUser(uid)` with the
+Settings → Account → **Delete account** asks for the password, a confirmation
+and a Turnstile check, then calls a Supabase Edge Function `delete-account`.
+The function verifies the caller's JWT and calls `auth.admin.deleteUser(uid)` with the
 service role key, which exists only in the Edge Function's environment.
 `on delete cascade` removes every synced row and the user's `sync_heads`.
-Local data is then handled like sign-out (keep or remove). Deleted data
+The tasks on the Mac stay as a detached local copy (phase 6, below). Deleted data
 remains only in the owner's encrypted backups until they age out (§6). The
 iPhone app will need the same button (App Store rule 5.1.1(v)).
 
@@ -1116,7 +1204,8 @@ privacy and terms pages.
 - **Isolation tests (pgTAP)** run against the local Supabase stack in CI: user
   A cannot select, insert, update or pull user B's rows by any route
   (PostgREST tables, `sync_push` with B's ids, `sync_pull`, Realtime
-  subscription to B's `sync_heads`); `anon` can do nothing; a push with
+  subscription to B's `sync_heads`, by any filter, and no delete reaches
+  anyone, phase 6); `anon` can do nothing; a push with
   `user_id` set to someone else is refused; field limits, rate limits and
   the 400 MB and 450 MB stops hold;
   deleting a user removes all their rows.

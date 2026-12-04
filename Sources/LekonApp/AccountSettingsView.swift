@@ -14,6 +14,9 @@ struct AccountSettingsView: View {
     @State var newConfirmation = ""
     @State var captcha: CaptchaPurpose?
     @State var askingSignOut = false
+    @State var deletingAccount = false
+    @State var deletePassword = ""
+    @State var confirmingDelete = false
 
     enum Mode: String, CaseIterable, Identifiable {
         case signIn = "Sign In", create = "Create Account"
@@ -21,7 +24,7 @@ struct AccountSettingsView: View {
     }
 
     enum CaptchaPurpose: String, Identifiable {
-        case signIn = "sign you in", create = "create your account"
+        case signIn = "sign you in", create = "create your account", delete = "delete your account"
         var id: String { rawValue }
     }
 
@@ -64,6 +67,15 @@ struct AccountSettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(AccountModel.signOutMessage(removalOffered: model.removalOffered))
+        }
+        .alert(AccountText.deleteQuestion, isPresented: $confirmingDelete) {
+            Button("Delete Account", role: .destructive) {
+                if model.needsCaptcha { captcha = .delete } else { Task { await submit(.delete, token: nil) } }
+            }
+            .accessibilityIdentifier("account.delete.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(AccountText.deleteWarning)
         }
     }
 
@@ -137,6 +149,38 @@ struct AccountSettingsView: View {
             }
         }
         if let sync = model.sync { SyncSection(sync: sync, cancel: { Task { await model.cancelFirstSignIn() } }) }
+        passwordSection
+        deleteSection
+    }
+
+    @ViewBuilder private var deleteSection: some View {
+        Section("Delete Account") {
+            if deletingAccount {
+                Text(AccountText.deleteDetail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                SecureField("Password", text: $deletePassword)
+                    .textContentType(.password)
+                    .accessibilityIdentifier("account.delete.password")
+                HStack {
+                    if model.busy { ProgressView().controlSize(.small) }
+                    Spacer()
+                    Button("Cancel") { resetDelete() }
+                    Button("Delete Account…", role: .destructive) { model.error = nil; confirmingDelete = true }
+                        .disabled(model.busy || deletePassword.isEmpty)
+                        .accessibilityIdentifier("account.delete.submit")
+                }
+            } else {
+                Text(AccountText.deleteSummary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Delete Account…", role: .destructive) { deletingAccount = true; model.status = nil; model.error = nil }
+                        .disabled(model.busy)
+                        .accessibilityIdentifier("account.delete.start")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var passwordSection: some View {
         Section("Password") {
             if settingPassword {
                 SecureField("New password", text: $newPassword)
@@ -225,6 +269,11 @@ struct AccountSettingsView: View {
         let done = switch purpose {
         case .create: await model.signUp(email: email, password: password, noticeAccepted: noticeAccepted, captchaToken: token)
         case .signIn: await model.signIn(email: email, password: password, captchaToken: token)
+        case .delete: await model.deleteAccount(password: deletePassword, captchaToken: token)
+        }
+        if purpose == .delete {
+            if done { resetDelete() }
+            return
         }
         if done {
             password = ""
@@ -240,6 +289,11 @@ struct AccountSettingsView: View {
         Task {
             if await model.setPassword(newPassword) { resetNewPassword(keepStatus: true) }
         }
+    }
+
+    private func resetDelete() {
+        deletingAccount = false
+        deletePassword = ""
     }
 
     private func resetNewPassword(keepStatus: Bool = false) {

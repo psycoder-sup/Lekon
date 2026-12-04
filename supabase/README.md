@@ -1,7 +1,8 @@
 # Lekon sync server
 
 The Postgres side of Lekon's sync (beta), as designed in [`docs/design/sync.md`](../docs/design/sync.md):
-migrations, Row Level Security, the two RPCs `sync_push` and `sync_pull`, the sign-up stop, and the tombstone purge.
+migrations, Row Level Security, the two RPCs `sync_push` and `sync_pull`, the sign-up stop, the tombstone purge, the Realtime
+poke, and the `delete-account` Edge Function.
 Everything the server does with a user's data is in these files.
 
 This folder never holds a project URL, a key or a password (design §8). Tests run only against the local
@@ -16,23 +17,40 @@ Supabase stack in Docker; nothing here links or talks to a hosted project.
 | `migrations/…_sync_rpc.sql` | `sync_push`, `sync_pull`, rate limits, the push block |
 | `migrations/…_sync_jobs.sql` | The Before User Created hook (sign-up stop) and the daily tombstone purge (`pg_cron`) |
 | `migrations/…_sync_exact_numbers.sql` | `extra_float_digits = 1` on both RPCs: the hosted Postgres prints doubles with 15 digits otherwise, and a round trip would change timestamps |
+| `migrations/…_sync_realtime_no_deletes.sql` | The Realtime publication carries inserts and updates only: Realtime cannot check RLS for a delete and would send it to every subscriber |
+| `migrations/…_sync_deleted_account.sql` | Calls from an account that no longer exists answer `not_signed_in`, so its other devices sign out at once |
+| `functions/delete-account/` | Settings → Delete Account: checks the caller's token with Supabase Auth, requires a password sign-in in the last five minutes, deletes the user with the service role (the cascade removes every row). `handler.test.ts` is its unit test |
+| `restore/after-restore.sql` | What a dump does not carry, put back after a restore (the new-account trigger on `auth.users`, the publication setting, `extra_float_digits`, the purge job) |
 | `config.toml` | Local stack settings. Ports are moved to `544xx` so they do not clash with other local tools; the hook is enabled |
-| `tests/database/*.test.sql` | pgTAP: isolation, entitlements, limits, stops and purge, the shared vectors, the protocol |
-| `tests/api_check.py` | The same rules through the real local HTTP API (Auth, PostgREST and GraphQL) |
+| `tests/database/*.test.sql` | pgTAP: isolation, entitlements, limits, stops and purge, the shared vectors, the protocol, numbers, deletion (every table with a `user_id`), the Realtime publication |
+| `tests/api_check.py` | The same rules through the real local HTTP API (Auth, PostgREST, GraphQL and the `delete-account` function) |
+| `tests/restore_check.sh` | Dumps the local stack with the owner's backup script and restores it into a throwaway stack (`scripts/supabase-restore-test.sh`) |
 | `tests/helpers.sql` | Test helpers, installed into a `tests` schema of the local database only |
 
 ## Running the tests
 
-Needs Docker running, the [Supabase CLI](https://supabase.com/docs/guides/cli), and `python3`. From the repository root:
+Needs Docker running, the [Supabase CLI](https://supabase.com/docs/guides/cli), `python3` and `deno`. From the repository root:
 
 ```bash
 supabase/tests/run.sh
+supabase/tests/restore_check.sh      # after run.sh: a dump of the local stack restores (needs psql too)
 ```
 
 It starts the local stack if needed, resets the **local** database (`supabase db reset --local`), installs the test helpers,
 loads the JSON vectors from `Tests/Fixtures/sync-vectors/`, runs every pgTAP file (`supabase test db`) and then
 `api_check.py` against the local API. The local URL and its throwaway keys come from `supabase status` at run time.
-After changing `config.toml`, restart the stack (`supabase stop && supabase start`) so the auth server picks it up.
+After changing `config.toml`, restart the stack (`supabase stop && supabase start`) so the auth server picks it up. `run.sh`
+serves this checkout's Edge Functions (`supabase functions serve`) for the length of the run when the stack does not already
+serve them.
+
+The Swift tests against the local stack (`LocalStackTests`, `LocalStackSyncTests`, `LocalStackRealtimeTests`) run when
+`LEKON_SUPABASE_URL` and `LEKON_SUPABASE_ANON_KEY` name it; the deletion tests among them need the function served:
+
+```bash
+supabase functions serve &      # unless run.sh is serving it
+eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
+LEKON_SUPABASE_URL=$API_URL LEKON_SUPABASE_ANON_KEY=$ANON_KEY LEKON_DB_CONTAINER=supabase_db_lekon swift test --filter LocalStack
+```
 
 ## The protocol in brief
 
@@ -65,6 +83,8 @@ After changing `config.toml`, restart the stack (`supabase stop && supabase star
 | `database_full` | 507 | Past the 450 MB block, a change that would add data |
 
 ## Hosted project settings (owner, outside this repository)
+
+The full checklist, with the release configuration and the backups, is [docs/SYNC_OPERATIONS.md](../docs/SYNC_OPERATIONS.md).
 
 Migrations apply to the hosted project with `supabase db push` from the owner's machine. The Before User Created hook also
 has to be enabled in the dashboard (Authentication → Hooks, Postgres function `private.before_user_created`); the CAPTCHA,

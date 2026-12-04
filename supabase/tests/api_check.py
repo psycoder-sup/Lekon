@@ -54,8 +54,15 @@ def sql(statement):
                    check=True, capture_output=True)
 
 
-def sign_up():
-    status, body = call("POST", "/auth/v1/signup", {"email": f"api-{uuid.uuid4().hex[:12]}@example.test", "password": uuid.uuid4().hex})
+def sql_value(statement):
+    """The first column of the first row, as text."""
+    result = subprocess.run(["docker", "exec", "-i", DB_CONTAINER, "psql", "-X", "-q", "-t", "-A", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+                             "-c", statement], check=True, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+def sign_up(email=None, password=None):
+    status, body = call("POST", "/auth/v1/signup", {"email": email or f"api-{uuid.uuid4().hex[:12]}@example.test", "password": password or uuid.uuid4().hex})
     return status, body
 
 
@@ -273,6 +280,66 @@ finally:
     sql("update public.app_config set signup_stop_bytes = 400 * 1024 * 1024")
 status, body = push([project(str(uuid.uuid4()), "still syncing", clock())], token_a)
 check(status == 200, "existing accounts keep syncing", f"{status} {body}")
+
+# Account deletion through the delete-account Edge Function (phase 6), which run.sh serves on the local stack.
+def remaining_rows(user_id):
+    """Rows of the account left in any table of public, private or auth with a user_id column, plus auth.users itself."""
+    return int(sql_value(f"""
+        do $$ declare t record; n bigint; total bigint := 0; begin
+          for t in select c.table_schema s, c.table_name r from information_schema.columns c join pg_class k on k.relname = c.table_name
+                   join pg_namespace ns on ns.oid = k.relnamespace and ns.nspname = c.table_schema
+                   where c.column_name = 'user_id' and c.table_schema in ('public', 'private', 'auth') and k.relkind in ('r', 'p') loop
+            execute format('select count(*) from %I.%I where user_id::text = %L', t.s, t.r, '{user_id}') into n; total := total + n;
+          end loop;
+          total := total + (select count(*) from auth.users where id = '{user_id}');
+          perform set_config('lekon.remaining', total::text, false);
+        end $$; select current_setting('lekon.remaining');""").splitlines()[-1])
+
+
+def delete_account(token):
+    return call("POST", "/functions/v1/delete-account", {}, token)
+
+
+email_d, password_d = f"delete-{uuid.uuid4().hex[:12]}@example.test", "delete me 12345"
+status, d = sign_up(email_d, password_d)
+token_d, user_d = d["access_token"], d["user"]["id"]
+push([project(str(uuid.uuid4()), "D's project", clock()), task(str(uuid.uuid4()), "D's task", clock())], token_d)
+call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 10}, token_d)
+call("POST", "/rest/v1/devices", {"id": str(uuid.uuid4()), "name": "D's Mac"}, token_d)
+status, e = sign_up()
+token_e, user_e = e["access_token"], e["user"]["id"]
+push([project(str(uuid.uuid4()), "E's project", clock())], token_e)
+check(remaining_rows(user_d) >= 8, "the account to delete has rows in auth, the synced tables, devices and counters", str(remaining_rows(user_d)))
+
+status, body = delete_account(None)
+check(status == 401 and refusal(body)[0] == "lekon:not_signed_in", "delete-account refuses the anon key", f"{status} {body}")
+status, body = delete_account("not.a.token")
+check(status == 401 and refusal(body)[0] == "lekon:not_signed_in", "delete-account refuses a made-up token", f"{status} {body}")
+status, body = call("GET", "/functions/v1/delete-account", token=token_d)
+check(status == 405 and remaining_rows(user_d) >= 8, "delete-account takes only POST", f"{status} {body}")
+
+status, signed_in = call("POST", "/auth/v1/token?grant_type=password", {"email": email_d, "password": password_d})
+check(status == 200, "the app signs in again with the password before deleting", f"{status} {signed_in}")
+status, body = delete_account(signed_in["access_token"])
+check(status == 200 and body == {"deleted": True}, "delete-account deletes the account", f"{status} {body}")
+check(remaining_rows(user_d) == 0, "no row of the deleted account is left in any table, auth's sessions and identities included",
+      str(remaining_rows(user_d)))
+check(remaining_rows(user_e) >= 5, "another account keeps its rows", str(remaining_rows(user_e)))
+status, body = call("POST", "/auth/v1/token?grant_type=password", {"email": email_d, "password": password_d})
+check(status == 400, "the deleted account cannot sign in", f"{status} {body}")
+# The app ends a session only on a refused refresh token (400, 401 or 403; LekonAccount's AuthClient), so the deleted account's other devices
+# must get one of those.
+status, body = call("POST", "/auth/v1/token?grant_type=refresh_token", {"refresh_token": d["refresh_token"]})
+check(status in (400, 401, 403), "its other sessions cannot refresh, with a status that ends them", f"{status} {body}")
+status, body = push([project(str(uuid.uuid4()), "back again", clock())], token_d)
+check(status == 401 and refusal(body)[0] == "lekon:not_signed_in", "a push with its still-unexpired token answers not_signed_in", f"{status} {body}")
+status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 10}, token_d)
+check(status == 401 and refusal(body)[0] == "lekon:not_signed_in", "so does a pull", f"{status} {body}")
+check(remaining_rows(user_d) == 0, "and nothing of the account comes back")
+status, body = delete_account(signed_in["access_token"])
+check(status == 401, "the deleted account's token can delete nothing more", f"{status} {body}")
+status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 10}, token_e)
+check(status == 200 and [r["row"]["fields"]["title"] for r in body["rows"]] == ["E's project"], "the other account still syncs", f"{status} {body}")
 
 if failures:
     sys.exit(f"{len(failures)} API check(s) failed")
