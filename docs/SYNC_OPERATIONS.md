@@ -150,7 +150,7 @@ service role, and `on delete cascade` removes every row of the account (pgTAP `0
 has a `user_id`). The Mac keeps its tasks as a local copy that belongs to no account. The account's other devices are signed
 out at their next sync and keep their copies.
 
-A trigger on `auth.users` (migration `20261204000400`) does two more things in the same transaction:
+A trigger on `auth.users` (migration `20261204000600`) does two more things in the same transaction:
 
 - It records the deletion in `private.deleted_accounts`: the user id and the time, nothing else. A restore uses it to delete the
   account again (below). Rows are kept a year, longer than any backup.
@@ -283,7 +283,10 @@ hook's grants). Restoring into a **new** project:
    PGPASSWORD=<new password> scripts/supabase-deleted-ledger.sh apply --db-url "postgresql://postgres.<new ref>@<pooler host>:5432/postgres" ledger.csv
    ```
 
-   `apply` prints how many accounts it deleted again and must end with "Accounts of the ledger still present: 0." Keep
+   `apply` takes only a file that starts with the provenance line `export` and `from-dump` write, and deletes only accounts with no
+   activity after their ledger time (created, signed in and updated at or before it), as every account a restore brings back is; any
+   other ledger account is left alone and listed as skipped. Look into each skipped one before doing anything about it. It prints how
+   many accounts it deleted again and should end with "Accounts of the ledger still present: 0." Keep
    `ledger.csv` with the backups (it holds ids and times only). See "What remains after a deletion" for the gap when the ledger
    comes from a dump.
 

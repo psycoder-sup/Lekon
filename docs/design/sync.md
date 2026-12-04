@@ -836,7 +836,7 @@ the backups were written. The runbook is [SYNC_OPERATIONS.md](../SYNC_OPERATIONS
 10. **Deletion also removes the audit log, and leaves a ledger.** Supabase
     Auth's `auth.audit_log_entries` keeps the email and IP address of every
     sign-up, sign-in and refresh, with no foreign key to the user. A trigger on
-    `auth.users` (migration `20261204000400_sync_account_deletion.sql`)
+    `auth.users` (migration `20261204000600_sync_account_deletion.sql`)
     deletes the account's entries in the same transaction as the user, for the
     function and the dashboard alike; best effort, so a change to Supabase's
     table can never block a deletion. The same trigger records the deletion in

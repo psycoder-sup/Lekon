@@ -9,12 +9,15 @@
 -- 2. Deletes the account's entries in Supabase Auth's audit log (auth.audit_log_entries keeps the email and IP address of every sign-up,
 --    sign-in and token refresh, with no foreign key to the user; GoTrue writes its `user_deleted` entry before the delete, so it goes
 --    too). Best effort: auth.audit_log_entries is Supabase's table, and a change to it must never block an account deletion, so a failure
---    is a warning and the deletion goes ahead. The daily purge (20261204000500_sync_auth_history_retention.sql) removes what is left
+--    is a warning and the deletion goes ahead. The daily purge (20261204000500_sync_auth_history_retention.sql, which runs earlier but only on a schedule) removes what is left
 --    after 30 days anyway.
 --
 -- A dump does not carry triggers on auth.users; supabase/restore/after-restore.sql puts this one back.
+--
+-- An earlier draft of this change shipped as version 20261204000400 (the audit log delete alone, on local stacks only). This version is
+-- new so a database that applied that draft still applies this one, and every statement is safe on such a database.
 
-create table private.deleted_accounts (
+create table if not exists private.deleted_accounts (
   user_id    uuid primary key,
   deleted_at timestamptz not null default now()
 );
@@ -37,4 +40,5 @@ end
 $$;
 revoke all on function private.on_auth_user_deleted() from public, anon, authenticated;
 
+drop trigger if exists lekon_on_auth_user_deleted on auth.users;
 create trigger lekon_on_auth_user_deleted after delete on auth.users for each row execute function private.on_auth_user_deleted();

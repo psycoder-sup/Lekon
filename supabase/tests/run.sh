@@ -59,4 +59,5 @@ if [ "$(function_status)" != 401 ]; then
   [ "$(function_status)" = 401 ] || { cat "$serve_log" >&2; echo "the delete-account function did not start" >&2; exit 1; }
 fi
 LEKON_API_URL="$API_URL" LEKON_ANON_KEY="$ANON_KEY" LEKON_DB_CONTAINER="$db_container" python3 supabase/tests/api_check.py
+supabase/tests/ledger_check.sh
 echo "All sync server tests passed."

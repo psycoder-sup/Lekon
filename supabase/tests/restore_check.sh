@@ -43,6 +43,7 @@ echo "ok     a good dump is kept as the newest, with the 7 most recent older one
 psql_local "delete from auth.users where id = '$after'" >/dev/null
 PGPASSWORD=postgres scripts/supabase-deleted-ledger.sh export --db-url "$db" > "$dest/ledger.csv"
 scripts/supabase-deleted-ledger.sh from-dump "$latest" > "$dest/dump-ledger.csv"
+head -n 1 "$dest/dump-ledger.csv" | grep -q '^# lekon deleted-accounts ledger v1; source=dump; from=' || fail "from-dump wrote no provenance line"
 grep -q "^$before," "$dest/dump-ledger.csv" || fail "the dump's ledger lacks the account deleted before the dump"
 ! grep -q "^$after," "$dest/dump-ledger.csv" || fail "the dump's ledger holds an account deleted after the dump"
 grep -q "^$after," "$dest/ledger.csv" && grep -q "^$before," "$dest/ledger.csv" || fail "the old project's ledger lacks a deletion"
