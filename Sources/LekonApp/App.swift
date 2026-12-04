@@ -84,6 +84,7 @@ struct LekonApplication: App {
                     model.reload()
                     model.watchDayChanges()
                     model.startSuggestions()
+                    model.startSync()
                     morning?.startWatching()
                     appDelegate.shutdown = { await model.suggestions.shutdown() }
                     appDelegate.killAll = { model.suggestions.killAllNow() }
@@ -182,12 +183,24 @@ final class AppModel: ObservableObject {
         return runtime
     }()
     private var suggestionsStarted = false
-    /// Settings → Account. Sign-out's "Remove from this Mac" empties the store, so the windows reload after it.
+    /// Settings → Account and the sync loop. Sign-out's "Remove from this Mac", first sign-in's "Use the account's tasks" and every pull that
+    /// changed rows change the store, so the windows reload after them.
     private(set) lazy var account: AccountModel = {
         let account = AccountModel.live(store: { [unowned self] in try self.database() })
         account.didChangeStore = { [weak self] in self?.reload() }
+        account.sync?.suggestionsOn = { SuggestionsPreferences.load().choice != .off }
+        account.sync?.turnOffSuggestions = { [weak self] in
+            InstanceScope.current.defaults.set(SuggestionsChoice.off.rawValue, forKey: SuggestionsPreferences.choiceKey)
+            guard let self else { return }
+            Task { await self.suggestions.apply(.load()) }
+        }
         return account
     }()
+
+    /// At launch: a stored session starts syncing. An unconfigured build reads nothing and sends nothing.
+    func startSync() {
+        Task { await account.load() }
+    }
     private let now: @Sendable () -> Date
     private let timeZone: TimeZone
     /// The local day carry-over last ran for. Day change, wake and launch all reach `carryOver()`, which runs at most once a day.
@@ -573,6 +586,53 @@ enum E2EHost {
                 return primary.frame.maxY - window.convertToScreen(document.convert(document.bounds, to: nil)).maxY
             }
             return .object(["documentTop": .double(top)])
+        }
+        // Sync (docs/design/sync.md, phase 5), for the two-instance e2e run against the local stack. Typing into Settings would activate the app,
+        // so sign-in, first sign-in's answer and Sync Now have ops. Debug builds pointed at the loopback stack only: they skip the CAPTCHA.
+        bridge.registry.register("lekon.sync.signIn") { args in
+            guard let email = args?["email"]?.stringValue, let password = args?["password"]?.stringValue else { throw E2EOpError(code: "invalid_args", message: "email and password are required") }
+            let create = args?["create"]?.boolValue ?? false
+            let result = await MainActor.run { () -> (Bool, String?) in (model.account.isConfigured && !model.account.needsCaptcha, model.account.error) }
+            guard result.0 else { throw E2EOpError(code: "invalid_state", message: "sync is not configured for the local stack") }
+            let done = await create
+                ? model.account.signUp(email: email, password: password, noticeAccepted: true, captchaToken: nil)
+                : model.account.signIn(email: email, password: password, captchaToken: nil)
+            guard done else { throw E2EOpError(code: "invalid_state", message: await MainActor.run { model.account.error ?? "sign-in failed" }) }
+            return .object(["setup": .string(await MainActor.run { String(describing: model.account.sync?.setup ?? .none) })])
+        }
+        bridge.registry.register("lekon.sync.choose") { args in
+            guard let choice = args?["choice"]?.stringValue, ["merge", "replace"].contains(choice) else { throw E2EOpError(code: "invalid_args", message: "choice is merge or replace") }
+            await model.account.sync?.join(choice == "merge" ? .merge : .replace)
+            return .object(["setup": .string(await MainActor.run { String(describing: model.account.sync?.setup ?? .none) })])
+        }
+        bridge.registry.register("lekon.sync.now") { _ in
+            guard let sync = await MainActor.run(body: { model.account.sync }) else { throw E2EOpError(code: "invalid_state", message: "no sync") }
+            let status = await sync.syncNowAndWait()
+            await MainActor.run { model.reload() }
+            return .object(["phase": .string(status.map { String(describing: $0.phase) } ?? "none"), "pending": .int(status?.pending ?? -1),
+                            "held": .int(status?.held.count ?? 0), "setup": .string(await MainActor.run { String(describing: sync.setup) })])
+        }
+        bridge.registry.register("lekon.task.complete") { args in
+            guard let title = args?["title"]?.stringValue else { throw E2EOpError(code: "invalid_args", message: "title is required") }
+            try await MainActor.run {
+                let store = try model.database()
+                guard let task = try store.list(TaskQuery(limit: 500)).items.first(where: { $0.title == title }) else { throw E2EOpError(code: "not_found", message: "no task titled \(title)") }
+                if task.status == .inbox { _ = try store.clarify(task.id, as: Clarification(disposition: .nextAction, duplicates: .allow)) }
+                _ = try store.complete(task.id)
+                model.reload()
+            }
+            return .object([:])
+        }
+        // The Undo of the last quick capture result, as the notch's Undo button does.
+        bridge.registry.register("lekon.capture.undo") { _ in
+            let undone = await MainActor.run { () -> Bool in
+                guard let quick = capture?.capture else { return false }
+                quick.undo()
+                if case .done(let result) = quick.notice { return result.undone }
+                return false
+            }
+            guard undone else { throw E2EOpError(code: "invalid_state", message: "no quick capture to undo") }
+            return .object([:])
         }
         bridge.registry.register("lekon.inbox.titles") { _ in
             let titles = try await MainActor.run { () throws -> [String] in

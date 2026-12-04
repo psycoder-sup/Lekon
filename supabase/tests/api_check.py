@@ -190,6 +190,17 @@ def task(task_id, title, at, notes=None):
     return {"table": "tasks", "id": task_id, "fields": fields, "clocks": {g: at for g in ("title", "notes", "state", "project", "estimate", "meta")}}
 
 
+# Timestamps go out exactly as they came in (design §3, phase 2 item 7), whatever the database's extra_float_digits: Undo compares
+# updated_at exactly after a round trip.
+exact = task(str(uuid.uuid4()), "exact timestamps", clock())
+exact["fields"].update({"updated_at": 1796307961.918148, "created_at": 1796307961.9181479, "completed_at": 0.1 + 0.2})
+status, body = push([exact], token_a)
+status, body = call("POST", "/rest/v1/rpc/sync_pull", {"after_seq": 0, "max_rows": 1000}, token_a)
+pulled = next((r["row"]["fields"] for r in body.get("rows", []) if r["row"]["id"] == exact["id"]), {}) if isinstance(body, dict) else {}
+check(all(pulled.get(k) == exact["fields"][k] for k in ("updated_at", "created_at", "completed_at")),
+      "timestamps come back from sync_pull unrounded", f"{status} {pulled}")
+
+
 def context(context_id, label, at):
     return {"table": "contexts", "id": context_id, "fields": {"label": label, "archived": False}, "clocks": {"label": at, "archived": at}}
 

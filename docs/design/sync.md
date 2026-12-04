@@ -1,10 +1,11 @@
 # Sync with Supabase — design
 
 > Status: **accepted** ([DECISIONS.md 0012](../DECISIONS.md#0012--sync-through-supabase-local-first-one-account-per-person)).
-> Phases 1 to 4 of §10 (local bookkeeping, migrations `v5` to `v7`; the
+> Phases 1 to 5 of §10 (local bookkeeping, migrations `v5` to `v7`; the
 > `LekonSync` module with no network; the `supabase/` server folder, tested on
-> the local stack only; Settings → Account with the `LekonAccount` module) are
-> built; nothing else is.
+> the local stack only; Settings → Account with the `LekonAccount` module; the
+> sync loop with the `LekonSyncEngine` module) are built; nothing else is. No
+> build ships configured until phase 6.
 > Written 2026-12-03 from the code at `67153af` (release 0.2.5), and revised
 > the same day with the owner's answers to the first open questions (see
 > "Decided by the owner" at the end).
@@ -630,6 +631,118 @@ the owner by the coordinator of this work.
    until the Delete account button and the `delete-account` Edge Function
    ship with or before it. Until then every shipped build is unconfigured and
    shows "Sync is available in official Lekon releases."
+
+### Details settled when phase 5 was built (2026-12-03)
+
+Settled while the sync loop was written (`LekonSyncEngine`, `SyncController`
+in the app). The requirements carried in from the reviews of phases 2 to 4 are
+items 3 to 9.
+
+1. **A module of its own.** `LekonSyncEngine` holds what needs the network:
+   `SupabaseSyncService` (`sync_push`, `sync_pull`, `devices` and
+   `entitlements` over PostgREST with the session's token), `SyncBatches`
+   and `SyncEngine`, one pass at a time. `LekonSync` stays free of the network.
+   It builds for iOS.
+2. **When passes run.** At launch, every 5 minutes while the app runs (no
+   Realtime until phase 6), two seconds after a local change from any process
+   (the app polls `sync_clocks` for dirty rows, so MCP writes go up too), on
+   wake, and on Sync Now. A pass pushes everything, then pulls and applies. A
+   debug build may set `LEKON_SYNC_POLL_SECONDS`.
+3. **First sign-in** (§5) asks nothing when this Mac has no tasks, or when the
+   account has none (one `sync_pull` of one row, before anything changes); it
+   asks Merge or Use the account's tasks when both have tasks, and for a file
+   of another account it offers Use this account's tasks, Add these tasks
+   (confirmed on a second screen) or Cancel and Sign Out, which leaves the file
+   as it is. `SyncReplica.adopt` writes `Lekon-before-sync-<UTC time>.sqlite`
+   when the store has anything, rewrites ids that are not lowercase UUIDs,
+   sets `account_id` and a fresh `device_id`, and for Merge stamps **every
+   group of every live row**, a group with no clock yet included (a database
+   from before `v5`). A clock more than five minutes past the wall clock
+   (written while the clock ran fast) is replaced by a fresh one, only in the
+   group that holds it (a group in range keeps its clock, so another device's
+   newer edit to it still wins), and `last_hlc` moves back, or the server would refuse those rows for as long as
+   the clock stays ahead. Use the account's tasks empties the store under
+   `applying = 1` after the backup, retrying if another process wrote between
+   the copy and the transaction, as Remove does.
+4. **Clock skew is bounded by the server's time.** `stage` and the apply take
+   `server_time_ms` from the pull answer as the bound for pulled clocks, so a
+   Mac whose own clock is behind still applies what the server accepted. A
+   push refused for `clock_skew` while this Mac's clock agrees with the
+   server's restamps the unpushed clocks that run ahead and tries once more;
+   otherwise the state is "This Mac's clock is wrong" (with how far, from the
+   last answer), a soft state that retries with backoff and still pulls.
+5. **A refused row holds back only itself.** `invalid_input` and
+   `field_too_long` name the change; that row is held back (until it changes)
+   with a sentence the user can act on, and so is every live row that refers
+   to a held row the server has never seen (a task's project or `merged_into`,
+   a tag link's task or context, a commitment's task), because another device
+   would refuse the pull that brings the reference. A local row that
+   `SyncValidation` refuses is held the same way. Settings lists what is held
+   back. `too_many_contexts`, or more than 1,000 dirty active contexts, holds
+   the active contexts with "Sync can keep at most 1,000 active contexts.
+   Archive the contexts you no longer use, and sync carries on."
+6. **Every refusal code** is handled: `busy` is retried within the pass after
+   `retry_after` stretched by random jitter (×1 to ×3), up to four tries,
+   because an account's devices sync at the same moment; then, like
+   `rate_limited`, the pass waits `retry_after` plus jitter. `too_large` and
+   `too_many_changes` split further (the batches already keep to 4 MB of
+   encoded bytes, 500 changes besides active contexts and all dirty active
+   contexts in one call, archived and deleted contexts first). `not_entitled`
+   stops pushes and keeps pulling (B2); the lapsed state reads the plan's
+   `source` once to say whether the beta or a subscription ended. A lapsed
+   Mac no longer syncs after local edits (its pushes would be refused); its
+   pulls keep the normal schedule, and Sync Now still runs a pass. `database_full` stops
+   pushes and keeps pulling (`LastPush.refusedDatabaseFull` behaves as
+   `refused_not_entitled` in the rules). `duplicate_label` pulls, applies the
+   dedupe and pushes again in the same pass. `rate_limited` and `busy` from a
+   pull wait their `retry_after` the same way. `not_signed_in` or a 401
+   refreshes the session once; a 401 again with the fresh token is a server
+   problem that waits at least a minute and keeps the session. Only a refused
+   refresh token (which `AccountSession` removes) signs the Mac out, keeping
+   the file attached to its account, and the loop ends only when the stored
+   session is really gone, so it can never restart at once in a loop. Offline and server errors back off from 15
+   seconds to 15 minutes with jitter; a paused project (HTTP 540) shows "Sync
+   server is asleep".
+7. **A push that failed for a passing reason skips the pull** (busy, rate
+   limited, offline): applying before this Mac's own tombstones are up can
+   cost a reference (§3, rule 2). A push refused for good (not entitled, full,
+   clock skew) still pulls.
+8. **Stuck apply recovery.** An apply (or a staged page) that fails clears
+   the staged rows and pulls the whole account again from cursor 0. If that
+   fails too, Settings shows a lasting error ("Sync stopped") and no pass runs
+   until Sync Now. `resync_required` resets the cursor and pulls from 0; twice
+   in a row is the same lasting error.
+9. **Local writes are never blocked by sync.** Passes run off the main actor
+   and touch the store only through `SyncReplica`'s short transactions; a
+   write made during a pass is pushed by the next one. A pass that pulled
+   nothing does not apply at all. An apply computes its merge on a read
+   snapshot and takes the write lock only to check that no local write came
+   in meanwhile (`last_hlc` and the staged rows are unchanged) and to write the
+   rows that differ; if one came in, it computes again, and after ten tries
+   the staged rows wait for the next pass (a test holds a capture during an
+   apply on 5,000 tasks under a quarter of a second). No configured release
+   ships before phase 6 (§3, phase 4 item 9): the release build still reads
+   the project only from an `Info.plist` that `scripts/release.sh` does not
+   write yet.
+10. **Suggestions on one Mac** (§5). Each pass (at most hourly, and right
+    after Suggestions changes here) registers this Mac in `devices` (its
+    `device_id`, the computer name, whether Suggestions is on, `last_seen_at`).
+    Turning Suggestions on while another Mac seen in the last 30 days has
+    them asks "Suggestions is on for <name>. Move it to this Mac?"; moving
+    switches the other row off, and that Mac turns its Suggestions off at its
+    next check and says so. Offline or signed out, nothing blocks: the claim
+    is kept and sent later. Sign-out deletes this Mac's row.
+11. **Numbers leave the server exactly.** Supabase's Postgres runs with
+    `extra_float_digits = 0`, so `sync_pull` printed doubles with 15
+    significant digits and a round trip changed `updated_at` (found by the
+    engine against the local stack: Undo refused after a sync). Migration
+    `20261203000500_sync_exact_numbers.sql` sets `extra_float_digits = 1` on
+    both RPCs and on the database. A later `create or replace` of either RPC
+    must repeat the setting; `07_numbers.test.sql` fails if it is lost, and
+    the API checks pin the round trip.
+12. **E2E instances keep the session in memory.** A debug e2e instance does
+    not write the login keychain, because each run is a new ad hoc build that
+    the keychain would ask the person at the Mac about.
 
 ## 4. Accounts and sign-in
 

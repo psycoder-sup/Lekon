@@ -1,7 +1,7 @@
 import SwiftUI
 import LekonAccount
 
-/// Settings → Account: "Sync (beta)" (docs/design/sync.md §4 and §8). Phase 4 signs in and out; the sync loop comes in phase 5.
+/// Settings → Account: "Sync (beta)" (docs/design/sync.md §4 and §8): sign-in and sign-out, first sign-in's question, and the sync status.
 struct AccountSettingsView: View {
     @ObservedObject var model: AccountModel
     @State var mode: Mode = .signIn
@@ -122,8 +122,6 @@ struct AccountSettingsView: View {
             LabeledContent("Status") {
                 Text("Signed in").foregroundStyle(Theme.accentText).accessibilityIdentifier("account.status")
             }
-            Text("Your tasks start syncing in a coming beta update. Until then everything stays on this Mac.")
-                .foregroundStyle(.secondary)
             feedback
             HStack {
                 if model.busy { ProgressView().controlSize(.small) }
@@ -138,6 +136,7 @@ struct AccountSettingsView: View {
                     .accessibilityIdentifier("account.signOut")
             }
         }
+        if let sync = model.sync { SyncSection(sync: sync, cancel: { Task { await model.cancelFirstSignIn() } }) }
         Section("Password") {
             if settingPassword {
                 SecureField("New password", text: $newPassword)

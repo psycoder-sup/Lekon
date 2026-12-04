@@ -17,6 +17,13 @@ struct SuggestionsSettingsView: View {
     @AppStorage(SuggestionsPreferences.modelKey(.codex), store: InstanceScope.current.defaults) private var codexModel = ""
     @AppStorage(MorningSchedule.enabledKey, store: InstanceScope.current.defaults) private var morningOnUnlock = true
     @State private var pendingChoice: SuggestionsChoice?
+    /// Suggestions run on one Mac of an account (docs/design/sync.md §5): turning them on here asks to move them from the Mac that has them.
+    @State private var moving: MoveQuestion?
+
+    struct MoveQuestion: Equatable {
+        var holder: String
+        var next: SuggestionsChoice
+    }
 
     private var choice: SuggestionsChoice {
         let stored = SuggestionsChoice(rawValue: choiceRaw) ?? .off
@@ -57,6 +64,7 @@ struct SuggestionsSettingsView: View {
                         .accessibilityIdentifier("suggestions.model")
                     }
                 }
+                if let moving { moveQuestion(moving) }
                 if let pending = pendingChoice { notice(for: pending) }
                 if choice.kind != nil { agentSection }
                 Section("Morning") {
@@ -85,7 +93,12 @@ struct SuggestionsSettingsView: View {
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
         }
         .frame(width: 520, height: 520)
-        .onChange(of: choiceRaw) { _, _ in reapply() }
+        .onChange(of: choiceRaw) { old, new in
+            reapply()
+            let wasOn = SuggestionsChoice(rawValue: old)?.kind != nil, isOn = SuggestionsChoice(rawValue: new)?.kind != nil
+            if isOn, !wasOn { Task { await account.sync?.claimSuggestions() } }
+            if wasOn, !isOn { Task { await account.sync?.releaseSuggestions() } }
+        }
         .onChange(of: claudePath) { _, _ in reapply() }
         .onChange(of: codexPath) { _, _ in reapply() }
         .onChange(of: claudeModel) { _, _ in reapply() }
@@ -165,7 +178,37 @@ struct SuggestionsSettingsView: View {
         }
     }
 
+    private func moveQuestion(_ question: MoveQuestion) -> some View {
+        Section {
+            Text("Suggestions is on for \(question.holder). Move it to this Mac?").font(.headline).accessibilityIdentifier("suggestions.move.question")
+            Text("Suggestions run on one Mac of your account, and their proposals show only there. Moving them turns them off on \(question.holder) the next time it syncs.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { moving = nil }.accessibilityIdentifier("suggestions.move.cancel")
+                Button("Move to This Mac") {
+                    moving = nil
+                    choose(question.next)
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("suggestions.move.confirm")
+            }
+        }
+    }
+
     private func select(_ next: SuggestionsChoice) {
+        moving = nil
+        // Signed in to sync, turning Suggestions on asks first when another Mac of the account has them. Offline or signed out, it never blocks.
+        if next.kind != nil, choice.kind == nil, let sync = account.sync, sync.isRunning {
+            Task {
+                if let holder = await sync.suggestionsHolder() { moving = MoveQuestion(holder: holder.name, next: next) } else { choose(next) }
+            }
+            return
+        }
+        choose(next)
+    }
+
+    private func choose(_ next: SuggestionsChoice) {
         if SuggestionsPreferences.needsNotice(choosing: next, noticeAccepted: noticeAccepted(next).wrappedValue) {
             pendingChoice = next
         } else {

@@ -1,0 +1,351 @@
+import Foundation
+import AppKit
+import SystemConfiguration
+import LekonAccount
+import LekonCore
+import LekonSync
+import LekonSyncEngine
+
+/// The sync loop in the app (docs/design/sync.md, phase 5). Starts once an account is signed in and the file belongs to it, after first sign-in has
+/// asked what it must (§5); stops at sign-out. Each pass runs in `SyncEngine`, off the main actor. Passes run at launch, every `pollInterval`
+/// (Realtime pokes come in phase 6), shortly after a local change from any process (the MCP helper included), on wake, and on Sync Now. A lapsed
+/// account stops polling and syncs only when asked (§9); a lasting apply error waits for Sync Now. Nothing here runs while the build is
+/// unconfigured or nobody is signed in.
+@MainActor
+final class SyncController: ObservableObject {
+    /// First sign-in's questions (§5), shown in Settings → Account.
+    enum Setup: Equatable {
+        case none
+        /// Checking the account before anything changes.
+        case checking
+        /// Both this Mac and the account have tasks: merge (default) or use the account's.
+        case askMerge
+        /// The file belongs to another account: use this account's data, add these tasks to it (confirmed separately), or cancel.
+        case otherAccount
+        case confirmAdd
+        /// Backing up and joining the account.
+        case working
+        /// The account could not be checked; try again.
+        case failed(String)
+    }
+
+    @Published private(set) var status: SyncStatus?
+    @Published private(set) var setup: Setup = .none
+    /// A sentence about Suggestions moving to or from this Mac (§5).
+    @Published var suggestionsNote: String?
+    /// The first sign-in backup, once written.
+    @Published private(set) var backup: URL?
+
+    private let configuration: AccountConfiguration?
+    private let session: AccountSession
+    private let replica: @MainActor () throws -> SyncReplica
+    private let makeService: (AccountConfiguration, AccountSession) -> SyncService
+    private let pollInterval: TimeInterval
+    private var engine: SyncEngine?
+    private var service: SyncService?
+    private var user: AccountUser?
+    private var loop: Task<Void, Never>?
+    private var watcher: Task<Void, Never>?
+    private var wake: CheckedContinuation<Void, Never>?
+    /// A poke that came while a pass ran: the loop goes round again at once.
+    private var pendingPoke = false
+    private var manualRequested = false
+    private var notBefore: Date?
+    private var lastPending = 0
+    private var lastDeviceCheck: Date?
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    let defaults: UserDefaults
+
+    /// Called after a pull changed the store, so the windows reload.
+    var didChangeStore: (@MainActor () -> Void)?
+    /// Called when the session ended on the server, so Settings shows signed out.
+    var didEndSession: (@MainActor () async -> Void)?
+    /// This Mac's Suggestions switch: whether it is on, and how to turn it off when another Mac took it over.
+    var suggestionsOn: @MainActor () -> Bool = { false }
+    var turnOffSuggestions: @MainActor () -> Void = {}
+
+    static let claimKey = "syncSuggestionsClaimPending"
+    /// A device not seen for this long does not keep Suggestions to itself (§5).
+    static let deviceHorizon: TimeInterval = 30 * 24 * 60 * 60
+
+    init(configuration: AccountConfiguration?, session: AccountSession, replica: @escaping @MainActor () throws -> SyncReplica,
+         service: @escaping (AccountConfiguration, AccountSession) -> SyncService = { SupabaseSyncService(configuration: $0, session: $1) },
+         pollInterval: TimeInterval = SyncController.defaultPollInterval, defaults: UserDefaults = InstanceScope.current.defaults) {
+        self.configuration = configuration
+        self.session = session
+        self.replica = replica
+        self.makeService = service
+        self.pollInterval = pollInterval
+        self.defaults = defaults
+    }
+
+    /// Five minutes while the app runs. A debug build may set `LEKON_SYNC_POLL_SECONDS` (at least 5) for development against the local stack.
+    static var defaultPollInterval: TimeInterval {
+        #if DEBUG
+        if let text = ProcessInfo.processInfo.environment["LEKON_SYNC_POLL_SECONDS"], let seconds = TimeInterval(text), seconds >= 5 { return seconds }
+        #endif
+        return 5 * 60
+    }
+
+    var isRunning: Bool { loop != nil }
+
+    /// Shows a state without running anything: for the offscreen screenshots and view tests only.
+    func preview(status: SyncStatus?, setup: Setup = .none, note: String? = nil) {
+        self.status = status
+        self.setup = setup
+        suggestionsNote = note
+    }
+
+    // MARK: Sign-in and first sign-in
+
+    /// Signed in (at launch with a stored session, or just now): start syncing if the file belongs to this account, or ask first sign-in's question.
+    /// Nothing changes on this Mac before the user answers, and nothing is sent before the account is checked.
+    func signedIn(_ user: AccountUser) async {
+        guard let configuration else { return }
+        if self.user == user, isRunning || setup != .none { return }
+        self.user = user
+        let service = makeService(configuration, session)
+        self.service = service
+        let summary: SyncReplica.LocalSummary
+        do { summary = try replica().localSummary() } catch {
+            setup = .failed("Lekon could not read the tasks on this Mac: \(error.localizedDescription)")
+            return
+        }
+        if summary.accountId == user.id { return start() }
+        if summary.accountId != nil { setup = .otherAccount; return }
+        guard summary.hasData else { return await join(.merge) }
+        setup = .checking
+        do {
+            let peek = try await service.pull(after: 0, maxRows: 1)
+            if peek.rows.isEmpty { await join(.merge) } else { setup = .askMerge }
+        } catch {
+            setup = .failed(Self.describe(error))
+        }
+    }
+
+    /// Try the account check again after it failed.
+    func retrySetup() async {
+        guard let user else { return }
+        setup = .none
+        self.user = nil
+        await signedIn(user)
+    }
+
+    /// First sign-in's answer: back up, join the account (merge or replace), then sync.
+    func join(_ adoption: SyncReplica.Adoption) async {
+        guard let user else { return }
+        setup = .working
+        do {
+            let replica = try replica()
+            let account = user.id
+            backup = try await Task.detached { try replica.adopt(account: account, as: adoption) }.value
+            setup = .none
+            if adoption == .replace { didChangeStore?() }
+            start()
+        } catch {
+            setup = .failed("Lekon could not set up sync on this Mac: \(error.localizedDescription) Nothing was changed.")
+        }
+    }
+
+    func askToAdd() { setup = .confirmAdd }
+
+    // MARK: The loop
+
+    private func start() {
+        guard loop == nil, let service, let replica = try? replica() else { return }
+        setup = .none
+        let engine = SyncEngine(replica: replica, service: service)
+        self.engine = engine
+        status = SyncStatus()
+        lastPending = (try? replica.pendingCount()) ?? 0
+        loop = Task { [weak self] in await self?.run(engine) }
+        watchLocalChanges(replica)
+        observeSystem()
+    }
+
+    private func run(_ engine: SyncEngine) async {
+        var first = true
+        while !Task.isCancelled {
+            let manual = manualRequested
+            manualRequested = false
+            let report = await engine.sync(manual: manual || first)
+            first = false
+            guard !Task.isCancelled else { return }
+            status = report.status
+            lastPending = report.status.pending
+            if report.changed > 0 { didChangeStore?() }
+            if report.status.phase == .signedOut {
+                // The engine says the session is over. Trust it only when the stored session agrees; otherwise wait and retry, never restart at once.
+                if case .signedIn? = try? await session.state() {
+                    notBefore = Date().addingTimeInterval(60)
+                    await waitForNextPass(delay: 60)
+                    continue
+                }
+                // Not `stop()`, which waits for this very task.
+                loop = nil
+                watcher?.cancel()
+                watcher = nil
+                self.engine = nil
+                user = nil
+                await didEndSession?()
+                return
+            }
+            await checkDevices()
+            let lapsed = await engine.isLapsed
+            let stuck: Bool = if case .stuck = report.status.phase { true } else { false }
+            let delay: TimeInterval? = stuck ? nil : (report.retryAfter ?? pollInterval)
+            // A lapsed account's pushes are refused anyway: local edits do not start a pass, and pulls keep their schedule (§9).
+            notBefore = lapsed ? Date().addingTimeInterval(delay ?? pollInterval) : report.retryAfter.map { Date().addingTimeInterval($0) }
+            await waitForNextPass(delay: delay)
+        }
+    }
+
+    /// Sleeps until `delay` passes (forever when nil), a local change, wake, or Sync Now.
+    private func waitForNextPass(delay: TimeInterval?) async {
+        let timer = delay.map { seconds in Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.poke(force: true)
+        } }
+        // No await between this check and the continuation: `stop()`, on the main actor too, either sees `wake` or finds the task cancelled.
+        if !Task.isCancelled && !pendingPoke && !manualRequested { await withCheckedContinuation { wake = $0 } }
+        pendingPoke = false
+        timer?.cancel()
+    }
+
+    /// Wakes the loop. A poke from a local change or wake respects the backoff; Sync Now and the timer do not.
+    private func poke(force: Bool = false) {
+        if !force, let notBefore, Date() < notBefore { return }
+        guard let wake else { pendingPoke = true; return }
+        wake.resume()
+        self.wake = nil
+    }
+
+    func syncNow() {
+        manualRequested = true
+        notBefore = nil
+        if loop == nil, user != nil, setup == .none { start() }
+        poke(force: true)
+    }
+
+    /// One pass now, and its status, for the e2e bridge: waits until the pass has run.
+    func syncNowAndWait() async -> SyncStatus? {
+        guard let engine else { return status }
+        manualRequested = false
+        let report = await engine.sync(manual: true)
+        status = report.status
+        if report.changed > 0 { didChangeStore?() }
+        await checkDevices(force: true)
+        return status
+    }
+
+    /// Changes from any process (the MCP helper writes the same file) mark rows dirty; a pass follows a couple of seconds later.
+    private func watchLocalChanges(_ replica: SyncReplica) {
+        watcher = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                let pending = (try? await Task.detached { try replica.pendingCount() }.value) ?? 0
+                if pending > 0, pending != self.lastPending {
+                    self.lastPending = pending
+                    self.poke()
+                }
+            }
+        }
+    }
+
+    private func observeSystem() {
+        guard observers.isEmpty else { return }
+        let workspace = NSWorkspace.shared.notificationCenter
+        let token = workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poke() }
+        }
+        observers.append((workspace, token))
+    }
+
+    /// Stops the loop and waits for a pass that is running, so sign-out never detaches the file under an apply.
+    func stop() async {
+        let running = loop
+        loop = nil
+        watcher?.cancel()
+        watcher = nil
+        running?.cancel()
+        wake?.resume()
+        wake = nil
+        for (center, token) in observers { center.removeObserver(token) }
+        observers = []
+        if let engine { _ = await engine.currentStatus }
+        await running?.value
+        engine = nil
+    }
+
+    /// Sign-out: stop, and take this Mac out of the account's devices so it never keeps Suggestions to itself.
+    func signingOut() async {
+        await stop()
+        if let service, let id = try? replica().deviceId() { try? await service.deleteDevice(id) }
+        status = nil
+        setup = .none
+        user = nil
+        service = nil
+        backup = nil
+    }
+
+    // MARK: Suggestions on one Mac (§5)
+
+    /// The other Mac that has Suggestions on and was seen in the last 30 days, if any. Nil when signed out or offline: the check never blocks.
+    func suggestionsHolder() async -> DeviceRecord? {
+        guard let service, isRunning, let me = try? replica().deviceId(), let devices = try? await service.devices() else { return nil }
+        let horizon = Date().timeIntervalSince1970 - Self.deviceHorizon
+        return devices.first { $0.id != me && $0.suggestionsOn && ($0.lastSeenAt ?? 0) >= horizon }
+    }
+
+    /// Turning Suggestions on here: this Mac claims it, and the next device check switches the others off (now, when online).
+    func claimSuggestions() async {
+        defaults.set(true, forKey: Self.claimKey)
+        await checkDevices(force: true)
+    }
+
+    /// Turning Suggestions off here.
+    func releaseSuggestions() async {
+        defaults.removeObject(forKey: Self.claimKey)
+        await checkDevices(force: true)
+    }
+
+    /// Hourly, and after Suggestions changes here: register this Mac, obey a move of Suggestions to another Mac, or push this Mac's claim.
+    private func checkDevices(force: Bool = false) async {
+        guard let service, let replica = try? replica(), let me = try? replica.deviceId() else { return }
+        if !force, let last = lastDeviceCheck, Date().timeIntervalSince(last) < 60 * 60 { return }
+        guard let devices = try? await service.devices() else { return }
+        lastDeviceCheck = Date()
+        let claiming = defaults.bool(forKey: Self.claimKey)
+        var on = suggestionsOn()
+        let mine = devices.first { $0.id == me }
+        if on, !claiming, mine?.suggestionsOn == false, let holder = devices.first(where: { $0.id != me && $0.suggestionsOn }) {
+            // Another Mac moved Suggestions to itself.
+            turnOffSuggestions()
+            on = false
+            suggestionsNote = "Suggestions moved to \(holder.name). Turn them on here to move them back."
+        }
+        if claiming, on {
+            for other in devices where other.id != me && other.suggestionsOn { try? await service.setSuggestions(device: other.id, on: false) }
+        }
+        let record = DeviceRecord(id: me, name: Self.deviceName(), suggestionsOn: on, lastSeenAt: Date().timeIntervalSince1970)
+        if (try? await service.save(device: record)) != nil, claiming { defaults.removeObject(forKey: Self.claimKey) }
+    }
+
+    /// The Mac's name from Sharing settings. Not `Host.current()`, which can block for seconds on name lookups.
+    nonisolated static func deviceName() -> String {
+        let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return String((name.isEmpty ? "Mac" : name).prefix(100))
+    }
+
+    static func describe(_ error: Error) -> String {
+        switch error {
+        case SyncTransportError.offline: "Lekon could not reach the sync server. Check the network, then try again."
+        case SyncTransportError.asleep: SyncText.asleep
+        case SyncTransportError.sessionEnded: AccountError.sessionEnded.message
+        case let refusal as SyncRefusal: "The sync server refused the check (\(refusal.code)). Try again."
+        default: "Lekon could not check your account: \(error.localizedDescription)"
+        }
+    }
+}
