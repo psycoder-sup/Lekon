@@ -288,7 +288,8 @@ def remaining_rows(user_id):
         do $$ declare t record; n bigint; total bigint := 0; begin
           for t in select c.table_schema s, c.table_name r from information_schema.columns c join pg_class k on k.relname = c.table_name
                    join pg_namespace ns on ns.oid = k.relnamespace and ns.nspname = c.table_schema
-                   where c.column_name = 'user_id' and c.table_schema in ('public', 'private', 'auth') and k.relkind in ('r', 'p') loop
+                   where c.column_name = 'user_id' and c.table_schema in ('public', 'private', 'auth') and k.relkind in ('r', 'p')
+                     and (c.table_schema, c.table_name) <> ('private', 'deleted_accounts') loop
             execute format('select count(*) from %I.%I where user_id::text = %L', t.s, t.r, '{user_id}') into n; total := total + n;
           end loop;
           total := total + (select count(*) from auth.users where id = '{user_id}');
@@ -328,6 +329,8 @@ check(sql_value(f"select count(*) from auth.audit_log_entries where payload::tex
       "no audit log entry names the deleted account, not even its deletion")
 check(int(sql_value(f"select count(*) from auth.audit_log_entries where payload::text like '%{user_e}%'")) > 0, "another account's audit log stays")
 check(remaining_rows(user_e) >= 5, "another account keeps its rows", str(remaining_rows(user_e)))
+check(sql_value(f"select count(*) from private.deleted_accounts where user_id = '{user_d}'") == "1",
+      "the deletion ledger records the account (its id and the time only)")
 status, body = call("POST", "/auth/v1/token?grant_type=password", {"email": email_d, "password": password_d})
 check(status == 400, "the deleted account cannot sign in", f"{status} {body}")
 # The app ends a session only on a refused refresh token (400, 401 or 403; LekonAccount's AuthClient), so the deleted account's other devices

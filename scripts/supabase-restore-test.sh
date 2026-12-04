@@ -3,7 +3,9 @@
 # restore test"; docs/design/sync.md §6). The owner runs it every quarter on the latest weekly dump; supabase/tests/restore_check.sh
 # runs it on a dump of the local stack.
 #
-#   scripts/supabase-restore-test.sh DUMP_DIR      a folder with roles.sql, schema.sql, data.sql and manifest.json
+#   scripts/supabase-restore-test.sh DUMP_DIR [--ledger FILE]
+#       DUMP_DIR: a folder with roles.sql, schema.sql, data.sql and manifest.json. FILE: a deletion ledger
+#       (scripts/supabase-deleted-ledger.sh); its accounts are deleted again after the restore, and none may remain.
 #
 # The throwaway stack is its own Supabase project (lekon-restore, ports 545xx), so the development stack (lekon, ports 544xx) is
 # never touched. It restores the three files as Supabase's guide does, applies supabase/restore/after-restore.sql (settings a dump
@@ -16,8 +18,10 @@ cd "$(dirname "$0")/.."
 repo="$PWD"
 die() { printf 'supabase-restore-test.sh: %s\n' "$*" >&2; exit 1; }
 
-dump="${1:-}"
-[ -n "$dump" ] && [ -d "$dump" ] || die "usage: scripts/supabase-restore-test.sh DUMP_DIR"
+dump="${1:-}" ledger=""
+[ "${2:-}" != "--ledger" ] || ledger="${3:?--ledger needs a file}"
+[ -n "$dump" ] && [ -d "$dump" ] || die "usage: scripts/supabase-restore-test.sh DUMP_DIR [--ledger FILE]"
+[ -z "$ledger" ] || [ -f "$ledger" ] || die "no ledger file at $ledger."
 for file in roles.sql schema.sql data.sql manifest.json; do [ -s "$dump/$file" ] || die "$dump has no $file."; done
 if [ -f "$dump/SHA256SUMS" ]; then (cd "$dump" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "the dump's checksums do not match."; fi
 for tool in supabase psql python3 docker; do command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"; done
@@ -94,6 +98,14 @@ for table, expected in manifest["rows"].items():
 sys.exit(f"row counts differ in {', '.join(bad)}" if bad else 0)
 PY
 
+if [ -n "$ledger" ]; then
+    printf '== Deleting again the accounts of the deletion ledger\n'
+    out="$(PGPASSWORD=postgres scripts/supabase-deleted-ledger.sh apply --db-url "postgresql://postgres@127.0.0.1:54522/postgres" "$ledger")" \
+        || die "the deletion ledger could not be applied."
+    printf '%s\n' "$out"
+    grep -q 'Accounts of the ledger still present: 0\.' <<<"$out" || die "accounts of the deletion ledger are still in the restored database."
+fi
+
 printf '== The sync server tests against the restored database\n'
 psql "$db" -X -q -v ON_ERROR_STOP=1 -f supabase/tests/helpers.sql >/dev/null 2>&1
 {
@@ -105,6 +117,6 @@ psql "$db" -X -q -v ON_ERROR_STOP=1 -f supabase/tests/helpers.sql >/dev/null 2>&
   done
 } | psql "$db" -X -q -v ON_ERROR_STOP=1 >/dev/null
 supabase test db --workdir "$work" --local "$repo/supabase/tests/database${LEKON_RESTORE_TEST_FILE:+/$LEKON_RESTORE_TEST_FILE}" 2>&1 | grep -v NOTICE
-jobs="$(psql "$db" -X -q -t -A -c "select count(*) from cron.job where jobname = 'lekon-purge-tombstones'")"
-[ "$jobs" = 1 ] || die "the tombstone purge is not scheduled after the restore."
+jobs="$(psql "$db" -X -q -t -A -c "select count(*) from cron.job where jobname in ('lekon-purge-tombstones', 'lekon-purge-auth-history')")"
+[ "$jobs" = 2 ] || die "the daily purges are not scheduled after the restore."
 printf '\nRestore test passed: %s restores, matches its manifest, and passes the isolation and sync tests.\n' "$dump"

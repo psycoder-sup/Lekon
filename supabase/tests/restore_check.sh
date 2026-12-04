@@ -25,11 +25,28 @@ fi
 [ -z "$(ls -1A "$dest/weekly" | grep '^\.' || true)" ] || fail "the failed run left a partial dump: $(ls -1A "$dest/weekly")"
 echo "ok     a failed dump leaves nothing behind and removes no kept dump"
 
+db="postgresql://postgres@127.0.0.1:${port}/postgres"
+psql_local() { PGPASSWORD=postgres psql "$db" -X -q -t -A -v ON_ERROR_STOP=1 -c "$1"; }
+# Two throwaway accounts: one deleted before the dump (so the dump's own ledger has it), one deleted after (only the old project's ledger
+# has it, and the restore brings it back).
+before="$(psql_local "select tests.create_user('ledger-before-$$@example.test')")"
+after="$(psql_local "select tests.create_user('ledger-after-$$@example.test')")"
+psql_local "delete from auth.users where id = '$before'" >/dev/null
+
 # The local stack's fixed development password, never a real one.
-PGPASSWORD=postgres scripts/supabase-backup.sh --dest "$dest" --db-url "postgresql://postgres@127.0.0.1:${port}/postgres"
+PGPASSWORD=postgres scripts/supabase-backup.sh --dest "$dest" --db-url "$db"
 [ "$(ls -1A "$dest/weekly" | wc -l | tr -d ' ')" = 8 ] || fail "retention did not keep exactly 8 weekly dumps: $(ls -1A "$dest/weekly")"
 latest="$(ls -1d "$dest"/weekly/* | sort | tail -1)"
 [ -s "$latest/data.sql" ] && [ -s "$latest/manifest.json" ] || fail "the newest dump, $latest, is not this run's"
 echo "ok     a good dump is kept as the newest, with the 7 most recent older ones"
 [ -d "$dest/monthly/$(date -u +%Y-%m)" ] || { echo "the first dump of the month was not kept as the monthly dump" >&2; exit 1; }
-scripts/supabase-restore-test.sh "$latest"
+psql_local "delete from auth.users where id = '$after'" >/dev/null
+PGPASSWORD=postgres scripts/supabase-deleted-ledger.sh export --db-url "$db" > "$dest/ledger.csv"
+scripts/supabase-deleted-ledger.sh from-dump "$latest" > "$dest/dump-ledger.csv"
+grep -q "^$before," "$dest/dump-ledger.csv" || fail "the dump's ledger lacks the account deleted before the dump"
+! grep -q "^$after," "$dest/dump-ledger.csv" || fail "the dump's ledger holds an account deleted after the dump"
+grep -q "^$after," "$dest/ledger.csv" && grep -q "^$before," "$dest/ledger.csv" || fail "the old project's ledger lacks a deletion"
+echo "ok     the ledger of the old project has both deletions, the dump's only the one before it"
+out="$(scripts/supabase-restore-test.sh "$latest" --ledger "$dest/ledger.csv" | tee /dev/stderr)"
+grep -q "Deleted again 1 account(s) that the restore brought back" <<<"$out" || fail "the restore did not delete again the account deleted after the dump"
+echo "ok     the account deleted after the dump came back with the restore and was deleted again"

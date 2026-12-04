@@ -833,14 +833,20 @@ the backups were written. The runbook is [SYNC_OPERATIONS.md](../SYNC_OPERATIONS
    anon select with no policy, so RLS shows anon no row and Realtime sends it
    nothing; `09_realtime.test.sql` and an anonymous subscriber in the live
    tests pin it. anon still reads no row through the API.
-10. **Deletion also removes the audit log.** Supabase Auth's
-    `auth.audit_log_entries` keeps the email and IP address of every sign-up,
-    sign-in and refresh, with no foreign key to the user. A trigger on
-    `auth.users` deletes the account's entries in the same transaction as the
-    user (migration `20261204000400_sync_delete_audit_log.sql`), for the
-    function and the dashboard alike. Deleted data then remains only in the
-    owner's encrypted backups, at most about three months, as the privacy page
-    says.
+10. **Deletion also removes the audit log, and leaves a ledger.** Supabase
+    Auth's `auth.audit_log_entries` keeps the email and IP address of every
+    sign-up, sign-in and refresh, with no foreign key to the user. A trigger on
+    `auth.users` (migration `20261204000400_sync_account_deletion.sql`)
+    deletes the account's entries in the same transaction as the user, for the
+    function and the dashboard alike; best effort, so a change to Supabase's
+    table can never block a deletion. The same trigger records the deletion in
+    `private.deleted_accounts` (user id and time only, kept a year), which a
+    restore uses to delete again accounts deleted after the dump
+    (`scripts/supabase-deleted-ledger.sh`); the restore check proves it. Since
+    GoTrue adds an audit row for every hourly token refresh, a daily job
+    (`20261204000500_sync_auth_history_retention.sql`) keeps the audit log 30
+    days, or 100 accounts with two Macs always on would pass the 400 MB
+    sign-up stop in about four months.
 11. **The secret scan reads inside files**: every member of a zip archive (the
     `.mcpb` is deflated, so its raw bytes hide everything), down to three
     levels, and text stored as UTF-16 in either byte order and alignment.

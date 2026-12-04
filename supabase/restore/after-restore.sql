@@ -7,8 +7,9 @@ do $$ begin execute format('alter database %I set extra_float_digits = 1', curre
 -- The Realtime poke publishes no deletes (20261204000100_sync_realtime_no_deletes.sql); a fresh project's publication carries them again.
 alter publication supabase_realtime set (publish = 'insert, update');
 
--- The daily tombstone purge (20261203000400_sync_jobs.sql): pg_cron's job table is not in the dump.
+-- The daily purges (20261203000400_sync_jobs.sql, 20261204000500_sync_auth_history_retention.sql): pg_cron's job table is not in the dump.
 select cron.schedule('lekon-purge-tombstones', '17 3 * * *', 'select private.purge_tombstones()');
+select cron.schedule('lekon-purge-auth-history', '27 3 * * *', 'select private.purge_auth_history()');
 
 -- The new-account trigger (20261203000200_sync_tables.sql) lives on auth.users, and the dump leaves Supabase's auth schema out. Without it a
 -- new account gets no entitlement and no sync head, and every push it makes is refused as not_entitled.
@@ -21,7 +22,7 @@ create trigger lekon_on_auth_user_created after insert on auth.users
 grant usage on schema private to supabase_auth_admin;
 grant execute on function private.before_user_created(jsonb) to supabase_auth_admin;
 
--- The account deletion's audit log purge (20261204000400_sync_delete_audit_log.sql), also on auth.users.
+-- The account deletion's trigger (20261204000400_sync_account_deletion.sql: the deletion ledger and the audit log), also on auth.users.
 drop trigger if exists lekon_on_auth_user_deleted on auth.users;
 create trigger lekon_on_auth_user_deleted after delete on auth.users
   for each row execute function private.on_auth_user_deleted();

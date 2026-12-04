@@ -20,9 +20,10 @@ Supabase stack in Docker; nothing here links or talks to a hosted project.
 | `migrations/…_sync_realtime_no_deletes.sql` | The Realtime publication carries inserts and updates only: Realtime cannot check RLS for a delete and would send it to every subscriber |
 | `migrations/…_sync_deleted_account.sql` | Calls from an account that no longer exists answer `not_signed_in`, so its other devices sign out at once |
 | `migrations/…_sync_realtime_anon.sql` | anon may select `sync_heads` with no policy, so Realtime can check RLS for an anonymous subscriber and sends it nothing |
-| `migrations/…_sync_delete_audit_log.sql` | Deleting a user also deletes its entries in Supabase Auth's audit log (email, IP address) |
+| `migrations/…_sync_account_deletion.sql` | Deleting a user records it in the deletion ledger (`private.deleted_accounts`: id and time only) and, best effort, deletes its entries in Supabase Auth's audit log (email, IP address) |
+| `migrations/…_sync_auth_history_retention.sql` | The daily job that keeps the audit log 30 days and the ledger a year |
 | `functions/delete-account/` | Settings → Delete Account: checks the caller's token with Supabase Auth, requires a password sign-in in the last five minutes, deletes the user with the service role (the cascade removes every row). `handler.test.ts` is its unit test |
-| `restore/after-restore.sql` | What a dump does not carry, put back after a restore (the new-account and deletion triggers on `auth.users`, the publication setting, `extra_float_digits`, the purge job) |
+| `restore/after-restore.sql` | What a dump does not carry, put back after a restore (the new-account and deletion triggers on `auth.users`, both daily purges, the publication setting, `extra_float_digits`) |
 | `config.toml` | Local stack settings. Ports are moved to `544xx` so they do not clash with other local tools; the hook is enabled |
 | `tests/database/*.test.sql` | pgTAP: isolation, entitlements, limits, stops and purge, the shared vectors, the protocol, numbers, deletion (every table with a `user_id`), the Realtime publication |
 | `tests/api_check.py` | The same rules through the real local HTTP API (Auth, PostgREST, GraphQL and the `delete-account` function) |

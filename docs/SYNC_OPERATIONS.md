@@ -41,7 +41,9 @@ live first, because the app links to them and the Create Account sheet loads the
    Then check, in the SQL editor:
 
    ```sql
-   select jobname, schedule from cron.job;                                  -- lekon-purge-tombstones, 17 3 * * *
+   select jobname, schedule from cron.job;     -- lekon-purge-tombstones 17 3 * * *, lekon-purge-auth-history 27 3 * * *
+   select private.purge_auth_history();        -- {"audit_log_entries": <a number>, ...}; null there, with a warning,
+                                               -- means Supabase no longer lets the database owner prune the audit log
    select pubinsert, pubupdate, pubdelete, pubtruncate from pg_publication
     where pubname = 'supabase_realtime';                                    -- t, t, f, f
    select * from pg_publication_tables where pubname = 'supabase_realtime'; -- public.sync_heads only
@@ -148,19 +150,34 @@ service role, and `on delete cascade` removes every row of the account (pgTAP `0
 has a `user_id`). The Mac keeps its tasks as a local copy that belongs to no account. The account's other devices are signed
 out at their next sync and keep their copies.
 
-The same transaction deletes the account's entries in Supabase Auth's audit log (`auth.audit_log_entries`: sign-ups, sign-ins
-and token refreshes with the email and IP address, which have no foreign key to the user), the deletion's own entry included,
-through a trigger on `auth.users` (migration `20261204000400`).
+A trigger on `auth.users` (migration `20261204000400`) does two more things in the same transaction:
+
+- It records the deletion in `private.deleted_accounts`: the user id and the time, nothing else. A restore uses it to delete the
+  account again (below). Rows are kept a year, longer than any backup.
+- It deletes the account's entries in Supabase Auth's audit log (`auth.audit_log_entries`: sign-ups, sign-ins and token
+  refreshes with the email and IP address, which have no foreign key to the user), the deletion's own entry included. This step is
+  best effort: if a Supabase change ever refuses it, the account is still deleted, with a warning in the database log, and the
+  daily purge removes the entries within 30 days.
+
+**The audit log is kept 30 days.** GoTrue adds a row for every sign-in and every hourly token refresh, about 260 bytes each, so 100
+accounts with two Macs always on would pass the 400 MB sign-up stop in about four months. The daily job
+`lekon-purge-auth-history` (03:27 UTC) deletes audit entries older than 30 days and ledger rows older than a year.
 
 To delete an account by hand (an abuse report, or a request to the contact address): Authentication → Users → the user →
 Delete user. That is the same deletion, audit log included.
 
-**What remains after a deletion.** Nothing on the server. The account's data stays in the encrypted backups made before the
-deletion until they rotate out: weekly dumps are kept 8 weeks and monthly dumps 3 months, so a deleted account is gone from every
-backup at most about three months (and up to a week more, as dumps are weekly) after it was deleted. The privacy page says "up to
-about three months". A restore from a backup made before a deletion brings that account back: after any real restore, delete
-again every account whose deletion you know of since the dump's date (requests to the contact address; the function's own log
-lines, `delete-account: deleted <id>`, are kept only as long as Supabase keeps Edge Function logs).
+**What remains after a deletion.** On the server, only the ledger row: the account's random user id and the deletion time, for a
+year. The account's data stays in the encrypted backups made before the deletion until they rotate out: weekly dumps are kept 8
+weeks and monthly dumps 3 months, so a deleted account is gone from every backup at most about three months (and up to a week
+more, as dumps are weekly) after it was deleted.
+
+A restore from a backup made before a deletion brings that account back, so every real restore ends by deleting the ledger's
+accounts again (`scripts/supabase-deleted-ledger.sh`, "Restoring for real", step 5). **The gap:** the ledger is only as complete
+as the copy you take it from. Taken from the old project, it has every deletion. If the old project is gone, the ledger comes from
+the newest dump and misses the accounts deleted between that dump and the loss (at most a week). Those accounts come back, and
+nothing on the server says they were deleted: delete them again from what you know (deletion requests to the contact address;
+`delete-account: deleted <id>` lines in the Edge Function logs, which Supabase keeps only about a day on the free plan), and
+otherwise they stay until their owners delete them again.
 
 ## Backups
 
@@ -230,7 +247,8 @@ scripts/supabase-restore-test.sh "$(ls -1d /tmp/lekon-backups/weekly/* | sort | 
 hdiutil detach /tmp/lekon-backups
 ```
 
-It starts its own stack (project `lekon-restore`, ports 545xx; the development stack is untouched), checks the checksums,
+Add `--ledger <file>` (from `scripts/supabase-deleted-ledger.sh`) to also delete the ledger's accounts and check none remain. It
+starts its own stack (project `lekon-restore`, ports 545xx; the development stack is untouched), checks the checksums,
 restores the dump as Supabase's guide does, applies `supabase/restore/after-restore.sql`, compares every table's row count
 with the manifest, runs the whole pgTAP suite (isolation included) against the restored database, and removes the stack and
 its data. `supabase/tests/restore_check.sh` runs the same on a dump of the local stack, so the scripts stay tested.
@@ -238,8 +256,8 @@ its data. `supabase/tests/restore_check.sh` runs the same on a dump of the local
 ## Restoring for real
 
 A dump does not carry what lives outside the dumped schemas: `supabase/restore/after-restore.sql` puts it back (the
-new-account and account-deletion triggers on `auth.users`, the Realtime publication's no-deletes setting, the database's `extra_float_digits`, the
-purge job, the hook's grants). Restoring into a **new** project:
+new-account and account-deletion triggers on `auth.users`, both daily purges, the Realtime publication's no-deletes setting, the database's `extra_float_digits`, the
+hook's grants). Restoring into a **new** project:
 
 1. Create it as in "Setting up the hosted project", steps 1 and 2, but do not push the migrations: the dump holds the schema.
 2. Restore, with the new project's session pooler address and its password in `PGPASSWORD`:
@@ -255,7 +273,19 @@ purge job, the hook's grants). Restoring into a **new** project:
 3. Mark every migration as applied, so later `supabase db push` runs only new ones:
    `supabase migration repair --status applied <version> …` with each file name's number in `supabase/migrations`.
 4. Steps 4 to 14 of the setup. A new project has a new URL: release a new version with the new release configuration.
-5. Delete again the accounts deleted since the dump was made (see "What remains after a deletion").
+5. Delete again every account in the deletion ledger. Take the ledger from the old project if it can still be reached, otherwise
+   from the dump you restored (or a newer one):
+
+   ```sh
+   PGPASSWORD=<old password> scripts/supabase-deleted-ledger.sh export --db-url "postgresql://postgres.<old ref>@<pooler host>:5432/postgres" > ledger.csv
+   # or, when the old project is gone:
+   scripts/supabase-deleted-ledger.sh from-dump <newest dump folder> > ledger.csv
+   PGPASSWORD=<new password> scripts/supabase-deleted-ledger.sh apply --db-url "postgresql://postgres.<new ref>@<pooler host>:5432/postgres" ledger.csv
+   ```
+
+   `apply` prints how many accounts it deleted again and must end with "Accounts of the ledger still present: 0." Keep
+   `ledger.csv` with the backups (it holds ids and times only). See "What remains after a deletion" for the gap when the ledger
+   comes from a dump.
 
 ## Follow-ups
 

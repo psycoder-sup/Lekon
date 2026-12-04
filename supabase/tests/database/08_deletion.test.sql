@@ -28,7 +28,7 @@ end
 $$;
 grant execute on function pg_temp.fill(text) to authenticated;
 
--- Rows of `uid` in every ordinary table of the schemas the account's data can live in (public, private, auth), found through any column
+-- Rows of `uid` in every ordinary table (but the deletion ledger, which keeps only the id and the time on purpose) of the schemas the account's data can live in (public, private, auth), found through any column
 -- named user_id, plus auth.users itself. Returns the tables that still hold any.
 create function pg_temp.remaining(uid uuid) returns text[] language plpgsql as $$
 declare
@@ -40,6 +40,8 @@ begin
     select c.table_schema, c.table_name from information_schema.columns c
     join pg_class k on k.relname = c.table_name join pg_namespace s on s.oid = k.relnamespace and s.nspname = c.table_schema
     where c.column_name = 'user_id' and c.table_schema in ('public', 'private', 'auth') and k.relkind in ('r', 'p')
+      -- The deletion ledger keeps the id and the time on purpose (10_auth_history.test.sql).
+      and (c.table_schema, c.table_name) <> ('private', 'deleted_accounts')
   loop
     execute format('select count(*) from %I.%I where user_id::text = %L', t.table_schema, t.table_name, uid::text) into n;
     if n > 0 then left_over := left_over || format('%s.%s (%s)', t.table_schema, t.table_name, n); end if;
@@ -55,6 +57,7 @@ create function pg_temp.uncascaded() returns text[] language sql as $$
   from information_schema.columns c
   join pg_class k on k.relname = c.table_name join pg_namespace s on s.oid = k.relnamespace and s.nspname = c.table_schema
   where c.column_name = 'user_id' and c.table_schema in ('public', 'private') and k.relkind in ('r', 'p')
+    and (c.table_schema, c.table_name) <> ('private', 'deleted_accounts')
     and not exists (
       select 1 from pg_constraint f
       join pg_attribute a on a.attrelid = f.conrelid and a.attnum = any (f.conkey) and a.attname = 'user_id'
