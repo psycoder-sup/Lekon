@@ -81,7 +81,7 @@ select is((select count(*)::int from jsonb_array_elements(public.sync_pull(0, 10
 -- anon can do nothing.
 select tests.act_as_anon();
 select isnt(tests.refusal('select count(*) from public.tasks'), 'ok', 'anon cannot read tasks');
-select isnt(tests.refusal('select count(*) from public.sync_heads'), 'ok', 'anon cannot read sync heads');
+select is((select count(*)::int from public.sync_heads), 0, 'anon reads no sync head (it may select, for Realtime, but no policy shows it a row)');
 select isnt(tests.refusal('select public.sync_pull(0, 10)'), 'ok', 'anon cannot pull');
 select isnt(tests.refusal('select tests.push(''[]'')'), 'ok', 'anon cannot push');
 

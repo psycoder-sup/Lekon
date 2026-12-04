@@ -40,6 +40,7 @@ struct SyncStatusDisplay: Equatable {
             let at = time(until)
             switch reason {
             case .busy: display.detail = "The sync server is busy with your other devices. Lekon tries again at \(at)."
+            case .localChanges: display.detail = "Lekon is busy saving changes on this Mac, so it applies your account's changes a little later, at \(at)."
             case .rateLimited:
                 display.tone = .warning
                 display.detail = "Lekon sent a lot in a short time, so the sync server asked it to wait. It tries again at \(at)."

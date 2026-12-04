@@ -6,11 +6,12 @@ import LekonCore
 import LekonSync
 import LekonSyncEngine
 
-/// The sync loop in the app (docs/design/sync.md, phase 5). Starts once an account is signed in and the file belongs to it, after first sign-in has
-/// asked what it must (§5); stops at sign-out. Each pass runs in `SyncEngine`, off the main actor. Passes run at launch, every `pollInterval`
-/// (Realtime pokes come in phase 6), shortly after a local change from any process (the MCP helper included), on wake, and on Sync Now. A lapsed
-/// account stops polling and syncs only when asked (§9); a lasting apply error waits for Sync Now. Nothing here runs while the build is
-/// unconfigured or nobody is signed in.
+/// The sync loop in the app (docs/design/sync.md, phases 5 and 6). Starts once an account is signed in and the file belongs to it, after first
+/// sign-in has asked what it must (§5); stops at sign-out. Each pass runs in `SyncEngine`, off the main actor. Passes run at launch, on a Realtime
+/// poke (another device of the account pushed), on a timer as the fallback (every `realtimePollInterval` while the poke is subscribed, every
+/// `pollInterval` while it is not), shortly after a local change from any process (the MCP helper included), on wake, and on Sync Now. A lapsed
+/// account stops the poke and polling and syncs only when asked (§9); a lasting apply error waits for Sync Now. Nothing here runs while the build
+/// is unconfigured or nobody is signed in.
 @MainActor
 final class SyncController: ObservableObject {
     /// First sign-in's questions (§5), shown in Settings → Account.
@@ -41,6 +42,18 @@ final class SyncController: ObservableObject {
     private let replica: @MainActor () throws -> SyncReplica
     private let makeService: (AccountConfiguration, AccountSession) -> SyncService
     private let pollInterval: TimeInterval
+    private let realtimePollInterval: TimeInterval
+    private let makePoke: PokeFactory?
+    /// Random delay before a poked pass, in seconds. An account's devices are poked by the same change at the same moment, and the server answers
+    /// `busy` to an account's concurrent calls, so each device waits a different moment.
+    private let pokeJitter: ClosedRange<TimeInterval>
+    private var pokeSource: PokeSource?
+    private(set) var realtimeSubscribed = false
+    private var pokeDelay: Task<Void, Never>?
+    /// The poke's start, so a stop waits for it: otherwise a stop right after a start could run first and leave the poke running.
+    private var pokeStart: Task<Void, Never>?
+    /// Counts poke sources; callbacks of an older one (stopped, or replaced after a sign-in) are dropped.
+    private var pokeGeneration = 0
     private var engine: SyncEngine?
     private var service: SyncService?
     private var user: AccountUser?
@@ -68,23 +81,44 @@ final class SyncController: ObservableObject {
     /// A device not seen for this long does not keep Suggestions to itself (§5).
     static let deviceHorizon: TimeInterval = 30 * 24 * 60 * 60
 
+    /// Starts the Realtime poke for a signed-in account: `onState` and `onPoke` may be called from any thread.
+    typealias PokeFactory = (AccountConfiguration, AccountSession, AccountUser,
+                             _ onState: @escaping @Sendable (RealtimePoke.State) -> Void,
+                             _ onPoke: @escaping @Sendable (RealtimePoke.Change) -> Void) -> PokeSource
+
     init(configuration: AccountConfiguration?, session: AccountSession, replica: @escaping @MainActor () throws -> SyncReplica,
          service: @escaping (AccountConfiguration, AccountSession) -> SyncService = { SupabaseSyncService(configuration: $0, session: $1) },
-         pollInterval: TimeInterval = SyncController.defaultPollInterval, defaults: UserDefaults = InstanceScope.current.defaults) {
+         poke: PokeFactory? = nil,
+         pollInterval: TimeInterval = SyncController.defaultPollInterval, realtimePollInterval: TimeInterval = SyncController.defaultRealtimePollInterval,
+         pokeJitter: ClosedRange<TimeInterval> = 0.5...3, defaults: UserDefaults = InstanceScope.current.defaults) {
         self.configuration = configuration
         self.session = session
         self.replica = replica
         self.makeService = service
+        self.makePoke = poke
         self.pollInterval = pollInterval
+        self.realtimePollInterval = max(pollInterval, realtimePollInterval)
+        self.pokeJitter = pokeJitter
         self.defaults = defaults
     }
 
-    /// Five minutes while the app runs. A debug build may set `LEKON_SYNC_POLL_SECONDS` (at least 5) for development against the local stack.
-    static var defaultPollInterval: TimeInterval {
+    /// The real poke: Realtime on the account's own `sync_heads` row, with the session's token.
+    static let realtimePoke: PokeFactory = { configuration, session, user, onState, onPoke in
+        RealtimePoke(configuration: configuration, userId: user.id, token: { try await session.validSession().accessToken }, onState: onState, onPoke: onPoke)
+    }
+
+    /// The fallback while Realtime is not subscribed: five minutes. A debug build may set `LEKON_SYNC_POLL_SECONDS` (at least 5) for development
+    /// against the local stack, which sets both intervals.
+    static var defaultPollInterval: TimeInterval { debugPollInterval ?? 5 * 60 }
+
+    /// The fallback while Realtime pokes arrive: fifteen minutes (sync.md §6).
+    static var defaultRealtimePollInterval: TimeInterval { debugPollInterval ?? 15 * 60 }
+
+    private static var debugPollInterval: TimeInterval? {
         #if DEBUG
         if let text = ProcessInfo.processInfo.environment["LEKON_SYNC_POLL_SECONDS"], let seconds = TimeInterval(text), seconds >= 5 { return seconds }
         #endif
-        return 5 * 60
+        return nil
     }
 
     var isRunning: Bool { loop != nil }
@@ -161,6 +195,71 @@ final class SyncController: ObservableObject {
         loop = Task { [weak self] in await self?.run(engine) }
         watchLocalChanges(replica)
         observeSystem()
+        startPoke()
+    }
+
+    // MARK: Realtime poke (phase 6)
+
+    private func startPoke() {
+        guard pokeSource == nil, loop != nil, let configuration, let user, let makePoke else { return }
+        pokeGeneration += 1
+        let generation = pokeGeneration
+        let source = makePoke(configuration, session, user, { [weak self] state in
+            Task { @MainActor in
+                guard let self, self.pokeGeneration == generation else { return }
+                self.pokeState(state)
+            }
+        }, { [weak self] change in
+            Task { @MainActor in
+                guard let self, self.pokeGeneration == generation else { return }
+                self.poked(change)
+            }
+        })
+        pokeSource = source
+        let previous = pokeStart
+        pokeStart = Task {
+            await previous?.value
+            await source.start()
+        }
+    }
+
+    private func stopPoke() async {
+        pokeDelay?.cancel()
+        pokeDelay = nil
+        realtimeSubscribed = false
+        guard let source = pokeSource else { return }
+        pokeSource = nil
+        pokeGeneration += 1
+        // A start still in flight finishes first, so this stop is the last word.
+        await pokeStart?.value
+        await source.stop()
+    }
+
+    private func pokeState(_ state: RealtimePoke.State) {
+        guard pokeSource != nil else { return }
+        let was = realtimeSubscribed
+        realtimeSubscribed = state == .subscribed
+        // Changes made before the subscription are not delivered: catch up once on every (re)subscription.
+        if realtimeSubscribed, !was { schedulePokedPass() }
+    }
+
+    /// Another device of this account pushed (or this one did: its own change is ignored once this Mac's cursor has passed it).
+    private func poked(_ change: RealtimePoke.Change) {
+        guard pokeSource != nil else { return }
+        if let account = change.account, account != user?.id { return }
+        if let seq = change.lastSeq, let cursor = try? replica().pullCursor(), seq <= cursor { return }
+        schedulePokedPass()
+    }
+
+    private func schedulePokedPass() {
+        guard pokeDelay == nil else { return }
+        let delay = TimeInterval.random(in: pokeJitter)
+        pokeDelay = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            guard !Task.isCancelled, let self else { return }
+            self.pokeDelay = nil
+            self.poke()
+        }
     }
 
     private func run(_ engine: SyncEngine) async {
@@ -171,20 +270,23 @@ final class SyncController: ObservableObject {
             let report = await engine.sync(manual: manual || first)
             first = false
             guard !Task.isCancelled else { return }
-            status = report.status
+            let settled = await settle(report)
+            status = settled.status
             lastPending = report.status.pending
             if report.changed > 0 { didChangeStore?() }
             if report.status.phase == .signedOut {
-                // The engine says the session is over. Trust it only when the stored session agrees; otherwise wait and retry, never restart at once.
-                if case .signedIn? = try? await session.state() {
-                    notBefore = Date().addingTimeInterval(60)
-                    await waitForNextPass(delay: 60)
+                // The engine says the session is over. Trust it only when the stored session agrees; otherwise this Mac is still signed in (for
+                // example a sign-in replaced the session mid-pass): `settle` shows waiting, and the loop retries in a minute, never at once.
+                if !settled.sessionOver {
+                    notBefore = Date().addingTimeInterval(Self.disagreementRetry)
+                    await waitForNextPass(delay: Self.disagreementRetry)
                     continue
                 }
                 // Not `stop()`, which waits for this very task.
                 loop = nil
                 watcher?.cancel()
                 watcher = nil
+                await stopPoke()
                 self.engine = nil
                 user = nil
                 await didEndSession?()
@@ -192,8 +294,11 @@ final class SyncController: ObservableObject {
             }
             await checkDevices()
             let lapsed = await engine.isLapsed
+            // A lapsed device stops Realtime (§9); it comes back with the next pass that is not refused.
+            if lapsed { await stopPoke() } else { startPoke() }
             let stuck: Bool = if case .stuck = report.status.phase { true } else { false }
-            let delay: TimeInterval? = stuck ? nil : (report.retryAfter ?? pollInterval)
+            let fallback = realtimeSubscribed ? realtimePollInterval : pollInterval
+            let delay: TimeInterval? = stuck ? nil : (report.retryAfter ?? fallback)
             // A lapsed account's pushes are refused anyway: local edits do not start a pass, and pulls keep their schedule (§9).
             notBefore = lapsed ? Date().addingTimeInterval(delay ?? pollInterval) : report.retryAfter.map { Date().addingTimeInterval($0) }
             await waitForNextPass(delay: delay)
@@ -228,13 +333,33 @@ final class SyncController: ObservableObject {
         poke(force: true)
     }
 
+    /// How long the loop waits when the engine says the session is over but the Keychain still holds one.
+    static let disagreementRetry: TimeInterval = 60
+
+    /// The status to show for a pass. The engine may say the session is over while the Keychain still holds one (a sign-in replaced it
+    /// mid-pass): this Mac is still signed in, so it shows waiting, never "Signed out", not even for a moment. `sessionOver` is true only when
+    /// the stored session is really gone.
+    private func settle(_ report: SyncEngine.Report) async -> (status: SyncStatus, sessionOver: Bool) {
+        var shown = report.status
+        guard shown.phase == .signedOut else { return (shown, false) }
+        if case .signedIn? = try? await session.state() {
+            shown.phase = .waiting(until: Date().addingTimeInterval(Self.disagreementRetry),
+                                   reason: .serverError("The sync server did not accept this Mac's sign-in."))
+            return (shown, false)
+        }
+        return (shown, true)
+    }
+
     /// One pass now, and its status, for the e2e bridge: waits until the pass has run.
     func syncNowAndWait() async -> SyncStatus? {
         guard let engine else { return status }
         manualRequested = false
         let report = await engine.sync(manual: true)
-        status = report.status
+        let settled = await settle(report)
+        status = settled.status
         if report.changed > 0 { didChangeStore?() }
+        // The loop ends a session that is really over (and tells Settings); wake it now rather than at its next timer.
+        if settled.sessionOver { poke(force: true); return status }
         await checkDevices(force: true)
         return status
     }
@@ -274,6 +399,7 @@ final class SyncController: ObservableObject {
         wake = nil
         for (center, token) in observers { center.removeObserver(token) }
         observers = []
+        await stopPoke()
         if let engine { _ = await engine.currentStatus }
         await running?.value
         engine = nil
@@ -288,6 +414,17 @@ final class SyncController: ObservableObject {
         user = nil
         service = nil
         backup = nil
+    }
+
+    /// The account was deleted on the server, with its devices: stop and forget it, without any call.
+    func accountDeleted() async {
+        await stop()
+        status = nil
+        setup = .none
+        user = nil
+        service = nil
+        backup = nil
+        defaults.removeObject(forKey: Self.claimKey)
     }
 
     // MARK: Suggestions on one Mac (§5)
@@ -349,3 +486,11 @@ final class SyncController: ObservableObject {
         }
     }
 }
+
+/// What the controller needs of the Realtime poke; `RealtimePoke` is the real one, tests use their own.
+protocol PokeSource: Sendable {
+    func start() async
+    func stop() async
+}
+
+extension RealtimePoke: PokeSource {}

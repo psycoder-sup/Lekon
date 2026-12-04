@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Runs the sync server tests against the LOCAL Supabase stack (Docker): pgTAP in supabase/tests/database/ and the API checks in
-# supabase/tests/api_check.py. Never points at a hosted project, and needs no key or password: it reads the local stack's
+# Runs the sync server tests against the LOCAL Supabase stack (Docker): pgTAP in supabase/tests/database/, the delete-account Edge
+# Function's unit tests (Deno), and the API checks in supabase/tests/api_check.py, which call that function through the local stack. Never points at a hosted project, and needs no key or password: it reads the local stack's
 # throwaway keys from `supabase status` at run time.
 #
 #   supabase/tests/run.sh            # start the stack if needed, reset the local database, run everything
 #
-# Needs Docker running, the Supabase CLI, and python3. `supabase db reset` wipes the LOCAL database only.
+# Needs Docker running, the Supabase CLI, python3 and deno. `supabase db reset` wipes the LOCAL database only.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -31,6 +31,7 @@ psql_local < supabase/tests/helpers.sql
 } | psql_local
 
 supabase test db --local supabase/tests/database
+deno test --no-prompt --quiet supabase/functions/
 
 # The API checks also prove the guard and isolation through GraphQL, so pg_graphql is turned on in the local database
 # (the hosted project keeps it off; supabase/README.md).
@@ -43,5 +44,20 @@ for _ in $(seq 1 60); do
   curl -sf -o /dev/null -H "apikey: $ANON_KEY" "$API_URL/auth/v1/health" && break
   sleep 1
 done
+# The Edge Functions of this checkout. A stack started before supabase/functions/ existed, or from another checkout, may not serve them, so
+# serve them here for the length of the run.
+serve_log="$(mktemp -t lekon-functions)"
+serve_pid=""
+# The CLI starts its own binary under a node wrapper: stop the child first, or it outlives the run.
+stop_serving() { [ -z "$serve_pid" ] || { pkill -TERM -P "$serve_pid" 2>/dev/null; kill "$serve_pid" 2>/dev/null; } || true; rm -f "$serve_log"; }
+trap stop_serving EXIT
+function_status() { curl -s -o /dev/null -w '%{http_code}' -X POST -H "apikey: $ANON_KEY" "$API_URL/functions/v1/delete-account"; }
+if [ "$(function_status)" != 401 ]; then
+  supabase functions serve >"$serve_log" 2>&1 &
+  serve_pid=$!
+  for _ in $(seq 1 60); do [ "$(function_status)" = 401 ] && break; sleep 1; done
+  [ "$(function_status)" = 401 ] || { cat "$serve_log" >&2; echo "the delete-account function did not start" >&2; exit 1; }
+fi
 LEKON_API_URL="$API_URL" LEKON_ANON_KEY="$ANON_KEY" LEKON_DB_CONTAINER="$db_container" python3 supabase/tests/api_check.py
+supabase/tests/ledger_check.sh
 echo "All sync server tests passed."

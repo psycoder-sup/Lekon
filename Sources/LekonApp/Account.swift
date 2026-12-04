@@ -48,7 +48,8 @@ final class AccountModel: ObservableObject {
         } ?? MemorySessionStore()
         let session = AccountSession(configuration: configuration, store: sessions)
         let replica: @MainActor () throws -> SyncReplica = { SyncReplica(store: try store()) }
-        return AccountModel(session: session, replica: replica, sync: SyncController(configuration: configuration, session: session, replica: replica))
+        return AccountModel(session: session, replica: replica, sync: SyncController(configuration: configuration, session: session, replica: replica,
+                                                                                         poke: SyncController.realtimePoke))
     }
 
     private static func keychainInstance(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
@@ -155,6 +156,37 @@ final class AccountModel: ObservableObject {
                     + (detached ? "It kept them here as a local copy that no longer belongs to the account, as Keep a Copy does." : "They are still here.")
             }
         }
+    }
+
+    /// Settings → Account → Delete Account (sync.md §4, phase 6): after the confirmation, the password and the CAPTCHA, the account and every row
+    /// of it are deleted on the server; the tasks on this Mac stay as a detached local copy. On failure nothing changed and sync carries on.
+    @discardableResult
+    func deleteAccount(password: String, captchaToken: String?) async -> Bool {
+        busy = true
+        error = nil
+        status = nil
+        defer { busy = false }
+        // No pass may run against an account that is about to be gone; the loop starts again if the deletion fails.
+        await sync?.stop()
+        do {
+            try await session.deleteAccount(password: password, captchaToken: captchaToken)
+        } catch {
+            show(error)
+            if let current = try? await session.state() { state = current }
+            await startSync()
+            return false
+        }
+        await sync?.accountDeleted()
+        state = (try? await session.state()) ?? .signedOut
+        removalOffered = false
+        do {
+            let replica = try self.replica()
+            try await Task.detached { try replica.detach() }.value
+            status = AccountText.deleted
+        } catch {
+            self.error = "Your account is deleted, but Lekon could not detach the tasks on this Mac from it: \(error.localizedDescription) They are still here."
+        }
+        return true
     }
 
     /// First sign-in's "Cancel" for a file of another account (sync.md §5): sign out and leave the file as it is, still that account's.

@@ -94,4 +94,11 @@ public enum AccountText {
         "Lekon does not check that this email address is yours yet; it is your sign-in name.",
     ]
     public static let acceptNotice = "I have read this notice and accept the terms."
+
+    /// Settings → Account → Delete Account (sync.md §4, "Account deletion").
+    public static let deleteSummary = "Deleting your account removes it and everything in it from the sync server. The tasks on this Mac stay here."
+    public static let deleteDetail = "Lekon deletes your account and every task, project and context in it from the sync server. Your other devices are signed out and keep their own copies. The tasks on this Mac stay here as a local copy that no longer belongs to any account. Copies in the weekly backups are gone within three months. Enter your password to confirm."
+    public static let deleteQuestion = "Delete your Lekon account?"
+    public static let deleteWarning = "This cannot be undone. Your account and everything in it are deleted from the sync server. Your tasks stay on this Mac."
+    public static let deleted = "Your account is deleted from the sync server. Your tasks stay on this Mac, which works on its own."
 }

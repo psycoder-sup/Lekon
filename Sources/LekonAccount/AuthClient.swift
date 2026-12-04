@@ -128,6 +128,33 @@ public struct AuthClient: Sendable {
         _ = try await send("user", method: "PUT", body: ["password": password], bearer: accessToken)
     }
 
+    /// Deletes the account behind `accessToken` through the `delete-account` Edge Function (sync.md §4, "Account deletion"). The token must come
+    /// from a password sign-in made in the last five minutes; the function checks it with Supabase Auth and deletes the user with the service role,
+    /// which cascades to every row of the account.
+    public func deleteAccount(accessToken: String) async throws {
+        var request = URLRequest(url: configuration.projectURL.appendingPathComponent("functions/v1/delete-account"), timeoutInterval: 60)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(configuration.publishableKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.httpBody = Data("{}".utf8)
+        request.httpShouldHandleCookies = false
+        let data: Data, response: URLResponse
+        do { (data, response) = try await http.data(for: request) } catch let error as URLError {
+            throw AccountError.network(error.localizedDescription)
+        }
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw AccountError.network("no HTTP response") }
+        guard !(200..<300).contains(status) else { return }
+        let code = (((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? [String: Any])?["code"] as? String
+        switch (status, code) {
+        case (429, _): throw AccountError.rateLimited
+        case (_, "reauthentication_needed"): throw AccountError.server(status: status, code: code, message: "Lekon could not confirm your password. Try again.")
+        case (540, _): throw AccountError.server(status: status, code: code, message: "The sync server is asleep, so your account cannot be deleted right now. Try again later.")
+        default: throw AccountError.server(status: status, code: code, message: "The sync server could not delete your account (\(code ?? String(status))). Nothing was deleted. Try again later.")
+        }
+    }
+
     /// Revokes this session only (`scope=local`); other devices stay signed in.
     public func signOut(accessToken: String) async throws {
         _ = try await send("logout", query: [URLQueryItem(name: "scope", value: "local")], body: [:], bearer: accessToken)

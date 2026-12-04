@@ -93,6 +93,37 @@ private func model(configuration: AccountConfiguration? = remote, stored: AuthSe
         #expect(http.requests.map(\.url.path) == ["/auth/v1/logout"])
     }
 
+    @Test func deleteAccountDeletesItOnTheServerAndKeepsADetachedCopy() async throws {
+        let http = StubHTTP { request in
+            request.url.path.hasSuffix("/token") ? AuthReply.session(id: me.id) : (200, Data(#"{"deleted":true}"#.utf8))
+        }
+        let store = try tempStore()
+        try store.syncWriteAccount(me.id)
+        let (account, sessions) = try model(stored: session, http: http, store: store)
+        await account.load()
+        #expect(await account.deleteAccount(password: "correct horse 42", captchaToken: "t"))
+        #expect(http.requests.map(\.url.path) == ["/auth/v1/token", "/functions/v1/delete-account"])
+        #expect(account.state == .signedOut)
+        #expect(try sessions.load() == nil)
+        #expect(try SyncReplica(store: store).accountId() == nil, "the tasks here belong to no account any more")
+        #expect(try store.list().items.map(\.title) == ["Call the bank"])
+        #expect(account.status == AccountText.deleted && account.error == nil)
+    }
+
+    @Test func aWrongPasswordDeletesNothing() async throws {
+        let http = StubHTTP { _ in AuthReply.error(400, code: "invalid_credentials") }
+        let store = try tempStore()
+        try store.syncWriteAccount(me.id)
+        let (account, sessions) = try model(stored: session, http: http, store: store)
+        await account.load()
+        #expect(!(await account.deleteAccount(password: "wrong password 1", captchaToken: "t")))
+        #expect(account.error == AccountError.invalidCredentials.message)
+        #expect(account.state == .signedIn(me))
+        #expect(try sessions.load() == session)
+        #expect(try SyncReplica(store: store).accountId() == me.id)
+        #expect(!http.requests.contains { $0.url.path.contains("functions") })
+    }
+
     @Test func removeIsNeitherOfferedNorDoneForTasksNotInTheAccount() async throws {
         let http = StubHTTP { _ in (204, Data()) }
         // Never signed in to sync (phase 4 never sets account_id), then in an account with an edit not yet pushed.
@@ -190,6 +221,9 @@ extension LekonStore {
         let (afterSignOut, _) = try model(http: http)
         await afterSignOut.load()
         afterSignOut.status = "Signed out. Your tasks stay on this Mac."
+        let (deleted, _) = try model(http: http)
+        await deleted.load()
+        deleted.status = AccountText.deleted
         var shots: [(String, AnyView, CGSize)] = [
             ("1-unavailable", AnyView(AccountSettingsView(model: unconfigured)), CGSize(width: 520, height: 300)),
             ("2-sign-in", AnyView(AccountSettingsView(model: signedOut, email: "me@example.com")), CGSize(width: 520, height: 760)),
@@ -198,6 +232,8 @@ extension LekonStore {
             ("5-signed-in", AnyView(AccountSettingsView(model: signedIn)), CGSize(width: 520, height: 820)),
             ("6-new-password", AnyView(AccountSettingsView(model: signedIn, settingPassword: true)), CGSize(width: 520, height: 900)),
             ("7-signed-out-kept", AnyView(AccountSettingsView(model: afterSignOut)), CGSize(width: 520, height: 780)),
+            ("9-delete-account", AnyView(AccountSettingsView(model: signedIn, deletingAccount: true, deletePassword: "secret")), CGSize(width: 520, height: 1000)),
+            ("9b-account-deleted", AnyView(AccountSettingsView(model: deleted)), CGSize(width: 520, height: 780)),
             ("8-turnstile-failed", AnyView(TurnstileSheet(purpose: "create your account", completion: { _ in }, failure: .unavailable)), CGSize(width: 380, height: 280)),
         ]
         // Phase 5: the sync states, each on a signed-in model whose loop is stopped, so nothing changes while it renders.
@@ -210,6 +246,7 @@ extension LekonStore {
             ("12-sync-offline", SyncStatus(phase: .offline, lastSynced: now.addingTimeInterval(-3600), pending: 2), .none, nil),
             ("13-sync-server-asleep", SyncStatus(phase: .serverAsleep, lastSynced: now.addingTimeInterval(-86400), pending: 1), .none, nil),
             ("14-sync-busy", SyncStatus(phase: .waiting(until: now.addingTimeInterval(8), reason: .busy), lastSynced: now, pending: 1), .none, nil),
+            ("15b-sync-local-changes", SyncStatus(phase: .waiting(until: now.addingTimeInterval(8), reason: .localChanges), lastSynced: now, pending: 1), .none, nil),
             ("15-sync-rate-limited", SyncStatus(phase: .waiting(until: now.addingTimeInterval(40), reason: .rateLimited), lastSynced: now, pending: 12), .none, nil),
             ("16-sync-paused-beta-ended", SyncStatus(phase: .notEntitled(betaEnded: true), lastSynced: now, pending: 4), .none, nil),
             ("17-sync-paused-subscription", SyncStatus(phase: .notEntitled(betaEnded: false), lastSynced: now, pending: 4), .none, nil),

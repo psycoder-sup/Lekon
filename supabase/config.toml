@@ -386,6 +386,11 @@ deno_version = 2
 # [edge_runtime.secrets]
 # secret_key = "env(SECRET_VALUE)"
 
+# Settings → Account → Delete Account (supabase/functions/delete-account). The function checks the caller's token with Supabase Auth itself,
+# so the gateway's own JWT check, which cannot read Supabase's newer signing keys, stays off. Deploy with --no-verify-jwt to match.
+[functions.delete-account]
+verify_jwt = false
+
 [analytics]
 enabled = true
 port = 54427

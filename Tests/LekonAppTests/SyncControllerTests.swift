@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import AppKit
 import SwiftUI
 import Testing
@@ -20,6 +21,7 @@ private actor Server: SyncService {
     var offline = false
     var pushError: SyncTransportError?
     var pushCalls = 0
+    var pullCalls = 0
     var refuseNotEntitled = false
 
     func set(_ change: @Sendable (isolated Server) -> Void) { change(self) }
@@ -38,6 +40,7 @@ private actor Server: SyncService {
         return PushAnswer(accepted: 1, lastSeq: seq, serverTime: Date())
     }
     func pull(after cursor: Int64, maxRows: Int) async throws -> PullAnswer {
+        pullCalls += 1
         if offline { throw SyncTransportError.offline("offline") }
         let newer = rows.values.filter { $0.seq > cursor }.sorted { $0.seq < $1.seq }.map { PulledRow(row: $0.row, serverSeq: $0.seq) }
         let page = Array(newer.prefix(maxRows))
@@ -60,11 +63,43 @@ private func tempStore(_ titles: [String] = []) throws -> LekonStore {
     return store
 }
 
+/// The Realtime poke as the test drives it: whether it runs, and the callbacks the controller gave it.
+private final class FakePoke: PokeSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = false
+    private var starts = 0
+    var onState: (@Sendable (RealtimePoke.State) -> Void)?
+    var onPoke: (@Sendable (RealtimePoke.Change) -> Void)?
+    func start() async { lock.withLock { running = true; starts += 1 } }
+    func stop() async { lock.withLock { running = false } }
+    var isRunning: Bool { lock.withLock { running } }
+    var startCount: Int { lock.withLock { starts } }
+
+    var factory: SyncController.PokeFactory {
+        { _, _, _, onState, onPoke in
+            self.onState = onState
+            self.onPoke = onPoke
+            return self
+        }
+    }
+}
+
 @MainActor
-private func controller(_ store: LekonStore, server: Server) -> SyncController {
+private func controller(_ store: LekonStore, server: Server, poke: FakePoke? = nil) -> SyncController {
     let defaults = UserDefaults(suiteName: "lekon-sync-tests-\(UUID().uuidString)")!
     let session = AccountSession(configuration: remote, store: MemorySessionStore(stored))
-    return SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, pollInterval: 3600, defaults: defaults)
+    return SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, poke: poke?.factory,
+                          pollInterval: 3600, pokeJitter: 0...0, defaults: defaults)
+}
+
+@MainActor
+private func eventually(_ seconds: TimeInterval = 5, _ condition: () async throws -> Bool) async rethrows -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        if try await condition() { return true }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    }
+    return try await condition()
 }
 
 @MainActor
@@ -183,6 +218,8 @@ private func controller(_ store: LekonStore, server: Server) -> SyncController {
             let calls = await server.pushCalls
             #expect(calls <= 2, "\(error): \(calls) push calls in a second")
             #expect(account.state == .signedIn(me))
+            // Still signed in, so Settings never says "Signed out" while it waits.
+            if case .waiting(_, .serverError) = sync.status?.phase {} else { Issue.record("\(error): \(String(describing: sync.status?.phase))") }
             await sync.signingOut()
         }
     }
@@ -195,8 +232,7 @@ private func controller(_ store: LekonStore, server: Server) -> SyncController {
         await server.set { $0.refuseNotEntitled = true }
         let sync = controller(store, server: server)
         await sync.signedIn(me)
-        try await Task.sleep(nanoseconds: 500_000_000)
-        #expect(sync.status?.phase == .notEntitled(betaEnded: true))
+        #expect(await eventually { sync.status?.phase == .notEntitled(betaEnded: true) })
         let calls = await server.pushCalls
         _ = try store.capture(Capture(title: "After"))
         try await Task.sleep(nanoseconds: 3_000_000_000)
@@ -204,9 +240,97 @@ private func controller(_ store: LekonStore, server: Server) -> SyncController {
         await sync.signingOut()
     }
 
+    @Test func aPokeFromAnotherDevicePullsSoonAndOwnChangesAreIgnored() async throws {
+        let server = Server(), store = try tempStore(), poke = FakePoke()
+        let sync = controller(store, server: server, poke: poke)
+        await sync.signedIn(me)
+        #expect(await eventually { poke.isRunning && poke.startCount == 1 })
+        #expect(await eventually { sync.status?.phase == .upToDate })
+
+        // Another Mac of the account pushes a task; the server pokes this one.
+        let other = try tempStore(["From the other Mac"])
+        let otherReplica = SyncReplica(store: other)
+        try otherReplica.adopt(account: me.id, as: .merge)
+        let body = try SyncBatches.calls(otherReplica.outgoing().map { SyncBatches.Item(row: $0.row, activeContext: $0.isActiveContext) }, limits: .server)[0].body
+        let answer = try await server.push(body)
+        let pullsBefore = await server.pullCalls
+        poke.onPoke?(RealtimePoke.Change(account: me.id, lastSeq: answer.lastSeq))
+        #expect(try await eventually { try store.list(TaskQuery(limit: 10)).items.map(\.title) == ["From the other Mac"] })
+        #expect(await server.pullCalls > pullsBefore)
+
+        // A poke for a change this Mac already has (its own push, or one it pulled) starts nothing.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let pulls = await server.pullCalls
+        poke.onPoke?(RealtimePoke.Change(account: me.id, lastSeq: answer.lastSeq))
+        poke.onPoke?(RealtimePoke.Change(account: "someone-else", lastSeq: 999))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(await server.pullCalls == pulls)
+
+        // Every (re)subscription catches up once.
+        poke.onState?(.subscribed)
+        #expect(await eventually { await server.pullCalls > pulls })
+        #expect(sync.realtimeSubscribed)
+        poke.onState?(.disconnected)
+        #expect(await eventually { !sync.realtimeSubscribed })
+
+        await sync.signingOut()
+        #expect(!poke.isRunning)
+    }
+
+    @Test func aLapsedAccountStopsThePoke() async throws {
+        let server = Server(), store = try tempStore(), poke = FakePoke()
+        try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = ? WHERE id = 1", arguments: [me.id]) }
+        _ = try store.capture(Capture(title: "Before"))
+        await server.set { $0.refuseNotEntitled = true }
+        let sync = controller(store, server: server, poke: poke)
+        await sync.signedIn(me)
+        #expect(await eventually { sync.status?.phase == .notEntitled(betaEnded: true) })
+        #expect(await eventually { !poke.isRunning })
+        await server.set { $0.refuseNotEntitled = false }
+        sync.syncNow()
+        #expect(await eventually { poke.isRunning })
+        await sync.signingOut()
+    }
+
+    @Test func aStopRightAfterAStartLeavesThePokeStopped() async throws {
+        for _ in 0..<20 {
+            let server = Server(), store = try tempStore(), poke = FakePoke()
+            try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = ? WHERE id = 1", arguments: [me.id]) }
+            let sync = controller(store, server: server, poke: poke)
+            await sync.signedIn(me)
+            await sync.signingOut()
+            try await Task.sleep(nanoseconds: 50_000_000)
+            #expect(!poke.isRunning, "the poke started after the sign-out stopped it")
+        }
+    }
+
+    /// The engine says the session ended, but the Keychain still holds one: Settings shows waiting, never "Signed out", whether the loop or
+    /// Sync Now ran the pass.
+    @Test func whenTheEngineAndTheKeychainDisagreeItShowsWaitingNeverSignedOut() async throws {
+        let server = Server(), store = try tempStore(["Pending"])
+        try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = ? WHERE id = 1", arguments: [me.id]) }
+        await server.set { $0.pushError = .sessionEnded }
+        let sync = controller(store, server: server)
+        var phases: [SyncStatus.Phase] = []
+        let watch = sync.$status.sink { if let phase = $0?.phase { phases.append(phase) } }
+        defer { watch.cancel() }
+        await sync.signedIn(me)
+        #expect(await eventually { if case .waiting(_, .serverError) = sync.status?.phase { true } else { false } })
+        let now = await sync.syncNowAndWait()
+        if case .waiting(_, .serverError(let message))? = now?.phase {
+            #expect(message == "The sync server did not accept this Mac's sign-in.")
+        } else {
+            Issue.record("Sync Now returned \(String(describing: now?.phase))")
+        }
+        #expect(sync.isRunning, "the loop keeps going while the Keychain holds a session")
+        #expect(!phases.contains(.signedOut), "published: \(phases)")
+        await sync.signingOut()
+    }
+
     @Test func everyStateHasPlainWords() {
         let phases: [SyncStatus.Phase] = [.starting, .syncing, .upToDate, .offline, .serverAsleep, .waiting(until: Date(), reason: .busy),
-                                          .waiting(until: Date(), reason: .rateLimited), .waiting(until: Date(), reason: .serverError("The server failed.")),
+                                          .waiting(until: Date(), reason: .rateLimited), .waiting(until: Date(), reason: .localChanges),
+                                          .waiting(until: Date(), reason: .serverError("The server failed.")),
                                           .notEntitled(betaEnded: true), .notEntitled(betaEnded: false), .databaseFull, .clockSkew(offset: 720), .stuck("Stuck."), .signedOut]
         for phase in phases {
             let display = SyncStatusDisplay.make(SyncStatus(phase: phase))
