@@ -12,8 +12,24 @@ supabase status >/dev/null 2>&1 || { echo "the local stack is not running: run s
 port=$(sed -n '/^\[db\]/,/^\[/s/^port = \([0-9]*\)/\1/p' supabase/config.toml | head -1)
 dest="$(mktemp -d -t lekon-dump)"
 trap 'rm -rf "$dest"' EXIT
+fail() { echo "restore_check.sh: $*" >&2; exit 1; }
+# Nine older dumps, so retention has something to remove.
+for week in 01 02 03 04 05 06 07 08 09; do mkdir -p "$dest/weekly/2020-01-${week}T000000Z"; done
+
+# A run that fails (nothing listens on port 1) leaves no dump behind: nothing that counts toward retention or looks newest.
+if PGPASSWORD=postgres scripts/supabase-backup.sh --dest "$dest" --db-url "postgresql://postgres@127.0.0.1:1/postgres" 2>"$dest/failed.log"; then
+  fail "a dump of a database that is not there succeeded"
+fi
+[ -s "$dest/failed.log" ] || fail "the failed run kept no error output for the log"
+[ "$(ls -1 "$dest/weekly" | wc -l | tr -d ' ')" = 9 ] || fail "the failed run changed the kept dumps: $(ls -1A "$dest/weekly")"
+[ -z "$(ls -1A "$dest/weekly" | grep '^\.' || true)" ] || fail "the failed run left a partial dump: $(ls -1A "$dest/weekly")"
+echo "ok     a failed dump leaves nothing behind and removes no kept dump"
+
 # The local stack's fixed development password, never a real one.
 PGPASSWORD=postgres scripts/supabase-backup.sh --dest "$dest" --db-url "postgresql://postgres@127.0.0.1:${port}/postgres"
+[ "$(ls -1A "$dest/weekly" | wc -l | tr -d ' ')" = 8 ] || fail "retention did not keep exactly 8 weekly dumps: $(ls -1A "$dest/weekly")"
 latest="$(ls -1d "$dest"/weekly/* | sort | tail -1)"
+[ -s "$latest/data.sql" ] && [ -s "$latest/manifest.json" ] || fail "the newest dump, $latest, is not this run's"
+echo "ok     a good dump is kept as the newest, with the 7 most recent older ones"
 [ -d "$dest/monthly/$(date -u +%Y-%m)" ] || { echo "the first dump of the month was not kept as the monthly dump" >&2; exit 1; }
 scripts/supabase-restore-test.sh "$latest"

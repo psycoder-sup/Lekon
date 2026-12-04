@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import AppKit
 import SwiftUI
 import Testing
@@ -288,6 +289,41 @@ private func eventually(_ seconds: TimeInterval = 5, _ condition: () async throw
         await server.set { $0.refuseNotEntitled = false }
         sync.syncNow()
         #expect(await eventually { poke.isRunning })
+        await sync.signingOut()
+    }
+
+    @Test func aStopRightAfterAStartLeavesThePokeStopped() async throws {
+        for _ in 0..<20 {
+            let server = Server(), store = try tempStore(), poke = FakePoke()
+            try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = ? WHERE id = 1", arguments: [me.id]) }
+            let sync = controller(store, server: server, poke: poke)
+            await sync.signedIn(me)
+            await sync.signingOut()
+            try await Task.sleep(nanoseconds: 50_000_000)
+            #expect(!poke.isRunning, "the poke started after the sign-out stopped it")
+        }
+    }
+
+    /// The engine says the session ended, but the Keychain still holds one: Settings shows waiting, never "Signed out", whether the loop or
+    /// Sync Now ran the pass.
+    @Test func whenTheEngineAndTheKeychainDisagreeItShowsWaitingNeverSignedOut() async throws {
+        let server = Server(), store = try tempStore(["Pending"])
+        try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = ? WHERE id = 1", arguments: [me.id]) }
+        await server.set { $0.pushError = .sessionEnded }
+        let sync = controller(store, server: server)
+        var phases: [SyncStatus.Phase] = []
+        let watch = sync.$status.sink { if let phase = $0?.phase { phases.append(phase) } }
+        defer { watch.cancel() }
+        await sync.signedIn(me)
+        #expect(await eventually { if case .waiting(_, .serverError) = sync.status?.phase { true } else { false } })
+        let now = await sync.syncNowAndWait()
+        if case .waiting(_, .serverError(let message))? = now?.phase {
+            #expect(message == "The sync server did not accept this Mac's sign-in.")
+        } else {
+            Issue.record("Sync Now returned \(String(describing: now?.phase))")
+        }
+        #expect(sync.isRunning, "the loop keeps going while the Keychain holds a session")
+        #expect(!phases.contains(.signedOut), "published: \(phases)")
         await sync.signingOut()
     }
 

@@ -79,9 +79,18 @@ live first, because the app links to them and the Create Account sheet loads the
 
 9. **Realtime.** Project Settings → Realtime: keep Realtime on, and keep public channels allowed (the poke joins a public
    channel; Postgres changes still check RLS for every row). Nothing else to set: the migrations publish `sync_heads`.
-10. **The API gateway's request body limit.** `sync_push` refuses calls over 4 MB itself, but a far larger body is read before it
-    gets there. Look up the gateway's request body limit in the project's settings or Supabase's documentation, and keep it in
-    the low megabytes if it can be set. Write down what you found in `supabase/README.md`.
+10. **The API gateway's request body limit.** The app sends sync calls of up to 4 MB, and `sync_push` refuses anything larger itself;
+    what must hold is that the gateway lets a 4 MB call through and stops far larger bodies before PostgREST reads them. Supabase shows
+    no setting or documented value for it, so measure it, with the publishable key only (nothing is written):
+
+    ```sh
+    scripts/supabase-body-limit-check.sh https://<project ref>.supabase.co <publishable key>
+    ```
+
+    Expected: the 1, 3.9 and 4.5 MB bodies are answered by PostgREST (HTTP 401, a JSON error), and the script ends with
+    "OK: a 4 MB sync call reaches sync_push." The 64 MB body should be stopped by the gateway; if it reaches PostgREST too, note that
+    in `supabase/README.md` (sync_push still refuses it, but PostgREST reads it first). If anything of 4.5 MB or less is stopped by the
+    gateway, lower `SyncBatches.Limits.server.bytes` below what got through before any release, or every large sync would fail.
 11. **Data API.** Settings → Data API: exposed schemas `public` (and `graphql_public`, harmless with `pg_graphql` off); max rows
     1000.
 12. **The release configuration** (next section), then a dry run with it.
@@ -139,8 +148,19 @@ service role, and `on delete cascade` removes every row of the account (pgTAP `0
 has a `user_id`). The Mac keeps its tasks as a local copy that belongs to no account. The account's other devices are signed
 out at their next sync and keep their copies.
 
+The same transaction deletes the account's entries in Supabase Auth's audit log (`auth.audit_log_entries`: sign-ups, sign-ins
+and token refreshes with the email and IP address, which have no foreign key to the user), the deletion's own entry included,
+through a trigger on `auth.users` (migration `20261204000400`).
+
 To delete an account by hand (an abuse report, or a request to the contact address): Authentication → Users → the user →
-Delete user. That is the same deletion. Its data stays in the backups until they age out (about three months).
+Delete user. That is the same deletion, audit log included.
+
+**What remains after a deletion.** Nothing on the server. The account's data stays in the encrypted backups made before the
+deletion until they rotate out: weekly dumps are kept 8 weeks and monthly dumps 3 months, so a deleted account is gone from every
+backup at most about three months (and up to a week more, as dumps are weekly) after it was deleted. The privacy page says "up to
+about three months". A restore from a backup made before a deletion brings that account back: after any real restore, delete
+again every account whose deletion you know of since the dump's date (requests to the contact address; the function's own log
+lines, `delete-account: deleted <id>`, are kept only as long as Supabase keeps Edge Function logs).
 
 ## Backups
 
@@ -192,8 +212,10 @@ repository, and in cloud storage only inside the encrypted image.
    The first run may ask whether `security` may read the two keychain items: choose **Always Allow**. Docker must be running
    (the Supabase CLI dumps through a container).
 
-**Each week** the job prints the database size and the row counts and keeps a `manifest.json` and `SHA256SUMS` beside the three
-dumps. A failure (a paused project, Docker not running, a locked keychain) shows a macOS notification titled "Lekon backup
+**Each week** the job checks that the disk image is encrypted (`hdiutil isencrypted`, on the image before it is opened), prints the
+database size and the row counts and keeps a `manifest.json` and `SHA256SUMS` beside the three dumps. A dump is written into a
+hidden `.partial-<time>` folder and renamed only when complete, so a failed run never counts toward the 8 weekly and 3 monthly
+kept and is never taken for the newest; the Supabase CLI's own errors stay in the log. A failure (a paused project, Docker not running, a locked keychain) shows a macOS notification titled "Lekon backup
 failed"; check the log and the dashboard. **Monthly**, check the Pro signals in design §6 (database past 300 MB, egress past
 3 GB, about 100 monthly users, Realtime connections near the cap).
 
@@ -216,7 +238,7 @@ its data. `supabase/tests/restore_check.sh` runs the same on a dump of the local
 ## Restoring for real
 
 A dump does not carry what lives outside the dumped schemas: `supabase/restore/after-restore.sql` puts it back (the
-new-account trigger on `auth.users`, the Realtime publication's no-deletes setting, the database's `extra_float_digits`, the
+new-account and account-deletion triggers on `auth.users`, the Realtime publication's no-deletes setting, the database's `extra_float_digits`, the
 purge job, the hook's grants). Restoring into a **new** project:
 
 1. Create it as in "Setting up the hosted project", steps 1 and 2, but do not push the migrations: the dump holds the schema.
@@ -233,6 +255,7 @@ purge job, the hook's grants). Restoring into a **new** project:
 3. Mark every migration as applied, so later `supabase db push` runs only new ones:
    `supabase migration repair --status applied <version> …` with each file name's number in `supabase/migrations`.
 4. Steps 4 to 14 of the setup. A new project has a new URL: release a new version with the new release configuration.
+5. Delete again the accounts deleted since the dump was made (see "What remains after a deletion").
 
 ## Follow-ups
 

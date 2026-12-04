@@ -71,10 +71,17 @@ private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) async -
         // A asks for B's row by name, and for every row: RLS on sync_heads still shows A only its own.
         let (spyNamed, pokesNamed) = a.listen(configuration, filter: "user_id=eq.\(b.user.id)")
         let (spyAll, pokesAll) = a.listen(configuration, filter: "")
-        let all = [pokeA, pokeB, spyNamed, spyAll]
+        // Someone with only the app's publishable key, signed in as nobody: hears nothing at all, not even that some account changed.
+        let anonPokes = Pokes(), anonNamedPokes = Pokes()
+        let anonKey = configuration.publishableKey
+        let anon = RealtimePoke(configuration: configuration, userId: a.user.id, token: { anonKey }, filter: "",
+                                onState: { anonPokes.set($0) }, onPoke: { anonPokes.poke($0) })
+        let anonNamed = RealtimePoke(configuration: configuration, userId: b.user.id, token: { anonKey },
+                                     onState: { anonNamedPokes.set($0) }, onPoke: { anonNamedPokes.poke($0) })
+        let all = [pokeA, pokeB, spyNamed, spyAll, anon, anonNamed]
         for poke in all { await poke.start() }
         defer { Task { for poke in all { await poke.stop() } } }
-        #expect(await waitUntil(20) { [pokesA, pokesB, pokesNamed, pokesAll].allSatisfy(\.subscribed) }, "every channel subscribes")
+        #expect(await waitUntil(20) { [pokesA, pokesB, pokesNamed, pokesAll, anonPokes, anonNamedPokes].allSatisfy(\.subscribed) }, "every channel subscribes")
 
         // Every channel hears only rows of the account it signed in as, whatever filter it asked for. (Each may also hear its own sign-up's
         // insert, which Realtime can deliver late.)
@@ -92,6 +99,8 @@ private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) async -
         #expect(pokesB.others(than: b.user).isEmpty, "B hears nothing of A's push")
         #expect(pokesNamed.received.isEmpty, "the subscription naming B's row still hears nothing")
         #expect(pokesA.others(than: a.user).isEmpty && pokesAll.others(than: a.user).isEmpty, "A never hears B's row")
+        #expect(anonPokes.received.isEmpty && anonNamedPokes.received.isEmpty,
+                "an anonymous subscriber hears nothing of either push: \(anonPokes.received) \(anonNamedPokes.received)")
 
         // Realtime does not check RLS for deletes, so the server publishes no delete of sync_heads at all: deleting B's account (which deletes
         // its row) reaches no other subscriber, not even as a bare key. Needs the delete-account function served (supabase/tests/run.sh does).

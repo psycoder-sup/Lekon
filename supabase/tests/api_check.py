@@ -324,6 +324,9 @@ status, body = delete_account(signed_in["access_token"])
 check(status == 200 and body == {"deleted": True}, "delete-account deletes the account", f"{status} {body}")
 check(remaining_rows(user_d) == 0, "no row of the deleted account is left in any table, auth's sessions and identities included",
       str(remaining_rows(user_d)))
+check(sql_value(f"select count(*) from auth.audit_log_entries where payload::text like '%{user_d}%' or payload::text like '%{email_d}%'") == "0",
+      "no audit log entry names the deleted account, not even its deletion")
+check(int(sql_value(f"select count(*) from auth.audit_log_entries where payload::text like '%{user_e}%'")) > 0, "another account's audit log stays")
 check(remaining_rows(user_e) >= 5, "another account keeps its rows", str(remaining_rows(user_e)))
 status, body = call("POST", "/auth/v1/token?grant_type=password", {"email": email_d, "password": password_d})
 check(status == 400, "the deleted account cannot sign in", f"{status} {body}")

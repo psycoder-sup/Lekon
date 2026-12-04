@@ -3,7 +3,7 @@
 -- The tables are read from the catalog, so a table added later with a user_id column is covered without touching this file.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(11);
+select plan(13);
 
 select tests.create_user('gone@example.test') as a, tests.create_user('stays@example.test') as b \gset
 
@@ -77,9 +77,18 @@ select ok((select count(*) from public.tasks where user_id = :'a' and deleted) =
           and (select count(*) from public.task_contexts where user_id = :'a' and not present) = 1,
           'A has a tombstone and a removed tag link too');
 
+-- Supabase Auth's audit log: one sign-in of each, with the email and IP address GoTrue records.
+insert into auth.audit_log_entries (instance_id, id, payload, created_at, ip_address)
+select '00000000-0000-0000-0000-000000000000', gen_random_uuid(),
+       jsonb_build_object('action', 'login', 'actor_id', u.id, 'actor_username', u.email, 'log_type', 'account'), now(), '203.0.113.7'
+from auth.users u where u.id in (:'a', :'b');
+
 -- What GoTrue's admin delete does (auth.admin.deleteUser, hard delete): delete the auth.users row.
 select is(tests.refusal(format('delete from auth.users where id = %L', :'a')), 'ok', 'deleting A''s auth user goes through the write guard');
 select is(pg_temp.remaining(:'a'), '{}'::text[], 'no table holds any row of A after deletion');
+select is((select count(*)::int from auth.audit_log_entries where payload ->> 'actor_id' = :'a' or payload::text like '%gone@example.test%'), 0,
+  'no audit log entry of A is left, with its email or IP address');
+select is((select count(*)::int from auth.audit_log_entries where payload ->> 'actor_id' = :'b'), 1, 'B''s audit log entry stays');
 select cmp_ok(array_length(pg_temp.remaining(:'b'), 1), '>=', 10, 'B keeps its rows in every table');
 select is((select title from public.tasks where user_id = :'b' and id = '11111111-1111-4111-8111-111111111111'), 'B', 'B''s task is unchanged');
 

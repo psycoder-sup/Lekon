@@ -18,12 +18,14 @@ The configuration file holds exactly two lines (comments and blank lines aside):
 Any other key is refused, so a secret can never be parked there by mistake. Standard library only; prints no key, only the host.
 """
 import base64
+import io
 import json
 import os
 import plistlib
 import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -134,31 +136,56 @@ def keychain_secret(service):
     return value if result.returncode == 0 and len(value) >= 6 else None
 
 
+def views(name, data, depth=0):
+    """What a file holds, every way a secret could hide in it: its bytes; its text read as UTF-16 (little and big endian, from either
+    byte, as Foundation and plists may store strings); and the same for every member of a zip archive inside it (the .mcpb is a deflated
+    zip), down to three levels. Yields (name, bytes)."""
+    yield name, data
+    for encoding in ("utf-16-le", "utf-16-be"):
+        for offset in (0, 1):
+            text = data[offset:].decode(encoding, errors="ignore")
+            # Only the readable runs matter; the rest of a binary decodes to noise.
+            readable = "\n".join(re.findall(r"[\x20-\x7e]{8,}", text))
+            if readable:
+                yield f"{name} (as {encoding.upper()})", readable.encode("ascii")
+    if depth < 3 and data[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for member in archive.infolist():
+                    if member.is_dir() or member.file_size > 256 * 1024 * 1024:
+                        continue
+                    yield from views(f"{name}!{member.filename}", archive.read(member), depth + 1)
+        except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as error:
+            yield f"{name} (unreadable archive: {error})", b""
+
+
 def scan(app, local_only=False, exact=None):
-    """Every finding in the bundle, as (relative path, what). Reads every regular file, binaries included."""
+    """Every finding in the bundle, as (relative path, what). Reads every regular file, binaries included, and what is inside them (`views`)."""
     exact = [e for e in (exact or []) if e]
     findings = []
     root = Path(app)
     files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink())
     for path in files:
-        data = path.read_bytes()
-        name = str(path.relative_to(root)) if path != root else path.name
-        for what, pattern in SECRET_PATTERNS:
-            if pattern.search(data):
-                findings.append((name, what))
-        for match in JWT.finditer(data):
-            claims = jwt_claims(match.group().decode("ascii", "replace"))
-            if claims is not None and claims.get("role") != "anon":
-                findings.append((name, f"a JWT with role {claims.get('role')!r}"))
-            elif claims is not None and local_only:
-                findings.append((name, "an anon key in a local-only build"))
-        for value in exact:
-            if value in data:
-                findings.append((name, "the exact value of a secret from the login keychain"))
-        if local_only:
-            for what, pattern in PROJECT_MARKS:
+        for name, data in views(str(path.relative_to(root)) if path != root else path.name, path.read_bytes()):
+            if "(unreadable archive" in name:
+                findings.append((name, "an archive the scan cannot read"))
+                continue
+            for what, pattern in SECRET_PATTERNS:
                 if pattern.search(data):
-                    findings.append((name, f"{what} in a local-only build"))
+                    findings.append((name, what))
+            for match in JWT.finditer(data):
+                claims = jwt_claims(match.group().decode("ascii", "replace"))
+                if claims is not None and claims.get("role") != "anon":
+                    findings.append((name, f"a JWT with role {claims.get('role')!r}"))
+                elif claims is not None and local_only:
+                    findings.append((name, "an anon key in a local-only build"))
+            for value in exact:
+                if value in data:
+                    findings.append((name, "the exact value of a secret from the login keychain"))
+            if local_only:
+                for what, pattern in PROJECT_MARKS:
+                    if pattern.search(data):
+                        findings.append((name, f"{what} in a local-only build"))
     return sorted(set(findings))
 
 

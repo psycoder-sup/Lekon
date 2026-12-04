@@ -50,6 +50,10 @@ final class SyncController: ObservableObject {
     private var pokeSource: PokeSource?
     private(set) var realtimeSubscribed = false
     private var pokeDelay: Task<Void, Never>?
+    /// The poke's start, so a stop waits for it: otherwise a stop right after a start could run first and leave the poke running.
+    private var pokeStart: Task<Void, Never>?
+    /// Counts poke sources; callbacks of an older one (stopped, or replaced after a sign-in) are dropped.
+    private var pokeGeneration = 0
     private var engine: SyncEngine?
     private var service: SyncService?
     private var user: AccountUser?
@@ -198,13 +202,25 @@ final class SyncController: ObservableObject {
 
     private func startPoke() {
         guard pokeSource == nil, loop != nil, let configuration, let user, let makePoke else { return }
+        pokeGeneration += 1
+        let generation = pokeGeneration
         let source = makePoke(configuration, session, user, { [weak self] state in
-            Task { @MainActor in self?.pokeState(state) }
+            Task { @MainActor in
+                guard let self, self.pokeGeneration == generation else { return }
+                self.pokeState(state)
+            }
         }, { [weak self] change in
-            Task { @MainActor in self?.poked(change) }
+            Task { @MainActor in
+                guard let self, self.pokeGeneration == generation else { return }
+                self.poked(change)
+            }
         })
         pokeSource = source
-        Task { await source.start() }
+        let previous = pokeStart
+        pokeStart = Task {
+            await previous?.value
+            await source.start()
+        }
     }
 
     private func stopPoke() async {
@@ -213,6 +229,9 @@ final class SyncController: ObservableObject {
         realtimeSubscribed = false
         guard let source = pokeSource else { return }
         pokeSource = nil
+        pokeGeneration += 1
+        // A start still in flight finishes first, so this stop is the last word.
+        await pokeStart?.value
         await source.stop()
     }
 
@@ -251,17 +270,16 @@ final class SyncController: ObservableObject {
             let report = await engine.sync(manual: manual || first)
             first = false
             guard !Task.isCancelled else { return }
-            status = report.status
+            let settled = await settle(report)
+            status = settled.status
             lastPending = report.status.pending
             if report.changed > 0 { didChangeStore?() }
             if report.status.phase == .signedOut {
                 // The engine says the session is over. Trust it only when the stored session agrees; otherwise this Mac is still signed in (for
-                // example a sign-in replaced the session mid-pass), so say so, wait and retry, never restart at once.
-                if case .signedIn? = try? await session.state() {
-                    let until = Date().addingTimeInterval(60)
-                    status?.phase = .waiting(until: until, reason: .serverError("The sync server did not accept this Mac's sign-in."))
-                    notBefore = until
-                    await waitForNextPass(delay: 60)
+                // example a sign-in replaced the session mid-pass): `settle` shows waiting, and the loop retries in a minute, never at once.
+                if !settled.sessionOver {
+                    notBefore = Date().addingTimeInterval(Self.disagreementRetry)
+                    await waitForNextPass(delay: Self.disagreementRetry)
                     continue
                 }
                 // Not `stop()`, which waits for this very task.
@@ -315,15 +333,33 @@ final class SyncController: ObservableObject {
         poke(force: true)
     }
 
+    /// How long the loop waits when the engine says the session is over but the Keychain still holds one.
+    static let disagreementRetry: TimeInterval = 60
+
+    /// The status to show for a pass. The engine may say the session is over while the Keychain still holds one (a sign-in replaced it
+    /// mid-pass): this Mac is still signed in, so it shows waiting, never "Signed out", not even for a moment. `sessionOver` is true only when
+    /// the stored session is really gone.
+    private func settle(_ report: SyncEngine.Report) async -> (status: SyncStatus, sessionOver: Bool) {
+        var shown = report.status
+        guard shown.phase == .signedOut else { return (shown, false) }
+        if case .signedIn? = try? await session.state() {
+            shown.phase = .waiting(until: Date().addingTimeInterval(Self.disagreementRetry),
+                                   reason: .serverError("The sync server did not accept this Mac's sign-in."))
+            return (shown, false)
+        }
+        return (shown, true)
+    }
+
     /// One pass now, and its status, for the e2e bridge: waits until the pass has run.
     func syncNowAndWait() async -> SyncStatus? {
         guard let engine else { return status }
         manualRequested = false
         let report = await engine.sync(manual: true)
-        status = report.status
+        let settled = await settle(report)
+        status = settled.status
         if report.changed > 0 { didChangeStore?() }
-        // The loop decides whether the session is really over (and tells Settings); wake it now rather than at its next timer.
-        if report.status.phase == .signedOut { poke(force: true); return status }
+        // The loop ends a session that is really over (and tells Settings); wake it now rather than at its next timer.
+        if settled.sessionOver { poke(force: true); return status }
         await checkDevices(force: true)
         return status
     }

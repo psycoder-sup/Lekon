@@ -824,13 +824,40 @@ the backups were written. The runbook is [SYNC_OPERATIONS.md](../SYNC_OPERATIONS
    test found it). `supabase/restore/after-restore.sql` puts them back, and the
    restore test runs the whole pgTAP suite on the restored database. Storage's
    tables are left out of a restore only when the dump holds no Storage rows.
-9. **The phase 5 review's two follow-ups are fixed.** `ApplyBusy` (local
+9. **Anonymous Realtime subscribers hear nothing.** Anyone has the
+   publishable key, so anyone can join Postgres changes of `sync_heads` as
+   `anon`. Without select on the table, Realtime could not check RLS for anon
+   and sent every account's change to it as an empty event with an error: when
+   any account synced, and at the cost of the free Realtime quota (found by the
+   review of PR 29). Migration `20261204000300_sync_realtime_anon.sql` grants
+   anon select with no policy, so RLS shows anon no row and Realtime sends it
+   nothing; `09_realtime.test.sql` and an anonymous subscriber in the live
+   tests pin it. anon still reads no row through the API.
+10. **Deletion also removes the audit log.** Supabase Auth's
+    `auth.audit_log_entries` keeps the email and IP address of every sign-up,
+    sign-in and refresh, with no foreign key to the user. A trigger on
+    `auth.users` deletes the account's entries in the same transaction as the
+    user (migration `20261204000400_sync_delete_audit_log.sql`), for the
+    function and the dashboard alike. Deleted data then remains only in the
+    owner's encrypted backups, at most about three months, as the privacy page
+    says.
+11. **The secret scan reads inside files**: every member of a zip archive (the
+    `.mcpb` is deflated, so its raw bytes hide everything), down to three
+    levels, and text stored as UTF-16 in either byte order and alignment.
+12. **Backups**: the encryption check runs `hdiutil isencrypted` on the image
+    before it is opened (the mounted volume of an AES-256 sparse bundle reports
+    itself as not encrypted, so the first version refused every backup); a dump
+    is written into a hidden partial folder and renamed only when complete.
+13. **The phase 5 review's two follow-ups are fixed.** `ApplyBusy` (local
    writes kept landing while a pull was applied) now waits 5 to 10 seconds
    (`Wait.localChanges`) and does not grow the failure backoff, which under
    continuous local edits had reached 15 minutes. And when the engine reports
    the session over while the Keychain still holds one (a sign-in replaced it
    mid-pass), Settings shows "Waiting to retry" instead of "Signed out" while
-   the loop waits its minute.
+   the loop waits its minute. Sync Now goes through the same check, so neither
+   ever publishes "Signed out" for a moment while the Keychain holds a session.
+   A poke stop right after its start waits for the start, so a sign-out can
+   never leave the poke running.
 
 ## 4. Accounts and sign-in
 

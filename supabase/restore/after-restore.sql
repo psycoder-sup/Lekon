@@ -20,3 +20,8 @@ create trigger lekon_on_auth_user_created after insert on auth.users
 -- in the dashboard (Authentication → Hooks); docs/SYNC_OPERATIONS.md lists it.
 grant usage on schema private to supabase_auth_admin;
 grant execute on function private.before_user_created(jsonb) to supabase_auth_admin;
+
+-- The account deletion's audit log purge (20261204000400_sync_delete_audit_log.sql), also on auth.users.
+drop trigger if exists lekon_on_auth_user_deleted on auth.users;
+create trigger lekon_on_auth_user_deleted after delete on auth.users
+  for each row execute function private.on_auth_user_deleted();

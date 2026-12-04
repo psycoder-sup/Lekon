@@ -19,8 +19,10 @@ Supabase stack in Docker; nothing here links or talks to a hosted project.
 | `migrations/…_sync_exact_numbers.sql` | `extra_float_digits = 1` on both RPCs: the hosted Postgres prints doubles with 15 digits otherwise, and a round trip would change timestamps |
 | `migrations/…_sync_realtime_no_deletes.sql` | The Realtime publication carries inserts and updates only: Realtime cannot check RLS for a delete and would send it to every subscriber |
 | `migrations/…_sync_deleted_account.sql` | Calls from an account that no longer exists answer `not_signed_in`, so its other devices sign out at once |
+| `migrations/…_sync_realtime_anon.sql` | anon may select `sync_heads` with no policy, so Realtime can check RLS for an anonymous subscriber and sends it nothing |
+| `migrations/…_sync_delete_audit_log.sql` | Deleting a user also deletes its entries in Supabase Auth's audit log (email, IP address) |
 | `functions/delete-account/` | Settings → Delete Account: checks the caller's token with Supabase Auth, requires a password sign-in in the last five minutes, deletes the user with the service role (the cascade removes every row). `handler.test.ts` is its unit test |
-| `restore/after-restore.sql` | What a dump does not carry, put back after a restore (the new-account trigger on `auth.users`, the publication setting, `extra_float_digits`, the purge job) |
+| `restore/after-restore.sql` | What a dump does not carry, put back after a restore (the new-account and deletion triggers on `auth.users`, the publication setting, `extra_float_digits`, the purge job) |
 | `config.toml` | Local stack settings. Ports are moved to `544xx` so they do not clash with other local tools; the hook is enabled |
 | `tests/database/*.test.sql` | pgTAP: isolation, entitlements, limits, stops and purge, the shared vectors, the protocol, numbers, deletion (every table with a `user_id`), the Realtime publication |
 | `tests/api_check.py` | The same rules through the real local HTTP API (Auth, PostgREST, GraphQL and the `delete-account` function) |
@@ -92,4 +94,4 @@ auth rate limits and the other auth settings in design §4 and §7 are dashboard
 extension disabled (Database → Extensions): Lekon does not use GraphQL. The guard and RLS hold through it anyway, which the
 API checks prove by turning it on in the local stack. `sync_push` refuses bodies over 4 MB itself, but a far larger body is
 read by the gateway and PostgREST before it gets there, so the hosted setup relies on the API gateway's request body limit:
-check it in the project's settings or Supabase's documentation at setup, and keep it in the low megabytes if it can be set.
+measure it at setup with `scripts/supabase-body-limit-check.sh` (docs/SYNC_OPERATIONS.md, step 10): a 4 MB call must get through.

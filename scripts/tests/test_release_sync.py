@@ -4,8 +4,10 @@
 Every secret-shaped value here is made up at run time from pieces, so nothing in the repository looks like a key to a scanner.
 """
 import base64
+import io
 import json
 import os
+import zipfile
 import plistlib
 import sys
 import tempfile
@@ -133,6 +135,37 @@ class ScanTests(unittest.TestCase):
             with self.subTest(name):
                 root = self.bundle({"Contents/Resources/deep/inside.bin": b"\x00\x01" + value.encode() + b"\xff"})
                 self.assertTrue(release_sync.scan(root), name)
+
+    def test_a_secret_inside_a_deflated_archive_is_found(self):
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("server/config.json", json.dumps({"key": jwt("service_role"), "pad": "x" * 4000}))
+        outer = io.BytesIO()
+        with zipfile.ZipFile(outer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("manifest.json", "{}")
+            archive.writestr("nested.zip", inner.getvalue())
+        self.assertNotIn(b"eyJ", outer.getvalue(), "deflated, the raw bytes hide the key")
+        root = self.bundle({"Contents/Resources/Lekon.mcpb": outer.getvalue()})
+        self.assertIn(("Contents/Resources/Lekon.mcpb!nested.zip!server/config.json", "a JWT with role 'service_role'"), release_sync.scan(root))
+
+    def test_a_secret_stored_as_utf16_is_found_in_either_byte_order_and_alignment(self):
+        for encoding in ("utf-16-le", "utf-16-be"):
+            for prefix in (b"", b"\x00\x07\x01"):
+                with self.subTest(encoding=encoding, odd=bool(len(prefix) % 2)):
+                    data = prefix + jwt("service_role").encode(encoding) + b"\x00\x00" + SECRET.encode(encoding)
+                    self.assertNotIn(b"eyJ", data)
+                    root = self.bundle({"Contents/Resources/strings.bin": data})
+                    whats = {what for _, what in release_sync.scan(root)}
+                    self.assertIn("a JWT with role 'service_role'", whats)
+                    self.assertIn("a Supabase secret key", whats)
+
+    def test_a_clean_archive_and_utf16_text_pass(self):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+            handle.writestr("manifest.json", json.dumps({"name": "Lekon"}))
+        root = self.bundle({"Contents/Resources/Lekon.mcpb": archive.getvalue(),
+                            "Contents/Resources/text.bin": "Sync is available in official Lekon releases.".encode("utf-16-le")})
+        self.assertEqual(release_sync.scan(root, local_only=True), [])
 
     def test_a_turnstile_site_key_is_no_secret(self):
         root = self.bundle({"Contents/Resources/page.html": TURNSTILE_SITE})
