@@ -52,7 +52,7 @@ live first, because the app links to them and the Create Account sheet loads the
    ```
 
 4. **Email sign-in.** Authentication → Sign In / Providers → Email: enabled; **Confirm email off**; **Secure password change
-   off** (it would email a code); minimum password length **10**, password requirements **letters and digits**. Turn off
+   off** (it would email a code); minimum password length **10**, password requirements **lowercase, uppercase letters, digits and symbols**. Turn off
    anonymous sign-ins, phone, and every OAuth provider. Leaked password protection stays off on the free plan (it is a Pro
    feature; turn it on with Pro).
 5. **CAPTCHA.** In the Cloudflare dashboard, the Turnstile widget for `psycoder.dev` (mode Managed) has a site key, which is in

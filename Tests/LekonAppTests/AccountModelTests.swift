@@ -41,7 +41,7 @@ private func model(configuration: AccountConfiguration? = remote, stored: AuthSe
         #expect(account.state == .unconfigured)
         await account.load()
         #expect(account.state == .unconfigured)
-        #expect(!(await account.signIn(email: "me@example.com", password: "correct horse 42", captchaToken: "t")))
+        #expect(!(await account.signIn(email: "me@example.com", password: "Correct horse 42!", captchaToken: "t")))
         #expect(account.error == AccountText.unavailable)
         #expect(http.requests.isEmpty)
     }
@@ -58,12 +58,12 @@ private func model(configuration: AccountConfiguration? = remote, stored: AuthSe
         let http = StubHTTP { _ in AuthReply.session() }
         let (account, sessions) = try model(http: http)
         await account.load()
-        #expect(account.problem(email: "me@example.com", password: "correct horse 42", signingUp: true, noticeAccepted: false) == AccountError.noticeNotAccepted.message)
-        #expect(!(await account.signUp(email: "me@example.com", password: "correct horse 42", noticeAccepted: false, captchaToken: "t")))
+        #expect(account.problem(email: "me@example.com", password: "Correct horse 42!", signingUp: true, noticeAccepted: false) == AccountError.noticeNotAccepted.message)
+        #expect(!(await account.signUp(email: "me@example.com", password: "Correct horse 42!", noticeAccepted: false, captchaToken: "t")))
         #expect(account.needsCaptcha)
-        #expect(!(await account.signUp(email: "me@example.com", password: "correct horse 42", noticeAccepted: true, captchaToken: nil)))
+        #expect(!(await account.signUp(email: "me@example.com", password: "Correct horse 42!", noticeAccepted: true, captchaToken: nil)))
         #expect(http.requests.isEmpty)
-        #expect(await account.signUp(email: "me@example.com", password: "correct horse 42", noticeAccepted: true, captchaToken: "turnstile-token"))
+        #expect(await account.signUp(email: "me@example.com", password: "Correct horse 42!", noticeAccepted: true, captchaToken: "turnstile-token"))
         #expect((http.requests.first?.json["gotrue_meta_security"] as? [String: String])?["captcha_token"] == "turnstile-token")
         #expect(account.state == .signedIn(me))
         #expect(try sessions.load() != nil)
@@ -73,7 +73,7 @@ private func model(configuration: AccountConfiguration? = remote, stored: AuthSe
         let http = StubHTTP { _ in (200, Data("{}".utf8)) }
         let (account, _) = try model(stored: session, http: http, owner: Owner(passes: false))
         await account.load()
-        #expect(!(await account.setPassword("correct horse 42")))
+        #expect(!(await account.setPassword("Correct horse 42!")))
         #expect(account.error == AccountError.ownerCheckFailed("cancelled").message)
         #expect(http.requests.isEmpty)
     }
@@ -101,7 +101,7 @@ private func model(configuration: AccountConfiguration? = remote, stored: AuthSe
         try store.syncWriteAccount(me.id)
         let (account, sessions) = try model(stored: session, http: http, store: store)
         await account.load()
-        #expect(await account.deleteAccount(password: "correct horse 42", captchaToken: "t"))
+        #expect(await account.deleteAccount(password: "Correct horse 42!", captchaToken: "t"))
         #expect(http.requests.map(\.url.path) == ["/auth/v1/token", "/functions/v1/delete-account"])
         #expect(account.state == .signedOut)
         #expect(try sessions.load() == nil)

@@ -5,7 +5,7 @@ import Testing
 private let remote = AccountConfiguration(projectURL: URL(string: "https://example.supabase.co")!, publishableKey: "sb_publishable_test")
 private let local = AccountConfiguration(projectURL: URL(string: "http://127.0.0.1:54421")!, publishableKey: "sb_publishable_local")
 private let user = AccountUser(id: "6f1b6a7e-0000-4000-8000-000000000001", email: "me@example.com")
-private let strong = "correct horse 42"
+private let strong = "Correct horse 42!"
 
 private func storedSession(expiresAt: Date = Date(timeIntervalSince1970: 4_000_000_000)) -> AuthSession {
     AuthSession(accessToken: "access-0", refreshToken: "refresh-0", expiresAt: expiresAt, user: user)
@@ -142,12 +142,28 @@ private struct Owner: OwnerCheck {
         #expect(http.requests.count == 1)
     }
 
+    @Test func thePasswordRuleMatchesTheHostedProject() {
+        #expect(PasswordRule.accepts(strong))
+        #expect(PasswordRule.accepts(#"Aa1\aaaaaa"#), "a backslash is one of GoTrue's symbols")
+        #expect(PasswordRule.accepts("Aa1:aaaaaa"), "so is a colon, escaped in the setting")
+        #expect(!PasswordRule.accepts("Aa1!aaaaa"), "nine characters is one short")
+        #expect(!PasswordRule.accepts("Correct horse 42"), "only misses a symbol; a space is not one")
+        #expect(!PasswordRule.accepts("correct horse 42!"), "only misses an uppercase letter")
+        #expect(!PasswordRule.accepts("CORRECT HORSE 42!"), "only misses a lowercase letter")
+        #expect(!PasswordRule.accepts("Correct horse!!!"), "only misses a digit")
+        #expect(!PasswordRule.accepts("Ünïcödé 42!"), "letters outside ASCII fill neither letter class")
+        #expect(!PasswordRule.accepts("Aa1!€€€€€"), "length counts Unicode scalars, as GoTrue counts runes")
+        #expect(PasswordRule.accepts("Aa1!€€€€€€"))
+    }
+
     @Test func formProblemsAreCaughtBeforeAnyCall() async {
         let http = StubHTTP { _ in AuthReply.session() }
         let account = AccountSession(configuration: remote, store: MemorySessionStore(), http: http.session)
         await #expect(throws: AccountError.invalidEmail) { try await account.signUp(email: "me@example", password: strong, captchaToken: "t", noticeAccepted: true) }
         await #expect(throws: AccountError.weakPassword("")) { try await account.signUp(email: "me@example.com", password: "short1", captchaToken: "t", noticeAccepted: true) }
         await #expect(throws: AccountError.weakPassword("")) { try await account.signUp(email: "me@example.com", password: "onlyletterslong", captchaToken: "t", noticeAccepted: true) }
+        await #expect(throws: AccountError.weakPassword("")) { try await account.signUp(email: "me@example.com", password: "Correct horse 42", captchaToken: "t", noticeAccepted: true) }
+        await #expect(throws: AccountError.weakPassword("")) { try await account.signUp(email: "me@example.com", password: "correct horse 42!", captchaToken: "t", noticeAccepted: true) }
         await #expect(throws: AccountError.invalidCredentials) { try await account.signIn(email: "me@example.com", password: "", captchaToken: "t") }
         #expect(http.requests.isEmpty)
     }
@@ -332,6 +348,7 @@ private struct Owner: OwnerCheck {
         let account = AccountSession(configuration: remote, store: MemorySessionStore(storedSession()), http: http.session)
         await #expect(throws: AccountError.ownerCheckFailed("cancelled")) { try await account.setPassword(strong, owner: Owner(passes: false)) }
         await #expect(throws: AccountError.weakPassword("")) { try await account.setPassword("short", owner: Owner(passes: true)) }
+        await #expect(throws: AccountError.weakPassword("")) { try await account.setPassword("Correct horse 42", owner: Owner(passes: true)) }
         #expect(http.requests.isEmpty)
         try await account.setPassword(strong, owner: Owner(passes: true))
         let update = try #require(http.requests.first)
