@@ -69,12 +69,23 @@ public enum AccountError: Error, Equatable, Sendable {
 }
 
 /// The password rule the hosted project enforces (sync.md §4), checked here first so the user hears it before any call.
+/// Mirrors GoTrue's "lowercase, uppercase letters, digits and symbols" setting exactly: length counts Unicode scalars
+/// (GoTrue counts runes), and each class is GoTrue's literal ASCII set, so a non-ASCII letter fills none of them.
 public enum PasswordRule {
     public static let minimumLength = 10
-    public static let description = "Use at least \(minimumLength) characters, with letters and digits."
+    public static let description = "Use at least \(minimumLength) characters, with a lowercase letter, an uppercase letter, a digit, and a symbol."
+
+    /// GoTrue's required-character sets for this setting, the symbols copied from the Supabase dashboard's value.
+    static let requiredSets: [Set<Unicode.Scalar>] = [
+        "abcdefghijklmnopqrstuvwxyz",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "0123456789",
+        #"!@#$%^&*()_+-=[]{};'\:"|<>?,./`~"#,
+    ].map { Set($0.unicodeScalars) }
 
     public static func accepts(_ password: String) -> Bool {
-        password.count >= minimumLength && password.contains(where: \.isLetter) && password.contains(where: \.isNumber)
+        let scalars = password.unicodeScalars
+        return scalars.count >= minimumLength && requiredSets.allSatisfy { set in scalars.contains(where: set.contains) }
     }
 }
 

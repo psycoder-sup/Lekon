@@ -12,14 +12,14 @@ import Testing
         let store = MemorySessionStore()
         let account = AccountSession(configuration: configuration, store: store)
 
-        let created = try await account.signUp(email: email, password: "first password 1", captchaToken: nil, noticeAccepted: true)
+        let created = try await account.signUp(email: email, password: "First password 1!", captchaToken: nil, noticeAccepted: true)
         #expect(created.email == email)
         await #expect(throws: AccountError.emailTaken) {
-            try await AccountSession(configuration: configuration, store: MemorySessionStore()).signUp(email: email, password: "first password 1", captchaToken: nil, noticeAccepted: true)
+            try await AccountSession(configuration: configuration, store: MemorySessionStore()).signUp(email: email, password: "First password 1!", captchaToken: nil, noticeAccepted: true)
         }
 
         struct Owner: OwnerCheck { func confirm(reason: String) async throws {} }
-        try await account.setPassword("second password 2", owner: Owner())
+        try await account.setPassword("Second password 2!", owner: Owner())
 
         // Refresh rotates the token; spending the old one again, past the server's reuse window, ends that session.
         let client = AuthClient(configuration: configuration)
@@ -29,10 +29,10 @@ import Testing
 
         #expect(try await account.signOut() == .init(revoked: true))
         await #expect(throws: AccountError.invalidCredentials) {
-            try await AccountSession(configuration: configuration, store: MemorySessionStore()).signIn(email: email, password: "first password 1", captchaToken: nil)
+            try await AccountSession(configuration: configuration, store: MemorySessionStore()).signIn(email: email, password: "First password 1!", captchaToken: nil)
         }
         let again = AccountSession(configuration: configuration, store: MemorySessionStore())
-        #expect(try await again.signIn(email: email, password: "second password 2", captchaToken: nil) == created)
+        #expect(try await again.signIn(email: email, password: "Second password 2!", captchaToken: nil) == created)
         let session = try await again.validSession()
         try await client.signOut(accessToken: session.accessToken)
         await #expect(throws: AccountError.sessionEnded) { try await client.refresh(session.refreshToken) }

@@ -596,7 +596,8 @@ the owner by the coordinator of this work.
    `AfterFirstUnlockThisDeviceOnly`.
 6. **Create account** needs the privacy notice (§8) and the two points above
    accepted with one checkbox, a password of at least 10 characters with
-   letters and digits, and the password typed twice. The form is checked
+   a lowercase letter, an uppercase letter, a digit, and a symbol, and the
+   password typed twice. The form is checked
    before the CAPTCHA, and the notice is checked again in `LekonAccount`
    before anything is sent.
 7. **Sign-out** signs out first (revoking this session when the server can be
@@ -880,7 +881,7 @@ comes with the iPhone app.
 | Email provider | on | Email and password |
 | Confirm email | **off** | No email is sent, so the built-in sender's limits never matter. A new account is signed in at once |
 | Secure password change | **off** | When on, it emails a reauthentication code |
-| Minimum password length | 10, letters and digits | Free plan setting |
+| Minimum password length | 10, lowercase, uppercase letters, digits and symbols | Free plan setting |
 | Leaked password protection | off on free; **on when moving to Pro** | It is a Pro plan feature |
 | CAPTCHA (Bot and Abuse Protection) | **Cloudflare Turnstile** | See §7 |
 | Before User Created hook | Postgres function, on | Refuses sign-ups when the database is near full (§7) |
