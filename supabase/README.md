@@ -96,3 +96,7 @@ extension disabled (Database → Extensions): Lekon does not use GraphQL. The gu
 API checks prove by turning it on in the local stack. `sync_push` refuses bodies over 4 MB itself, but a far larger body is
 read by the gateway and PostgREST before it gets there, so the hosted setup relies on the API gateway's request body limit:
 measure it at setup with `scripts/supabase-body-limit-check.sh` (docs/SYNC_OPERATIONS.md, step 10): a 4 MB call must get through.
+
+Measured on the hosted project on 2026-12-07: the gateway let every test body through, a 64 MB one included, so it sets no
+low limit. PostgREST reads an oversized body in full before `sync_push` refuses anything over 4 MB; the refusal still
+holds, but the reading is not stopped earlier.
