@@ -27,6 +27,11 @@ final class SyncGate: @unchecked Sendable {
 
     func close() { lock.withLock { current += 1 } }
 
+    /// `check` for one epoch, for `SupabaseSyncService.admit`.
+    func admitting(_ epoch: Int) -> @Sendable () throws -> Void {
+        { [self] in try check(epoch) }
+    }
+
     func check(_ epoch: Int) throws {
         guard self.epoch == epoch, defaults.syncEnabled else { throw CancellationError() }
     }

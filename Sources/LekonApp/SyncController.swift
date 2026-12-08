@@ -40,7 +40,8 @@ final class SyncController: ObservableObject {
     private let configuration: AccountConfiguration?
     private let session: AccountSession
     private let replica: @MainActor () throws -> SyncReplica
-    private let makeService: (AccountConfiguration, AccountSession) -> SyncService
+    /// The third argument is asked before every HTTP attempt (`SupabaseSyncService.admit`), so a closed gate also stops refreshes and second tries.
+    private let makeService: (AccountConfiguration, AccountSession, @escaping @Sendable () throws -> Void) -> SyncService
     private let pollInterval: TimeInterval
     private let realtimePollInterval: TimeInterval
     private let makePoke: PokeFactory?
@@ -94,7 +95,9 @@ final class SyncController: ObservableObject {
                              _ onPoke: @escaping @Sendable (RealtimePoke.Change) -> Void) -> PokeSource
 
     init(configuration: AccountConfiguration?, session: AccountSession, replica: @escaping @MainActor () throws -> SyncReplica,
-         service: @escaping (AccountConfiguration, AccountSession) -> SyncService = { SupabaseSyncService(configuration: $0, session: $1) },
+         service: @escaping (AccountConfiguration, AccountSession, @escaping @Sendable () throws -> Void) -> SyncService = {
+             SupabaseSyncService(configuration: $0, session: $1, admit: $2)
+         },
          poke: PokeFactory? = nil,
          pollInterval: TimeInterval = SyncController.defaultPollInterval, realtimePollInterval: TimeInterval = SyncController.defaultRealtimePollInterval,
          pokeJitter: ClosedRange<TimeInterval> = 0.5...3, defaults: UserDefaults = InstanceScope.current.defaults) {
@@ -147,7 +150,7 @@ final class SyncController: ObservableObject {
         if self.user == user, isRunning || setup != .none { return }
         self.user = user
         let generation = gate.epoch
-        let service = GatedSyncService(inner: makeService(configuration, session), gate: gate, epoch: generation)
+        let service = GatedSyncService(inner: makeService(configuration, session, gate.admitting(generation)), gate: gate, epoch: generation)
         self.service = service
         if let adopting { _ = await adopting.result }
         guard generation == gate.epoch else { return }
@@ -208,7 +211,10 @@ final class SyncController: ObservableObject {
     private func start() {
         guard loop == nil, defaults.syncEnabled, !tearingDown, let current = service, let replica = try? replica() else { return }
         // A stop closed the gate of the service made at sign-in; this loop's calls belong to the epoch it starts in.
-        let service = GatedSyncService(inner: current.inner, gate: gate, epoch: gate.epoch)
+        guard let configuration else { return }
+        let epoch = gate.epoch
+        let service = current.epoch == epoch ? current
+            : GatedSyncService(inner: makeService(configuration, session, gate.admitting(epoch)), gate: gate, epoch: epoch)
         self.service = service
         setup = .none
         let engine = SyncEngine(replica: replica, service: service)
@@ -418,6 +424,9 @@ final class SyncController: ObservableObject {
     /// pass's further calls to the server.
     func stop() async {
         gate.close()
+        // The close ends a first sign-in's check or join that is running; it drops its answer, so this Mac would show it forever. Cleared, the
+        // next `signedIn` checks again, after waiting for an adoption already under way.
+        if setup == .checking || setup == .working { setup = .none }
         let running = loop
         loop = nil
         watcher?.cancel()
@@ -448,7 +457,7 @@ final class SyncController: ObservableObject {
         defer { tearingDown = false }
         await stop()
         // Not the gated service, closed above; and with sync off since launch none was made, but the device row is still there.
-        let server = configuration.map { makeService($0, session) }
+        let server = configuration.map { makeService($0, session, {}) }
         if let server, let id = try? replica().deviceId() { try? await server.deleteDevice(id) }
         status = nil
         setup = .none

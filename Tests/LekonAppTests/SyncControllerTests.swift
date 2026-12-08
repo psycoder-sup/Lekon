@@ -101,7 +101,7 @@ private final class FakePoke: PokeSource, @unchecked Sendable {
 private func controller(_ store: LekonStore, server: Server, poke: FakePoke? = nil) -> SyncController {
     let defaults = UserDefaults(suiteName: "lekon-sync-tests-\(UUID().uuidString)")!
     let session = AccountSession(configuration: remote, store: MemorySessionStore(stored))
-    return SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, poke: poke?.factory,
+    return SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _, _ in server }, poke: poke?.factory,
                           pollInterval: 3600, pokeJitter: 0...0, defaults: defaults)
 }
 
@@ -223,7 +223,7 @@ private func eventually(_ seconds: TimeInterval = 5, _ condition: () async throw
             try store.syncWrite { try $0.execute(sql: "UPDATE sync_state SET account_id = ? WHERE id = 1", arguments: [me.id]) }
             await server.set { $0.pushError = error }
             let session = AccountSession(configuration: remote, store: MemorySessionStore(stored))
-            let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, pollInterval: 3600,
+            let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _, _ in server }, pollInterval: 3600,
                                       defaults: UserDefaults(suiteName: "lekon-sync-tests-\(UUID().uuidString)")!)
             let account = AccountModel(session: session, replica: { SyncReplica(store: store) }, sync: sync)
             await account.load()
@@ -365,7 +365,7 @@ private func switchedAccount(_ store: LekonStore, server: Server, poke: FakePoke
     let defaults = UserDefaults(suiteName: "lekon-sync-switch-\(UUID().uuidString)")!
     let session = http.map { AccountSession(configuration: remote, store: MemorySessionStore(stored), http: $0.session) }
         ?? AccountSession(configuration: remote, store: MemorySessionStore(stored))
-    let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, poke: poke?.factory,
+    let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _, _ in server }, poke: poke?.factory,
                               pollInterval: 3600, pokeJitter: 0...0, defaults: defaults)
     return (AccountModel(session: session, replica: { SyncReplica(store: store) }, sync: sync), sync)
 }
@@ -546,6 +546,62 @@ private func switchedAccount(_ store: LekonStore, server: Server, poke: FakePoke
         #expect(account.state == .signedOut && !sync.isRunning)
         #expect(try SyncReplica(store: store).accountId() == nil, "the copy is detached, as Keep a Copy does")
         await sync.stop()
+    }
+
+    /// The real service over a stub, gated as the controller gates it.
+    private func gatedSupabase(_ http: StubHTTP) -> (GatedSyncService, SyncGate, UserDefaults) {
+        let session = AccountSession(configuration: remote, store: MemorySessionStore(stored), http: http.session)
+        let defaults = UserDefaults(suiteName: "lekon-sync-gate-\(UUID().uuidString)")!
+        let gate = SyncGate(defaults: defaults)
+        let inner = SupabaseSyncService(configuration: remote, session: session, http: http.session, admit: gate.admitting(gate.epoch))
+        return (GatedSyncService(inner: inner, gate: gate, epoch: gate.epoch), gate, defaults)
+    }
+
+    @Test func aRefusedTokenAfterOffIsNeitherRefreshedNorTriedAgain() async throws {
+        let http = StubHTTP { request in
+            if request.url.path.hasSuffix("/token") { return AuthReply.session() }
+            if request.headers["Authorization"] == "Bearer access-0" {
+                Thread.sleep(forTimeInterval: 0.3)
+                return (401, Data("{}".utf8))
+            }
+            return (200, Data("{\"accepted\":0,\"last_seq\":0}".utf8))
+        }
+        let (service, gate, defaults) = gatedSupabase(http)
+        let pushing = Task { try? await service.push(Data("[]".utf8)) }
+        #expect(await eventually { http.requests.count == 1 })
+        defaults.syncEnabled = false
+        gate.close()
+        _ = await pushing.value
+        #expect(http.requests.count == 1, "no refresh and no second push after sync went off")
+    }
+
+    @Test func aDeviceMissingAfterOffIsNotAdded() async throws {
+        let http = StubHTTP { request in
+            if request.method == "PATCH" { Thread.sleep(forTimeInterval: 0.3); return (200, Data("[]".utf8)) }
+            return (201, Data())
+        }
+        let (service, gate, defaults) = gatedSupabase(http)
+        let saving = Task { try? await service.save(device: DeviceRecord(id: UUID().uuidString, name: "Mac", suggestionsOn: false, lastSeenAt: nil)) }
+        #expect(await eventually { http.requests.contains { $0.method == "PATCH" } })
+        defaults.syncEnabled = false
+        gate.close()
+        await saving.value
+        #expect(http.requests.count == 1, "the PATCH's answer is not followed by a POST after sync went off")
+    }
+
+    @Test func aFailedDeletionDuringFirstSignInsCheckChecksAgain() async throws {
+        let server = Server(), store = try tempStore(["Not joined yet"])
+        let http = StubHTTP { _ in AuthReply.error(400, code: "invalid_credentials") }
+        let (account, sync) = switchedAccount(store, server: server, http: http)
+        await server.set { $0.pullDelay = 500_000_000 }
+        let loading = Task { await account.load() }
+        #expect(await eventually { sync.setup == .checking })
+        #expect(!(await account.deleteAccount(password: "wrong password 1", captchaToken: "t")))
+        #expect(account.error != nil, "the deletion's failure is shown")
+        await loading.value
+        #expect(account.state == .signedIn(me))
+        #expect(await eventually { sync.setup == .askMerge || sync.isRunning }, "first sign-in carries on: \(sync.setup)")
+        await sync.signingOut()
     }
 
     @Test func aQuickOffAndOnEndsRunning() async throws {

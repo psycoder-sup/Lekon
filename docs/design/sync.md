@@ -1003,9 +1003,16 @@ observes the key and follows a change from another process while it runs.
 - **A pass already running** when sync goes off makes no further call: every
   call goes through a gate (`SyncGate`) that `stop()` closes, because the
   engine runs its pass in a task of its own that stopping the loop does not
-  reach. A request already sent finishes and its answer is acknowledged; a
+  reach. The gate is asked before every HTTP attempt
+  (`SupabaseSyncService.admit`), so a token refresh, the second try after a
+  refused token and a device row's add after its update are stopped too. A
+  request already sent finishes and its answer is acknowledged; a
   change made after the switch went off stays on this Mac, and a staged pull
   waits for the next pass, as after any failed call.
+- **Stopping during first sign-in's check or join** (sync off, or Delete
+  Account, which stops sync first) clears that step instead of leaving
+  "Checking your account…" behind; when sync starts again, first sign-in
+  checks again, after an adoption already under way has finished.
 - **Sign-out, deletion and first sign-in's Cancel** start nothing until they
   are done: turning sync on meanwhile (in Settings or with `defaults write`)
   is saved, and the loop starts at the next start of sync for an account

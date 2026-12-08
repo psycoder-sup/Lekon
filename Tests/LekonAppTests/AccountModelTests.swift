@@ -346,7 +346,7 @@ extension LekonStore {
         let store = try tempStore()
         try store.syncWriteAccount(me.id)
         let session = AccountSession(configuration: remote, store: MemorySessionStore(session))
-        let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in Unreachable() }, pollInterval: 3600,
+        let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _, _ in Unreachable() }, pollInterval: 3600,
                                   defaults: UserDefaults(suiteName: "lekon-shots-\(UUID().uuidString)")!)
         let account = AccountModel(session: session, replica: { SyncReplica(store: store) }, sync: sync)
         await account.load()
