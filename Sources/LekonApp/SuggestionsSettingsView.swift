@@ -6,7 +6,16 @@ struct SuggestionsSettingsView: View {
     @ObservedObject var runtime: SuggestionsRuntime
     @ObservedObject var displays: DisplayList
     let account: AccountModel
-    @AppStorage("todayChipStyle", store: InstanceScope.current.defaults) private var todayChipStyle = "notch"
+    @AppStorage(TodayIndicatorStyle.key, store: InstanceScope.current.defaults) private var todayChipStyle = TodayIndicatorStyle.defaultStyle.rawValue
+    private var style: TodayIndicatorStyle { TodayIndicatorStyle(stored: todayChipStyle) }
+
+    static func displayNote(_ style: TodayIndicatorStyle) -> String {
+        switch style {
+        case .notch: "The Today notch and the Glance panel appear on this display. Automatic picks the display with a camera notch, then the main display."
+        case .droplet: "The Today droplet hangs from an edge of this display, and opens when you rest the pointer on it. Automatic picks the display with a camera notch, then the main display."
+        case .floating: "The floating Today chip stays where you drag it. Choose Notch or Droplet to pick a display."
+        }
+    }
     @AppStorage(SuggestionsPreferences.choiceKey, store: InstanceScope.current.defaults) private var choiceRaw = SuggestionsChoice.off.rawValue
     @AppStorage(SuggestionsPreferences.pathKey(.claudeCode), store: InstanceScope.current.defaults) private var claudePath = ""
     @AppStorage(SuggestionsPreferences.pathKey(.codex), store: InstanceScope.current.defaults) private var codexPath = ""
@@ -79,12 +88,19 @@ struct SuggestionsSettingsView: View {
                 .tabItem { Label("Assistant", systemImage: "bubble.left.and.text.bubble.right") }
             Form {
                 Section {
+                    Picker("Today indicator", selection: $todayChipStyle) {
+                        ForEach(TodayIndicatorStyle.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                    .accessibilityIdentifier("display.style")
                     NotchDisplayPicker(title: "Display", displays: displays)
-                        .disabled(todayChipStyle != "notch")
+                        .disabled(style == .floating)
                         .accessibilityIdentifier("display.notch")
-                    Text(todayChipStyle == "notch"
-                        ? "The Today notch and the Glance panel appear on this display. Automatic picks the display with a camera notch, then the main display."
-                        : "The floating Today chip stays where you drag it. Choose File > Today Chip Style > Notch to pick a display.").foregroundStyle(.secondary)
+                    Text(Self.displayNote(style)).foregroundStyle(.secondary)
+                }
+                if style == .droplet {
+                    Section("Droplet") {
+                        DropletPlacementPicker()
+                    }
                 }
             }
             .formStyle(.grouped)

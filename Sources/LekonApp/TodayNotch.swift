@@ -422,14 +422,16 @@ final class TodayNotchController {
 
     /// Display chosen in the menu or Settings, by its hardware UUID. Empty means automatic.
     static let displayKey = "todayNotchDisplayUUID"
-    private static var chosenDisplay: String { InstanceScope.current.defaults.string(forKey: displayKey) ?? "" }
+    static var chosenDisplay: String { InstanceScope.current.defaults.string(forKey: displayKey) ?? "" }
 
-    /// The chosen display when it's connected; otherwise the notched screen, then the main screen.
-    private var screen: NSScreen? {
-        let chosen = Self.chosenDisplay
+    /// The chosen display when it's connected; otherwise the notched screen, then the main screen. The droplet uses the same display.
+    static func indicatorScreen() -> NSScreen? {
+        let chosen = chosenDisplay
         return NSScreen.screens.first { !chosen.isEmpty && $0.displayUUID == chosen }
             ?? NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main
     }
+
+    private var screen: NSScreen? { Self.indicatorScreen() }
 
     /// Centre the panel on the top edge of the chosen screen.
     private func place() {

@@ -45,9 +45,10 @@ struct LekonApplication: App {
     @State private var captureController: CaptureController?
     @State private var todayChip: TodayChipController?
     @State private var todayNotch: TodayNotchController?
+    @State private var indicators: TodayIndicators?
     @State private var morning: MorningController?
-    @AppStorage("showTodayChip", store: InstanceScope.current.defaults) private var showTodayChip = true
-    @AppStorage("todayChipStyle", store: InstanceScope.current.defaults) private var todayChipStyle = "notch"
+    @AppStorage(TodayIndicators.showKey, store: InstanceScope.current.defaults) private var showTodayChip = true
+    @AppStorage(TodayIndicatorStyle.key, store: InstanceScope.current.defaults) private var todayChipStyle = TodayIndicatorStyle.defaultStyle.rawValue
     @StateObject private var displays = DisplayList()
     @StateObject private var updates = Updates()
     @Environment(\.openWindow) private var openWindow
@@ -64,7 +65,8 @@ struct LekonApplication: App {
                         captureController?.capture.recoverPending()
                     }
                     if todayChip == nil {
-                        todayChip = TodayChipController(model: model)
+                        let chip = TodayChipController(model: model)
+                        todayChip = chip
                         let notch = TodayNotchController(model: model, capture: captureController?.capture)
                         let capture = captureController
                         notch.glance.actions = GlanceActions(
@@ -78,7 +80,9 @@ struct LekonApplication: App {
                         notch.opensMorning = { morning.openIfPending() }
                         self.morning = morning
                         todayNotch = notch
-                        applyTodayChip()
+                        let indicators = TodayIndicators(chip: chip, notch: notch, droplet: TodayDropletController(model: model, capture: notch.capture))
+                        self.indicators = indicators
+                        indicators.apply()
                     }
                     if InstanceScope.current.isolated { NSApp.windows.forEach { $0.setFrameAutosaveName("") } }
                     model.reload()
@@ -89,7 +93,7 @@ struct LekonApplication: App {
                     appDelegate.shutdown = { await model.suggestions.shutdown() }
                     appDelegate.killAll = { model.suggestions.killAllNow() }
                     #if DEBUG && canImport(E2EBridgeCore) && canImport(E2EBridgeAX)
-                    E2EHost.start(model: model, capture: captureController, notch: todayNotch, morning: morning, settings: { openSettings() })
+                    E2EHost.start(model: model, capture: captureController, notch: todayNotch, droplet: indicators?.droplet, morning: morning, settings: { openSettings() })
                     #endif
                 }
         }
@@ -115,11 +119,10 @@ struct LekonApplication: App {
                 Toggle("Show Today Chip", isOn: Binding(get: { showTodayChip }, set: { showTodayChip = $0; applyTodayChip() }))
                     .keyboardShortcut("t", modifiers: [.command, .shift])
                 Picker("Today Chip Style", selection: Binding(get: { todayChipStyle }, set: { todayChipStyle = $0; applyTodayChip() })) {
-                    Text("Notch").tag("notch")
-                    Text("Floating").tag("floating")
+                    ForEach(TodayIndicatorStyle.allCases) { Text($0.label).tag($0.rawValue) }
                 }
                 NotchDisplayPicker(title: "Notch Display", displays: displays)
-                    .disabled(todayChipStyle != "notch")
+                    .disabled(todayChipStyle == TodayIndicatorStyle.floating.rawValue)
             }
         }
     }
@@ -140,10 +143,7 @@ struct LekonApplication: App {
     }
 
     /// One style shows at a time; "Show Today Chip" hides whichever is selected.
-    private func applyTodayChip() {
-        todayChip?.setVisible(showTodayChip && todayChipStyle == "floating")
-        todayNotch?.setVisible(showTodayChip && todayChipStyle == "notch")
-    }
+    private func applyTodayChip() { indicators?.apply() }
 }
 
 @MainActor
@@ -485,7 +485,7 @@ func dueInput(_ due: Due?) -> String {
 enum E2EHost {
     private static var server: E2EBridgeServer?
 
-    static func start(model: AppModel, capture: CaptureController?, notch: TodayNotchController?, morning: MorningController?, settings: @escaping @MainActor () -> Void) {
+    static func start(model: AppModel, capture: CaptureController?, notch: TodayNotchController?, droplet: TodayDropletController?, morning: MorningController?, settings: @escaping @MainActor () -> Void) {
         guard server == nil else { return }
         if let refusal = model.e2eRefusal {
             FileHandle.standardError.write(Data("E2E bridge not started: \(refusal)\n".utf8))
@@ -536,6 +536,18 @@ enum E2EHost {
                 return notch?.layout.expanded ?? false
             }
             return .object(["expanded": .bool(expanded)])
+        }
+        // Hovering the droplet would move the user's pointer too. Without "expanded" it toggles.
+        bridge.registry.register("lekon.droplet.toggle") { args in
+            let expanded = await MainActor.run { () -> Bool in
+                if case .bool(let open)? = args?["expanded"] { droplet?.setExpanded(open) } else { droplet?.press() }
+                return droplet?.layout.expanded ?? false
+            }
+            return .object(["expanded": .bool(expanded)])
+        }
+        bridge.registry.register("lekon.droplet.bump") { _ in
+            await MainActor.run { droplet?.bump() }
+            return .object([:])
         }
         // Opens Settings without activating the app; the Glance and menu routes both bring Lekon forward.
         bridge.registry.register("lekon.settings.show") { _ in
