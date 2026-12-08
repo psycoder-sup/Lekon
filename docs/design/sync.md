@@ -1000,6 +1000,16 @@ observes the key and follows a change from another process while it runs.
   and Sign Out, Set a New Password and Delete Account, which still call the
   server, because the person asked for them; the Sync section and Sync Now are
   hidden.
+- **A pass already running** when sync goes off makes no further call: every
+  call goes through a gate (`SyncGate`) that `stop()` closes, because the
+  engine runs its pass in a task of its own that stopping the loop does not
+  reach. A request already sent finishes and its answer is acknowledged; a
+  change made after the switch went off stays on this Mac, and a staged pull
+  waits for the next pass, as after any failed call.
+- **Sign-out, deletion and first sign-in's Cancel** start nothing until they
+  are done: turning sync on meanwhile (in Settings or with `defaults write`)
+  is saved, and the loop starts at the next start of sync for an account
+  still signed in (a failed deletion, or the next launch).
 - **On** again runs `signedIn` as at launch: the loop starts and its first pass
   pushes what changed here and pulls what changed elsewhere, with the usual
   merge rules (§3). A first sign-in question that was dismissed by turning sync

@@ -49,6 +49,8 @@ final class AccountModel: ObservableObject {
     private var syncApplied: Bool
     private var syncSwitching: Task<Void, Never>?
     private var syncObservation: NSKeyValueObservation?
+    /// Sign-out, deletion or first sign-in's Cancel is running: the switch may turn on meanwhile, but sync starts again only after.
+    private var tearingDown = false
     private let replica: @MainActor () throws -> SyncReplica
     private let owner: OwnerCheck
     /// The sync loop and first sign-in; nil only in tests of the account alone.
@@ -108,6 +110,7 @@ final class AccountModel: ObservableObject {
     }
 
     private func startSync() async {
+        guard !tearingDown else { return }
         if case .signedIn(let user) = state { await sync?.signedIn(user) }
     }
 
@@ -200,6 +203,8 @@ final class AccountModel: ObservableObject {
     /// Signs out first, then keeps a detached copy or backs up and empties the store. Signed out either way, even if the second step fails.
     /// Remove is refused before signing out unless every row is already in the account, and checked again when it runs.
     func signOut(_ copy: LocalCopy) async {
+        tearingDown = true
+        defer { tearingDown = false }
         if copy == .remove {
             do {
                 if let refusal = try replica().removalRefusal() {
@@ -256,7 +261,8 @@ final class AccountModel: ObservableObject {
         busy = true
         error = nil
         status = nil
-        defer { busy = false }
+        tearingDown = true
+        defer { busy = false; tearingDown = false }
         // No pass may run against an account that is about to be gone; the loop starts again if the deletion fails.
         await sync?.stop()
         do {
@@ -264,6 +270,7 @@ final class AccountModel: ObservableObject {
         } catch {
             show(error)
             if let current = try? await session.state() { state = current }
+            tearingDown = false
             await startSync()
             return false
         }
@@ -282,6 +289,8 @@ final class AccountModel: ObservableObject {
 
     /// First sign-in's "Cancel" for a file of another account (sync.md §5): sign out and leave the file as it is, still that account's.
     func cancelFirstSignIn() async {
+        tearingDown = true
+        defer { tearingDown = false }
         await sync?.signingOut()
         _ = await run { _ = try await self.session.signOut() }
     }

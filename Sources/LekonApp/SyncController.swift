@@ -55,7 +55,7 @@ final class SyncController: ObservableObject {
     /// Counts poke sources; callbacks of an older one (stopped, or replaced after a sign-in) are dropped.
     private var pokeGeneration = 0
     private var engine: SyncEngine?
-    private var service: SyncService?
+    private var service: GatedSyncService?
     private var user: AccountUser?
     private var loop: Task<Void, Never>?
     private var watcher: Task<Void, Never>?
@@ -66,9 +66,11 @@ final class SyncController: ObservableObject {
     private var notBefore: Date?
     private var lastPending = 0
     private var lastDeviceCheck: Date?
-    /// Bumped when sync is turned off or the account goes: a first sign-in that started before drops its answer instead of acting on it, since a
-    /// newer one may already run (sync turned off and on again while the account was being checked).
-    private var setupGeneration = 0
+    /// Closed when sync is turned off or the account goes: the old service's calls fail at once, and a first sign-in that started before drops
+    /// its answer instead of acting on it, since a newer one may already run (sync turned off and on again while the account was being checked).
+    private let gate: SyncGate
+    /// Sign-out or deletion is running: nothing may start a loop against the account until it is done.
+    private var tearingDown = false
     /// First sign-in's adoption while it runs, so a newer first sign-in waits for it rather than adopting the file a second time.
     private var adopting: Task<URL?, Error>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -105,6 +107,7 @@ final class SyncController: ObservableObject {
         self.realtimePollInterval = max(pollInterval, realtimePollInterval)
         self.pokeJitter = pokeJitter
         self.defaults = defaults
+        self.gate = SyncGate(defaults: defaults)
     }
 
     /// The real poke: Realtime on the account's own `sync_heads` row, with the session's token.
@@ -140,13 +143,14 @@ final class SyncController: ObservableObject {
     /// Signed in (at launch with a stored session, or just now): start syncing if the file belongs to this account, or ask first sign-in's question.
     /// Nothing changes on this Mac before the user answers, and nothing is sent before the account is checked.
     func signedIn(_ user: AccountUser) async {
-        guard let configuration, defaults.syncEnabled else { return }
+        guard let configuration, defaults.syncEnabled, !tearingDown else { return }
         if self.user == user, isRunning || setup != .none { return }
         self.user = user
-        let service = makeService(configuration, session)
+        let generation = gate.epoch
+        let service = GatedSyncService(inner: makeService(configuration, session), gate: gate, epoch: generation)
         self.service = service
         if let adopting { _ = await adopting.result }
-        let generation = setupGeneration
+        guard generation == gate.epoch else { return }
         let summary: SyncReplica.LocalSummary
         do { summary = try replica().localSummary() } catch {
             setup = .failed("Lekon could not read the tasks on this Mac: \(error.localizedDescription)")
@@ -158,10 +162,10 @@ final class SyncController: ObservableObject {
         setup = .checking
         do {
             let peek = try await service.pull(after: 0, maxRows: 1)
-            guard generation == setupGeneration else { return }
+            guard generation == gate.epoch else { return }
             if peek.rows.isEmpty { await join(.merge) } else { setup = .askMerge }
         } catch {
-            guard generation == setupGeneration else { return }
+            guard generation == gate.epoch else { return }
             setup = .failed(Self.describe(error))
         }
     }
@@ -177,7 +181,7 @@ final class SyncController: ObservableObject {
     /// First sign-in's answer: back up, join the account (merge or replace), then sync.
     func join(_ adoption: SyncReplica.Adoption) async {
         guard let user else { return }
-        let generation = setupGeneration
+        let generation = gate.epoch
         setup = .working
         do {
             let replica = try replica()
@@ -187,12 +191,12 @@ final class SyncController: ObservableObject {
             defer { if adopting == adopt { adopting = nil } }
             backup = try await adopt.value
             // Joined, but sync was turned off meanwhile: the next first sign-in finds the file in the account and starts the loop.
-            guard generation == setupGeneration else { return }
+            guard generation == gate.epoch else { return }
             setup = .none
             if adoption == .replace { didChangeStore?() }
             start()
         } catch {
-            guard generation == setupGeneration else { return }
+            guard generation == gate.epoch else { return }
             setup = .failed("Lekon could not set up sync on this Mac: \(error.localizedDescription) Nothing was changed.")
         }
     }
@@ -202,7 +206,10 @@ final class SyncController: ObservableObject {
     // MARK: The loop
 
     private func start() {
-        guard loop == nil, defaults.syncEnabled, let service, let replica = try? replica() else { return }
+        guard loop == nil, defaults.syncEnabled, !tearingDown, let current = service, let replica = try? replica() else { return }
+        // A stop closed the gate of the service made at sign-in; this loop's calls belong to the epoch it starts in.
+        let service = GatedSyncService(inner: current.inner, gate: gate, epoch: gate.epoch)
+        self.service = service
         setup = .none
         let engine = SyncEngine(replica: replica, service: service)
         self.engine = engine
@@ -370,7 +377,10 @@ final class SyncController: ObservableObject {
     func syncNowAndWait() async -> SyncStatus? {
         guard let engine else { return status }
         manualRequested = false
+        let epoch = gate.epoch
         let report = await engine.sync(manual: true)
+        // Sync was turned off or the account went meanwhile: the pass's last word is not this Mac's state any more.
+        guard epoch == gate.epoch else { return status }
         let settled = await settle(report)
         status = settled.status
         if report.changed > 0 { didChangeStore?() }
@@ -404,8 +414,10 @@ final class SyncController: ObservableObject {
         observers.append((workspace, token))
     }
 
-    /// Stops the loop and waits for a pass that is running, so sign-out never detaches the file under an apply.
+    /// Stops the loop and waits for a pass that is running, so sign-out never detaches the file under an apply. Closing the gate first ends the
+    /// pass's further calls to the server.
     func stop() async {
+        gate.close()
         let running = loop
         loop = nil
         watcher?.cancel()
@@ -424,7 +436,6 @@ final class SyncController: ObservableObject {
     /// Sync turned off: stop, and forget the status and any first sign-in question. The session and the file's account stay, so turning sync
     /// on again runs `signedIn` once more: it starts the loop, whose first pass sends what changed here meanwhile.
     func pause() async {
-        setupGeneration += 1
         await stop()
         status = nil
         setup = .none
@@ -433,10 +444,11 @@ final class SyncController: ObservableObject {
 
     /// Sign-out: stop, and take this Mac out of the account's devices so it never keeps Suggestions to itself.
     func signingOut() async {
-        setupGeneration += 1
+        tearingDown = true
+        defer { tearingDown = false }
         await stop()
-        // With sync off since launch no service was made, but the device row is still there.
-        let server = service ?? configuration.map { makeService($0, session) }
+        // Not the gated service, closed above; and with sync off since launch none was made, but the device row is still there.
+        let server = configuration.map { makeService($0, session) }
         if let server, let id = try? replica().deviceId() { try? await server.deleteDevice(id) }
         status = nil
         setup = .none
@@ -447,7 +459,8 @@ final class SyncController: ObservableObject {
 
     /// The account was deleted on the server, with its devices: stop and forget it, without any call.
     func accountDeleted() async {
-        setupGeneration += 1
+        tearingDown = true
+        defer { tearingDown = false }
         await stop()
         status = nil
         setup = .none

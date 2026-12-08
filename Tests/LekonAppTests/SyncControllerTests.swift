@@ -24,6 +24,9 @@ private actor Server: SyncService {
     var pullCalls = 0
     var deviceCalls = 0
     var pullDelay: UInt64 = 0
+    var pushDelay: UInt64 = 0
+    var deleteDelay: UInt64 = 0
+    var deleteCalls = 0
     var calls: Int { pushCalls + pullCalls + deviceCalls }
     var refuseNotEntitled = false
 
@@ -31,6 +34,7 @@ private actor Server: SyncService {
 
     func push(_ body: Data) async throws -> PushAnswer {
         pushCalls += 1
+        if pushDelay > 0 { try? await Task.sleep(nanoseconds: pushDelay) }
         if let pushError { throw pushError }
         if refuseNotEntitled { throw SyncRefusal(code: "not_entitled", status: 403, serverTime: Date()) }
         if offline { throw SyncTransportError.offline("offline") }
@@ -57,7 +61,11 @@ private actor Server: SyncService {
     }
     func save(device: DeviceRecord) async throws { deviceCalls += 1; devicesTable[device.id] = device }
     func setSuggestions(device id: String, on: Bool) async throws { devicesTable[id]?.suggestionsOn = on }
-    func deleteDevice(_ id: String) async throws { devicesTable[id] = nil }
+    func deleteDevice(_ id: String) async throws {
+        deleteCalls += 1
+        if deleteDelay > 0 { try? await Task.sleep(nanoseconds: deleteDelay) }
+        devicesTable[id] = nil
+    }
     func entitlement() async throws -> Entitlement? { nil }
 }
 
@@ -353,9 +361,10 @@ private func eventually(_ seconds: TimeInterval = 5, _ condition: () async throw
 
 /// Settings → Account's sync switch (sync.md, "Turning sync off"), driven through the account model as the toggle and `defaults write` drive it.
 @MainActor
-private func switchedAccount(_ store: LekonStore, server: Server, poke: FakePoke? = nil) -> (AccountModel, SyncController) {
+private func switchedAccount(_ store: LekonStore, server: Server, poke: FakePoke? = nil, http: StubHTTP? = nil) -> (AccountModel, SyncController) {
     let defaults = UserDefaults(suiteName: "lekon-sync-switch-\(UUID().uuidString)")!
-    let session = AccountSession(configuration: remote, store: MemorySessionStore(stored))
+    let session = http.map { AccountSession(configuration: remote, store: MemorySessionStore(stored), http: $0.session) }
+        ?? AccountSession(configuration: remote, store: MemorySessionStore(stored))
     let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, poke: poke?.factory,
                               pollInterval: 3600, pokeJitter: 0...0, defaults: defaults)
     return (AccountModel(session: session, replica: { SyncReplica(store: store) }, sync: sync), sync)
@@ -481,6 +490,62 @@ private func switchedAccount(_ store: LekonStore, server: Server, poke: FakePoke
         let backups = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("Lekon-before-sync-") }
         #expect(backups.count == 1)
         await sync.signingOut()
+    }
+
+    @Test func aPassRunningWhenSyncTurnsOffSendsNothingMadeAfter() async throws {
+        let server = Server(), store = try tempStore()
+        let (account, sync) = switchedAccount(store, server: server)
+        await account.load()
+        _ = await sync.syncNowAndWait()
+        await server.set { $0.pushDelay = 800_000_000 }
+        let before = await server.pushCalls
+        _ = try store.capture(Capture(title: "On the wire"))
+        sync.syncNow()
+        #expect(await eventually { await server.pushCalls > before })
+        let pausing = Task { await account.setSyncEnabled(false) }
+        #expect(await eventually { !account.syncEnabled })
+        _ = try store.capture(Capture(title: "Made after off"))
+        await pausing.value
+        #expect(!sync.isRunning)
+        let titles = await server.rows.values.compactMap { row -> String? in if case .text(let title)? = row.row.fields["title"] { title } else { nil } }
+        #expect(titles.contains("On the wire"), "a request already sent finishes and counts")
+        #expect(!titles.contains("Made after off"), "a change made after sync was off stays on this Mac")
+        let calls = await server.calls
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(await server.calls == calls, "the pass makes no more calls")
+    }
+
+    @Test func turningSyncOnDuringSignOutStartsNothing() async throws {
+        let server = Server(), store = try tempStore()
+        let (account, sync) = switchedAccount(store, server: server)
+        await account.load()
+        _ = await sync.syncNowAndWait()
+        await account.setSyncEnabled(false)
+        await server.set { $0.deleteDelay = 800_000_000 }
+        let signingOut = Task { await sync.signingOut() }
+        #expect(await eventually { await server.deleteCalls > 0 })
+        await account.setSyncEnabled(true)
+        await signingOut.value
+        #expect(!sync.isRunning, "sign-out leaves the loop stopped")
+        await sync.stop()
+    }
+
+    @Test func turningSyncOnDuringTheWholeSignOutStartsNothing() async throws {
+        let server = Server(), store = try tempStore()
+        let http = StubHTTP { _ in (204, Data()) }
+        let (account, sync) = switchedAccount(store, server: server, http: http)
+        await account.load()
+        _ = await sync.syncNowAndWait()
+        await account.setSyncEnabled(false)
+        await server.set { $0.deleteDelay = 800_000_000 }
+        let signingOut = Task { await account.signOut(.keep) }
+        #expect(await eventually { await server.deleteCalls > 0 })
+        await account.setSyncEnabled(true)
+        #expect(!sync.isRunning)
+        await signingOut.value
+        #expect(account.state == .signedOut && !sync.isRunning)
+        #expect(try SyncReplica(store: store).accountId() == nil, "the copy is detached, as Keep a Copy does")
+        await sync.stop()
     }
 
     @Test func aQuickOffAndOnEndsRunning() async throws {
