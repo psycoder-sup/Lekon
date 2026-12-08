@@ -11,7 +11,7 @@ import LekonSyncEngine
 /// poke (another device of the account pushed), on a timer as the fallback (every `realtimePollInterval` while the poke is subscribed, every
 /// `pollInterval` while it is not), shortly after a local change from any process (the MCP helper included), on wake, and on Sync Now. A lapsed
 /// account stops the poke and polling and syncs only when asked (§9); a lasting apply error waits for Sync Now. Nothing here runs while the build
-/// is unconfigured or nobody is signed in.
+/// is unconfigured, nobody is signed in, or sync is turned off in Settings (`UserDefaults.syncEnabled`).
 @MainActor
 final class SyncController: ObservableObject {
     /// First sign-in's questions (§5), shown in Settings → Account.
@@ -40,7 +40,8 @@ final class SyncController: ObservableObject {
     private let configuration: AccountConfiguration?
     private let session: AccountSession
     private let replica: @MainActor () throws -> SyncReplica
-    private let makeService: (AccountConfiguration, AccountSession) -> SyncService
+    /// The third argument is asked before every HTTP attempt (`SupabaseSyncService.admit`), so a closed gate also stops refreshes and second tries.
+    private let makeService: (AccountConfiguration, AccountSession, @escaping @Sendable () throws -> Void) -> SyncService
     private let pollInterval: TimeInterval
     private let realtimePollInterval: TimeInterval
     private let makePoke: PokeFactory?
@@ -55,7 +56,7 @@ final class SyncController: ObservableObject {
     /// Counts poke sources; callbacks of an older one (stopped, or replaced after a sign-in) are dropped.
     private var pokeGeneration = 0
     private var engine: SyncEngine?
-    private var service: SyncService?
+    private var service: GatedSyncService?
     private var user: AccountUser?
     private var loop: Task<Void, Never>?
     private var watcher: Task<Void, Never>?
@@ -66,6 +67,13 @@ final class SyncController: ObservableObject {
     private var notBefore: Date?
     private var lastPending = 0
     private var lastDeviceCheck: Date?
+    /// Closed when sync is turned off or the account goes: the old service's calls fail at once, and a first sign-in that started before drops
+    /// its answer instead of acting on it, since a newer one may already run (sync turned off and on again while the account was being checked).
+    private let gate: SyncGate
+    /// Sign-out or deletion is running: nothing may start a loop against the account until it is done.
+    private var tearingDown = false
+    /// First sign-in's adoption while it runs, so a newer first sign-in waits for it rather than adopting the file a second time.
+    private var adopting: Task<URL?, Error>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     let defaults: UserDefaults
 
@@ -87,7 +95,9 @@ final class SyncController: ObservableObject {
                              _ onPoke: @escaping @Sendable (RealtimePoke.Change) -> Void) -> PokeSource
 
     init(configuration: AccountConfiguration?, session: AccountSession, replica: @escaping @MainActor () throws -> SyncReplica,
-         service: @escaping (AccountConfiguration, AccountSession) -> SyncService = { SupabaseSyncService(configuration: $0, session: $1) },
+         service: @escaping (AccountConfiguration, AccountSession, @escaping @Sendable () throws -> Void) -> SyncService = {
+             SupabaseSyncService(configuration: $0, session: $1, admit: $2)
+         },
          poke: PokeFactory? = nil,
          pollInterval: TimeInterval = SyncController.defaultPollInterval, realtimePollInterval: TimeInterval = SyncController.defaultRealtimePollInterval,
          pokeJitter: ClosedRange<TimeInterval> = 0.5...3, defaults: UserDefaults = InstanceScope.current.defaults) {
@@ -100,6 +110,7 @@ final class SyncController: ObservableObject {
         self.realtimePollInterval = max(pollInterval, realtimePollInterval)
         self.pokeJitter = pokeJitter
         self.defaults = defaults
+        self.gate = SyncGate(defaults: defaults)
     }
 
     /// The real poke: Realtime on the account's own `sync_heads` row, with the session's token.
@@ -135,11 +146,14 @@ final class SyncController: ObservableObject {
     /// Signed in (at launch with a stored session, or just now): start syncing if the file belongs to this account, or ask first sign-in's question.
     /// Nothing changes on this Mac before the user answers, and nothing is sent before the account is checked.
     func signedIn(_ user: AccountUser) async {
-        guard let configuration else { return }
+        guard let configuration, defaults.syncEnabled, !tearingDown else { return }
         if self.user == user, isRunning || setup != .none { return }
         self.user = user
-        let service = makeService(configuration, session)
+        let generation = gate.epoch
+        let service = GatedSyncService(inner: makeService(configuration, session, gate.admitting(generation)), gate: gate, epoch: generation)
         self.service = service
+        if let adopting { _ = await adopting.result }
+        guard generation == gate.epoch else { return }
         let summary: SyncReplica.LocalSummary
         do { summary = try replica().localSummary() } catch {
             setup = .failed("Lekon could not read the tasks on this Mac: \(error.localizedDescription)")
@@ -151,8 +165,10 @@ final class SyncController: ObservableObject {
         setup = .checking
         do {
             let peek = try await service.pull(after: 0, maxRows: 1)
+            guard generation == gate.epoch else { return }
             if peek.rows.isEmpty { await join(.merge) } else { setup = .askMerge }
         } catch {
+            guard generation == gate.epoch else { return }
             setup = .failed(Self.describe(error))
         }
     }
@@ -168,15 +184,22 @@ final class SyncController: ObservableObject {
     /// First sign-in's answer: back up, join the account (merge or replace), then sync.
     func join(_ adoption: SyncReplica.Adoption) async {
         guard let user else { return }
+        let generation = gate.epoch
         setup = .working
         do {
             let replica = try replica()
             let account = user.id
-            backup = try await Task.detached { try replica.adopt(account: account, as: adoption) }.value
+            let adopt = Task.detached { try replica.adopt(account: account, as: adoption) }
+            adopting = adopt
+            defer { if adopting == adopt { adopting = nil } }
+            backup = try await adopt.value
+            // Joined, but sync was turned off meanwhile: the next first sign-in finds the file in the account and starts the loop.
+            guard generation == gate.epoch else { return }
             setup = .none
             if adoption == .replace { didChangeStore?() }
             start()
         } catch {
+            guard generation == gate.epoch else { return }
             setup = .failed("Lekon could not set up sync on this Mac: \(error.localizedDescription) Nothing was changed.")
         }
     }
@@ -186,7 +209,13 @@ final class SyncController: ObservableObject {
     // MARK: The loop
 
     private func start() {
-        guard loop == nil, let service, let replica = try? replica() else { return }
+        guard loop == nil, defaults.syncEnabled, !tearingDown, let current = service, let replica = try? replica() else { return }
+        // A stop closed the gate of the service made at sign-in; this loop's calls belong to the epoch it starts in.
+        guard let configuration else { return }
+        let epoch = gate.epoch
+        let service = current.epoch == epoch ? current
+            : GatedSyncService(inner: makeService(configuration, session, gate.admitting(epoch)), gate: gate, epoch: epoch)
+        self.service = service
         setup = .none
         let engine = SyncEngine(replica: replica, service: service)
         self.engine = engine
@@ -354,7 +383,10 @@ final class SyncController: ObservableObject {
     func syncNowAndWait() async -> SyncStatus? {
         guard let engine else { return status }
         manualRequested = false
+        let epoch = gate.epoch
         let report = await engine.sync(manual: true)
+        // Sync was turned off or the account went meanwhile: the pass's last word is not this Mac's state any more.
+        guard epoch == gate.epoch else { return status }
         let settled = await settle(report)
         status = settled.status
         if report.changed > 0 { didChangeStore?() }
@@ -388,8 +420,13 @@ final class SyncController: ObservableObject {
         observers.append((workspace, token))
     }
 
-    /// Stops the loop and waits for a pass that is running, so sign-out never detaches the file under an apply.
+    /// Stops the loop and waits for a pass that is running, so sign-out never detaches the file under an apply. Closing the gate first ends the
+    /// pass's further calls to the server.
     func stop() async {
+        gate.close()
+        // The close ends a first sign-in's check or join that is running; it drops its answer, so this Mac would show it forever. Cleared, the
+        // next `signedIn` checks again, after waiting for an adoption already under way.
+        if setup == .checking || setup == .working { setup = .none }
         let running = loop
         loop = nil
         watcher?.cancel()
@@ -405,10 +442,23 @@ final class SyncController: ObservableObject {
         engine = nil
     }
 
+    /// Sync turned off: stop, and forget the status and any first sign-in question. The session and the file's account stay, so turning sync
+    /// on again runs `signedIn` once more: it starts the loop, whose first pass sends what changed here meanwhile.
+    func pause() async {
+        await stop()
+        status = nil
+        setup = .none
+        lastDeviceCheck = nil
+    }
+
     /// Sign-out: stop, and take this Mac out of the account's devices so it never keeps Suggestions to itself.
     func signingOut() async {
+        tearingDown = true
+        defer { tearingDown = false }
         await stop()
-        if let service, let id = try? replica().deviceId() { try? await service.deleteDevice(id) }
+        // Not the gated service, closed above; and with sync off since launch none was made, but the device row is still there.
+        let server = configuration.map { makeService($0, session, {}) }
+        if let server, let id = try? replica().deviceId() { try? await server.deleteDevice(id) }
         status = nil
         setup = .none
         user = nil
@@ -418,6 +468,8 @@ final class SyncController: ObservableObject {
 
     /// The account was deleted on the server, with its devices: stop and forget it, without any call.
     func accountDeleted() async {
+        tearingDown = true
+        defer { tearingDown = false }
         await stop()
         status = nil
         setup = .none
@@ -450,7 +502,7 @@ final class SyncController: ObservableObject {
 
     /// Hourly, and after Suggestions changes here: register this Mac, obey a move of Suggestions to another Mac, or push this Mac's claim.
     private func checkDevices(force: Bool = false) async {
-        guard let service, let replica = try? replica(), let me = try? replica.deviceId() else { return }
+        guard defaults.syncEnabled, let service, let replica = try? replica(), let me = try? replica.deviceId() else { return }
         if !force, let last = lastDeviceCheck, Date().timeIntervalSince(last) < 60 * 60 { return }
         guard let devices = try? await service.devices() else { return }
         lastDeviceCheck = Date()

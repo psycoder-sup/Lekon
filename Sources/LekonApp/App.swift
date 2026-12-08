@@ -617,8 +617,15 @@ enum E2EHost {
             await MainActor.run {
                 let account: String = switch model.account.state { case .unconfigured: "unconfigured"; case .signedOut: "signedOut"; case .signedIn: "signedIn" }
                 return .object(["account": .string(account), "phase": .string(model.account.sync?.status.map { String(describing: $0.phase) } ?? "none"),
-                                "realtime": .bool(model.account.sync?.realtimeSubscribed ?? false), "running": .bool(model.account.sync?.isRunning ?? false)])
+                                "realtime": .bool(model.account.sync?.realtimeSubscribed ?? false), "running": .bool(model.account.sync?.isRunning ?? false),
+                                "enabled": .bool(model.account.syncEnabled)])
             }
+        }
+        // Settings → Account's sync switch, as its toggle sets it.
+        bridge.registry.register("lekon.sync.setEnabled") { args in
+            guard let on = args?["on"]?.boolValue else { throw E2EOpError(code: "invalid_args", message: "on is required") }
+            await model.account.setSyncEnabled(on)
+            return .object(["enabled": .bool(await MainActor.run { model.account.syncEnabled })])
         }
         bridge.registry.register("lekon.sync.deleteAccount") { args in
             guard let password = args?["password"]?.stringValue else { throw E2EOpError(code: "invalid_args", message: "password is required") }

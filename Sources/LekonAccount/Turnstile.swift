@@ -78,6 +78,9 @@ public enum AccountText {
     public static let syncTitle = "Sync (beta)"
     public static let unavailable = "Sync is available in official Lekon releases."
     public static let unavailableDetail = "This copy of Lekon was built without a sync server, so it keeps everything on this Mac and never connects to one."
+    /// Settings → Account with the sync switch off (sync.md, "Turning sync off").
+    public static let syncOffSignedOut = "Sync is off. Lekon keeps everything on this Mac and does not connect to the sync server. Turn sync on to sign in or create an account."
+    public static let syncOffSignedIn = "Sync is off. Lekon does not connect to the sync server, and you stay signed in. Changes you make on this Mac wait here and go to your account when you turn sync on again."
     public static let privacyURL = URL(string: "https://psycoder.dev/lekon/privacy")!
     public static let termsURL = URL(string: "https://psycoder.dev/lekon/terms")!
 

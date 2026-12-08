@@ -113,9 +113,11 @@ public struct SupabaseSyncService: SyncService {
     let configuration: AccountConfiguration
     let session: AccountSession
     let http: URLSession
+    /// Asked before every HTTP attempt, a token refresh and a second try included; throwing ends the call there. The app's sync switch closes it.
+    let admit: @Sendable () throws -> Void
 
-    public init(configuration: AccountConfiguration, session: AccountSession, http: URLSession = .shared) {
-        self.configuration = configuration; self.session = session; self.http = http
+    public init(configuration: AccountConfiguration, session: AccountSession, http: URLSession = .shared, admit: @escaping @Sendable () throws -> Void = {}) {
+        self.configuration = configuration; self.session = session; self.http = http; self.admit = admit
     }
 
     public func push(_ body: Data) async throws -> PushAnswer {
@@ -184,6 +186,7 @@ public struct SupabaseSyncService: SyncService {
     private func send(_ path: String, query: [URLQueryItem] = [], method: String = "POST", body: Data?, prefer: String? = nil) async throws -> Data {
         var rejected: String?
         for _ in 0..<2 {
+            try admit()
             let token: String
             do { token = try await session.validSession(rejecting: rejected).accessToken } catch let error as AccountError {
                 switch error {
@@ -205,6 +208,7 @@ public struct SupabaseSyncService: SyncService {
             if let prefer { request.setValue(prefer, forHTTPHeaderField: "Prefer") }
             request.httpBody = body
             request.httpShouldHandleCookies = false
+            try admit()
             let data: Data, response: URLResponse
             do { (data, response) = try await http.data(for: request) } catch let error as URLError {
                 throw SyncTransportError.offline(error.localizedDescription)

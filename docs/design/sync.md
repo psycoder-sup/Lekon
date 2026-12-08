@@ -981,6 +981,54 @@ Signed out — the default, and forever for anyone who never signs in — Lekon 
 exactly today's app: no network call, no account UI beyond a "Sign in to sync"
 row in Settings.
 
+### Turning sync off
+
+Settings → Account → **Sync this Mac** turns sync off and on without signing
+out (added 2026-12-08). It is one key, `syncEnabled`, in the app's preferences
+(`UserDefaults`, the same store as every other setting; an e2e instance's own
+suite). The key is absent until the switch is first used, and absent means on,
+so nothing changes for anyone who never touches it. `defaults write
+app.lekon.mac syncEnabled -bool false` turns it off from Terminal; the app
+observes the key and follows a change from another process while it runs.
+
+- **Off** stops the sync loop, the Realtime poke, the device check and every
+  call to the sync server, and clears the status. The session stays in the
+  Keychain and the file stays attached to its account (`account_id` and the
+  pull cursor are kept). Local edits keep stamping `sync_clocks` as usual, so
+  they wait as pending. A first sign-in question that was showing goes away,
+  with nothing decided. Settings shows the account with "Signed in, sync off"
+  and Sign Out, Set a New Password and Delete Account, which still call the
+  server, because the person asked for them; the Sync section and Sync Now are
+  hidden.
+- **A pass already running** when sync goes off makes no further call: every
+  call goes through a gate (`SyncGate`) that `stop()` closes, because the
+  engine runs its pass in a task of its own that stopping the loop does not
+  reach. The gate is asked before every HTTP attempt
+  (`SupabaseSyncService.admit`), so a token refresh, the second try after a
+  refused token and a device row's add after its update are stopped too. A
+  request already sent finishes and its answer is acknowledged; a
+  change made after the switch went off stays on this Mac, and a staged pull
+  waits for the next pass, as after any failed call.
+- **Stopping during first sign-in's check or join** (sync off, or Delete
+  Account, which stops sync first) clears that step instead of leaving
+  "Checking your account…" behind; when sync starts again, first sign-in
+  checks again, after an adoption already under way has finished.
+- **Sign-out, deletion and first sign-in's Cancel** start nothing until they
+  are done: turning sync on meanwhile (in Settings or with `defaults write`)
+  is saved, and the loop starts at the next start of sync for an account
+  still signed in (a failed deletion, or the next launch).
+- **On** again runs `signedIn` as at launch: the loop starts and its first pass
+  pushes what changed here and pulls what changed elsewhere, with the usual
+  merge rules (§3). A first sign-in question that was dismissed by turning sync
+  off is asked again. A session the server ended meanwhile shows signed out at
+  that first pass, as after any long sleep.
+- **Signed out and off**, Settings shows only the switch, a sentence and the
+  privacy notice, with no sign-in form; Lekon makes no network call, as when
+  signed out with sync on.
+- **A build with no sync server** shows no switch: "Sync is available in
+  official Lekon releases." is unchanged.
+- The MCP helper never syncs, so the switch does not concern it.
+
 ### Account deletion
 
 Settings → Account → **Delete account** asks for the password, a confirmation
