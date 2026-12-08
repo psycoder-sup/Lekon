@@ -968,8 +968,8 @@ and a Turnstile check, then calls a Supabase Edge Function `delete-account`.
 The function verifies the caller's JWT and calls `auth.admin.deleteUser(uid)` with the
 service role key, which exists only in the Edge Function's environment.
 `on delete cascade` removes every synced row and the user's `sync_heads`.
-The tasks on the Mac stay as a detached local copy (phase 6, below). Deleted data
-remains only in the owner's encrypted backups until they age out (§6). The
+The tasks on the Mac stay as a detached local copy (phase 6, below). No backups
+are kept for now (§6), so nothing of a deleted account remains on the server. The
 iPhone app will need the same button (App Store rule 5.1.1(v)).
 
 ### Sign in with Apple
@@ -1035,12 +1035,18 @@ and recent summaries; recheck before launch.
 | Pausing | Paused after 7 days of low activity | Active users keep it awake. When paused, sync fails and the app says "Sync server is asleep" and keeps working; the owner restores the project from the dashboard. No keep-alive pinger is shipped. |
 | Auth users | 50,000 MAU | Not a constraint. |
 | Projects | 2 active free projects per account | One for production. Tests use the local Supabase CLI stack, not a second hosted project. |
-| Backups | None (no daily backup, no point-in-time recovery) | The owner's routine below. Every signed-in device also holds a full copy. |
+| Backups | None (no daily backup, no point-in-time recovery) | None: the owner's routine below is not run for now. Every signed-in device holds a full copy. |
 | Email | Built-in sender: team members only, about 2 per hour | Unused: Confirm email and secure password change are off, so no auth email is sent. |
 | Leaked password protection | Pro only | Turned on with Pro. |
 | Realtime | Concurrent connection and message caps | One tiny message per push; watched as a Pro signal. |
 
 ### The owner's backup routine while on free
+
+> **Not run for now.** The owner decided on 2026-12-07 not to run the weekly
+> backup, so the hosted project has no backups (the free plan keeps none). The
+> app no longer mentions backups. The routine below is kept as reference for if
+> it is turned on later; turning it on means putting the retention sentence
+> back into the privacy notice (§8) and the delete-account text.
 
 - **Weekly**, a launchd job on the owner's Mac runs `supabase db dump` three
   times against the production database: roles (`--role-only`), schema, and
@@ -1052,7 +1058,7 @@ and recent summaries; recheck before launch.
   cloud storage only inside that encrypted image.
 - **Keep** 8 weekly and 3 monthly dumps; delete older ones. So a deleted
   account's data is gone from backups within about three months, which the
-  privacy notice says.
+  privacy notice would then need to say again.
 - **Quarterly**, restore the latest dump into a local `supabase start` stack and
   run the isolation tests against it, so a backup is known to restore.
 - A failed dump (for example because the project paused) raises a macOS
@@ -1201,9 +1207,8 @@ always in Settings → Account:
 > them. They are encrypted on the way and on the server's disks, but they are
 > **not end-to-end encrypted: Lekon's developer can read them.** They are used
 > only to sync your devices: never sold, shared, analysed, or used to train AI.
-> Weekly backups are kept for up to three months. Delete your account in
-> Settings at any time to remove your data from the server. Without sync,
-> nothing leaves this Mac.
+> Delete your account in Settings at any time to remove your data from the
+> server. Without sync, nothing leaves this Mac.
 > Sync is in **beta**: free while the beta lasts, and it may change or stop.
 > Your tasks on this Mac keep working whatever happens to sync.
 
@@ -1220,8 +1225,8 @@ privacy and terms pages.
   password hash kept by Supabase, synced tables, sign-in times and IP addresses
   in Supabase's auth logs, the Turnstile check run by Cloudflare), purpose
   (sync only), where (Supabase, Seoul), who can read it (the developer),
-  retention (until the user deletes the account; backups up to three months;
-  inactive accounts are kept), how to delete (in the app, or by writing to the
+  retention (until the user deletes the account; no backups are kept, see
+  §6; inactive accounts are kept), how to delete (in the app, or by writing to the
   contact address), and the contact. Korea's personal information law likely
   applies to a service offered to people in Korea; this design is not legal
   advice.

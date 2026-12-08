@@ -58,6 +58,15 @@ private struct Owner: OwnerCheck {
     }
 }
 
+@Suite struct AccountTextTests {
+    /// The hosted project keeps no backups (docs/SYNC_OPERATIONS.md, "Backups"), so nothing the user reads may promise one.
+    @Test func promisesNoBackups() {
+        let shown = AccountText.noticeParagraphs + [AccountText.deleteSummary, AccountText.deleteDetail, AccountText.deleteWarning, AccountText.deleted]
+        for text in shown { #expect(!text.localizedCaseInsensitiveContains("backup"), "\(text)") }
+        #expect(AccountText.noticeParagraphs[1] == "Delete your account in Settings at any time to remove your data from the server. Without sync, nothing leaves this Mac.")
+    }
+}
+
 @Suite struct TurnstileTests {
     let page = Turnstile.pageURL
 

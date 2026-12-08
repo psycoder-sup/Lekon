@@ -85,7 +85,7 @@ public enum AccountText {
     /// The privacy notice of sync.md §8, word for word. Shown on Create account, which needs it accepted, and always in Settings → Account.
     public static let noticeParagraphs: [String] = [
         "Your tasks, projects and contexts are copied to a server run by Lekon's developer, on Supabase in Seoul, South Korea, so your other devices can get them. They are encrypted on the way and on the server's disks, but they are **not end-to-end encrypted: Lekon's developer can read them.** They are used only to sync your devices: never sold, shared, analysed, or used to train AI.",
-        "Weekly backups are kept for up to three months. Delete your account in Settings at any time to remove your data from the server. Without sync, nothing leaves this Mac.",
+        "Delete your account in Settings at any time to remove your data from the server. Without sync, nothing leaves this Mac.",
         "Sync is in **beta**: free while the beta lasts, and it may change or stop. Your tasks on this Mac keep working whatever happens to sync.",
     ]
     /// The two extra points Create account asks the user to accept with the notice (sync.md §4).
@@ -97,7 +97,7 @@ public enum AccountText {
 
     /// Settings → Account → Delete Account (sync.md §4, "Account deletion").
     public static let deleteSummary = "Deleting your account removes it and everything in it from the sync server. The tasks on this Mac stay here."
-    public static let deleteDetail = "Lekon deletes your account and every task, project and context in it from the sync server. Your other devices are signed out and keep their own copies. The tasks on this Mac stay here as a local copy that no longer belongs to any account. Copies in the weekly backups are gone within three months. Enter your password to confirm."
+    public static let deleteDetail = "Lekon deletes your account and every task, project and context in it from the sync server. Your other devices are signed out and keep their own copies. The tasks on this Mac stay here as a local copy that no longer belongs to any account. Enter your password to confirm."
     public static let deleteQuestion = "Delete your Lekon account?"
     public static let deleteWarning = "This cannot be undone. Your account and everything in it are deleted from the sync server. Your tasks stay on this Mac."
     public static let deleted = "Your account is deleted from the sync server. Your tasks stay on this Mac, which works on its own."
