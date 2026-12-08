@@ -11,7 +11,7 @@ import LekonSyncEngine
 /// poke (another device of the account pushed), on a timer as the fallback (every `realtimePollInterval` while the poke is subscribed, every
 /// `pollInterval` while it is not), shortly after a local change from any process (the MCP helper included), on wake, and on Sync Now. A lapsed
 /// account stops the poke and polling and syncs only when asked (§9); a lasting apply error waits for Sync Now. Nothing here runs while the build
-/// is unconfigured or nobody is signed in.
+/// is unconfigured, nobody is signed in, or sync is turned off in Settings (`UserDefaults.syncEnabled`).
 @MainActor
 final class SyncController: ObservableObject {
     /// First sign-in's questions (§5), shown in Settings → Account.
@@ -135,7 +135,7 @@ final class SyncController: ObservableObject {
     /// Signed in (at launch with a stored session, or just now): start syncing if the file belongs to this account, or ask first sign-in's question.
     /// Nothing changes on this Mac before the user answers, and nothing is sent before the account is checked.
     func signedIn(_ user: AccountUser) async {
-        guard let configuration else { return }
+        guard let configuration, defaults.syncEnabled else { return }
         if self.user == user, isRunning || setup != .none { return }
         self.user = user
         let service = makeService(configuration, session)
@@ -151,6 +151,7 @@ final class SyncController: ObservableObject {
         setup = .checking
         do {
             let peek = try await service.pull(after: 0, maxRows: 1)
+            guard defaults.syncEnabled else { setup = .none; return }
             if peek.rows.isEmpty { await join(.merge) } else { setup = .askMerge }
         } catch {
             setup = .failed(Self.describe(error))
@@ -186,7 +187,7 @@ final class SyncController: ObservableObject {
     // MARK: The loop
 
     private func start() {
-        guard loop == nil, let service, let replica = try? replica() else { return }
+        guard loop == nil, defaults.syncEnabled, let service, let replica = try? replica() else { return }
         setup = .none
         let engine = SyncEngine(replica: replica, service: service)
         self.engine = engine
@@ -405,10 +406,21 @@ final class SyncController: ObservableObject {
         engine = nil
     }
 
+    /// Sync turned off: stop, and forget the status and any first sign-in question. The session and the file's account stay, so turning sync
+    /// on again runs `signedIn` once more: it starts the loop, whose first pass sends what changed here meanwhile.
+    func pause() async {
+        await stop()
+        status = nil
+        setup = .none
+        lastDeviceCheck = nil
+    }
+
     /// Sign-out: stop, and take this Mac out of the account's devices so it never keeps Suggestions to itself.
     func signingOut() async {
         await stop()
-        if let service, let id = try? replica().deviceId() { try? await service.deleteDevice(id) }
+        // With sync off since launch no service was made, but the device row is still there.
+        let server = service ?? configuration.map { makeService($0, session) }
+        if let server, let id = try? replica().deviceId() { try? await server.deleteDevice(id) }
         status = nil
         setup = .none
         user = nil
@@ -450,7 +462,7 @@ final class SyncController: ObservableObject {
 
     /// Hourly, and after Suggestions changes here: register this Mac, obey a move of Suggestions to another Mac, or push this Mac's claim.
     private func checkDevices(force: Bool = false) async {
-        guard let service, let replica = try? replica(), let me = try? replica.deviceId() else { return }
+        guard defaults.syncEnabled, let service, let replica = try? replica(), let me = try? replica.deviceId() else { return }
         if !force, let last = lastDeviceCheck, Date().timeIntervalSince(last) < 60 * 60 { return }
         guard let devices = try? await service.devices() else { return }
         lastDeviceCheck = Date()

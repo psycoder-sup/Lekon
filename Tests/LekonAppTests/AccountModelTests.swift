@@ -323,6 +323,16 @@ extension LekonStore {
             account.sync?.preview(status: status, setup: setup, note: note)
             shots.append((name, AnyView(AccountSettingsView(model: account)), CGSize(width: 520, height: 1000)))
         }
+        // Settings → Account's sync switch turned off, signed out and signed in.
+        let offDefaults = UserDefaults(suiteName: "lekon-shots-off-\(UUID().uuidString)")!
+        offDefaults.syncEnabled = false
+        let offSignedOut = AccountModel(session: AccountSession(configuration: remote, store: MemorySessionStore(), http: http.session), replica: { SyncReplica(store: try tempStore()) },
+                                        defaults: offDefaults)
+        await offSignedOut.load()
+        shots.append(("29-sync-off-signed-out", AnyView(AccountSettingsView(model: offSignedOut)), CGSize(width: 520, height: 560)))
+        let offSignedIn = try await syncingModel()
+        await offSignedIn.setSyncEnabled(false)
+        shots.append(("30-sync-off-signed-in", AnyView(AccountSettingsView(model: offSignedIn)), CGSize(width: 520, height: 1000)))
         for (name, view, size) in shots {
             for dark in [false, true] {
                 let data = try render(view, size: size, dark: dark)

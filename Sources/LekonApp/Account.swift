@@ -39,8 +39,16 @@ final class AccountModel: ObservableObject {
     @Published var confirmation: Confirmation?
     /// Whether sign-out may offer "Remove from this Mac": only when every row here is already in the account (`SyncReplica.removalRefusal()`).
     @Published private(set) var removalOffered = false
+    /// Settings → Account's sync switch (`UserDefaults.syncEnabled`). Off, the sync loop and Realtime stop and nothing is sent; the session and
+    /// the file's account stay, and local changes wait as pending until it is on again.
+    @Published private(set) var syncEnabled: Bool
 
     let session: AccountSession
+    let defaults: UserDefaults
+    /// What the sync controller was last told, and the change being applied: a quick off and on again waits for the stop to finish.
+    private var syncApplied: Bool
+    private var syncSwitching: Task<Void, Never>?
+    private var syncObservation: NSKeyValueObservation?
     private let replica: @MainActor () throws -> SyncReplica
     private let owner: OwnerCheck
     /// The sync loop and first sign-in; nil only in tests of the account alone.
@@ -50,13 +58,22 @@ final class AccountModel: ObservableObject {
         didSet { sync?.didChangeStore = didChangeStore }
     }
 
-    init(session: AccountSession, replica: @escaping @MainActor () throws -> SyncReplica, owner: OwnerCheck = LocalOwnerCheck(), sync: SyncController? = nil) {
+    init(session: AccountSession, replica: @escaping @MainActor () throws -> SyncReplica, owner: OwnerCheck = LocalOwnerCheck(), sync: SyncController? = nil,
+         defaults: UserDefaults? = nil) {
         self.session = session
         self.replica = replica
         self.owner = owner
         self.sync = sync
+        let defaults = defaults ?? sync?.defaults ?? InstanceScope.current.defaults
+        self.defaults = defaults
+        self.syncEnabled = defaults.syncEnabled
+        self.syncApplied = defaults.syncEnabled
         self.state = session.configuration == nil ? .unconfigured : .signedOut
         sync?.didEndSession = { [weak self] in await self?.load() }
+        // Also sees `defaults write` from Terminal while the app runs.
+        syncObservation = defaults.observe(\.syncEnabled) { [weak self] _, _ in
+            Task { @MainActor in await self?.syncSwitchChanged() }
+        }
     }
 
     /// The account of this build: the project from the Info.plist (or, in a debug build, the environment), the session in the Keychain under
@@ -92,6 +109,33 @@ final class AccountModel: ObservableObject {
 
     private func startSync() async {
         if case .signedIn(let user) = state { await sync?.signedIn(user) }
+    }
+
+    /// Settings → Account's switch. Turning sync off never signs out or touches the tasks on this Mac.
+    func setSyncEnabled(_ on: Bool) async {
+        defaults.syncEnabled = on
+        await syncSwitchChanged()
+    }
+
+    /// The preference changed, here or in another process: stop or start the sync loop to match, one change at a time.
+    func syncSwitchChanged() async {
+        syncEnabled = defaults.syncEnabled
+        let previous = syncSwitching
+        let change = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.applySyncSwitch()
+        }
+        syncSwitching = change
+        await change.value
+    }
+
+    private func applySyncSwitch() async {
+        let on = defaults.syncEnabled
+        guard on != syncApplied else { return }
+        syncApplied = on
+        error = nil
+        status = nil
+        if on { await startSync() } else { await sync?.pause() }
     }
 
     /// What stops the form before the CAPTCHA, or nil.

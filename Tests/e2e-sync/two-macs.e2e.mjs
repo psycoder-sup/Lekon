@@ -1,4 +1,4 @@
-export const name = "two Macs sync a capture, a completion and an Undo through the local stack, get Realtime pokes, and delete the account";
+export const name = "two Macs sync a capture, a completion and an Undo through the local stack, get Realtime pokes, pause sync, and delete the account";
 export const timeout = 240000;
 
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,10 @@ export default async ({ d, expect, log }) => {
   if (!peerSock || !kitLib) throw new Error("LEKON_E2E_PEER_SOCK or LEKON_E2E_KIT_LIB is not set; run e2e/sync-two-macs.sh");
   const { client } = await import(pathToFileURL(kitLib).href);
   const b = client({ sock: peerSock, timeoutMs: 60000 });
+  // B's preferences domain (InstanceScope): a run that stopped while B's sync was off must not leave the next run's B off.
+  const domainB = "app.lekon.mac.e2e.syncB";
+  const forgetSwitch = () => { try { execFileSync("defaults", ["delete", domainB, "syncEnabled"], { stdio: "ignore" }); } catch {} };
+  forgetSwitch();
   const stamp = Date.now();
   const email = `e2e-${stamp}@example.com`;
   // Passes the app's PasswordRule (10+ characters, lowercase, uppercase, digit, symbol), which sign-up checks before any call.
@@ -71,7 +75,36 @@ export default async ({ d, expect, log }) => {
   await b.waitFor(async () => (await b.call("lekon.inbox.titles")).includes(poked), { desc: `"${poked}" on B by a poke`, timeoutMs: 20000 });
   log(`B got "${poked}" from a Realtime poke, without Sync Now`);
 
-  // 5. Phase 6: B deletes the account. B keeps its tasks as a local copy; the server has nothing left; A is signed out at its next sync.
+  // 5. Sync turned off on B from Terminal, with no click: the loop and Realtime stop, A's capture stays away, and B's own change waits.
+  // Turned on again in the app, one pass sends B's change and brings A's.
+  const kept = `e2e sync kept ${stamp}`;
+  await captureOnA(kept);
+  await synced(d);
+  await synced(b);
+  execFileSync("defaults", ["write", domainB, "syncEnabled", "-bool", "false"]);
+  try {
+    await b.waitFor(async () => { const s = await b.call("lekon.sync.state"); return !s.enabled && !s.running && !s.realtime && s.account === "signedIn"; },
+      { desc: "B's sync off and still signed in", timeoutMs: 15000 });
+    const whileOff = `e2e sync while off ${stamp}`;
+    await captureOnA(whileOff);
+    await synced(d);
+    await b.call("lekon.task.complete", { title: kept });
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    expect((await b.call("lekon.inbox.titles")).includes(whileOff)).toBe(false);
+    await synced(d);
+    expect((await d.call("lekon.task.find", { title: kept })).status === "done").toBe(false);
+    log(`B stayed off: no "${whileOff}", and its completion of "${kept}" waited`);
+    expect((await b.call("lekon.sync.setEnabled", { on: true })).enabled).toBe(true);
+    await b.waitFor(async () => (await b.call("lekon.inbox.titles")).includes(whileOff), { desc: `"${whileOff}" on B after sync is on`, timeoutMs: 30000 });
+    expect((await synced(b)).pending).toBe(0);
+    await synced(d);
+    expect((await d.call("lekon.task.find", { title: kept })).status).toBe("done");
+    log(`sync on again: B caught up with "${whileOff}", and A sees "${kept}" done`);
+  } finally {
+    forgetSwitch();
+  }
+
+  // 6. Phase 6: B deletes the account. B keeps its tasks as a local copy; the server has nothing left; A is signed out at its next sync.
   const deleted = await b.call("lekon.sync.deleteAccount", { password }, 60000);
   expect(deleted.error).toBe("");
   expect((await b.call("lekon.sync.state")).account).toBe("signedOut");

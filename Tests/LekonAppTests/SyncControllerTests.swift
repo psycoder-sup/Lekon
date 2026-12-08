@@ -22,6 +22,8 @@ private actor Server: SyncService {
     var pushError: SyncTransportError?
     var pushCalls = 0
     var pullCalls = 0
+    var deviceCalls = 0
+    var calls: Int { pushCalls + pullCalls + deviceCalls }
     var refuseNotEntitled = false
 
     func set(_ change: @Sendable (isolated Server) -> Void) { change(self) }
@@ -47,10 +49,11 @@ private actor Server: SyncService {
         return PullAnswer(rows: page, hasMore: newer.count > maxRows, cursor: page.last?.serverSeq ?? cursor, lastSeq: seq, serverTime: Date())
     }
     func devices() async throws -> [DeviceRecord] {
+        deviceCalls += 1
         if offline { throw SyncTransportError.offline("offline") }
         return devicesTable.values.sorted { $0.id < $1.id }
     }
-    func save(device: DeviceRecord) async throws { devicesTable[device.id] = device }
+    func save(device: DeviceRecord) async throws { deviceCalls += 1; devicesTable[device.id] = device }
     func setSuggestions(device id: String, on: Bool) async throws { devicesTable[id]?.suggestionsOn = on }
     func deleteDevice(_ id: String) async throws { devicesTable[id] = nil }
     func entitlement() async throws -> Entitlement? { nil }
@@ -343,5 +346,130 @@ private func eventually(_ seconds: TimeInterval = 5, _ condition: () async throw
         let display = SyncStatusDisplay.make(SyncStatus(phase: .upToDate, pending: 7, held: held))
         #expect(display.held.count == 5 && display.moreHeld == 2 && display.tone == .warning)
         #expect(display.pending == "7 changes on this Mac wait to sync.")
+    }
+}
+
+/// Settings → Account's sync switch (sync.md, "Turning sync off"), driven through the account model as the toggle and `defaults write` drive it.
+@MainActor
+private func switchedAccount(_ store: LekonStore, server: Server, poke: FakePoke? = nil) -> (AccountModel, SyncController) {
+    let defaults = UserDefaults(suiteName: "lekon-sync-switch-\(UUID().uuidString)")!
+    let session = AccountSession(configuration: remote, store: MemorySessionStore(stored))
+    let sync = SyncController(configuration: remote, session: session, replica: { SyncReplica(store: store) }, service: { _, _ in server }, poke: poke?.factory,
+                              pollInterval: 3600, pokeJitter: 0...0, defaults: defaults)
+    return (AccountModel(session: session, replica: { SyncReplica(store: store) }, sync: sync), sync)
+}
+
+@MainActor
+@Suite struct SyncSwitchTests {
+    @Test func syncIsOnUnlessTurnedOff() {
+        let defaults = UserDefaults(suiteName: "lekon-sync-switch-\(UUID().uuidString)")!
+        #expect(defaults.syncEnabled)
+        defaults.set(false, forKey: UserDefaults.syncEnabledKey)
+        #expect(!defaults.syncEnabled)
+    }
+
+    @Test func offStopsSyncKeepsTheSessionAndOnSendsWhatChangedMeanwhile() async throws {
+        let server = Server(), store = try tempStore(), poke = FakePoke()
+        let (account, sync) = switchedAccount(store, server: server, poke: poke)
+        await account.load()
+        #expect(await eventually { sync.isRunning && poke.isRunning })
+        _ = try store.capture(Capture(title: "Before"))
+        #expect(await sync.syncNowAndWait()?.phase == .upToDate)
+
+        await account.setSyncEnabled(false)
+        #expect(!account.syncEnabled && !sync.defaults.syncEnabled)
+        #expect(!sync.isRunning && !poke.isRunning && sync.status == nil)
+        #expect(account.state == .signedIn(me), "turning sync off never signs out")
+        #expect(try SyncReplica(store: store).accountId() == me.id, "the file stays with its account")
+
+        let callsWhileOff = await server.calls
+        _ = try store.capture(Capture(title: "While off"))
+        sync.syncNow()
+        await sync.claimSuggestions()
+        #expect(await sync.syncNowAndWait() == nil)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(await server.calls == callsWhileOff, "nothing is sent while sync is off")
+        #expect(try SyncReplica(store: store).pendingCount() > 0, "the change waits on this Mac")
+
+        await account.setSyncEnabled(true)
+        #expect(await eventually { sync.isRunning && poke.isRunning })
+        #expect(await eventually { await server.rows.values.contains { $0.row.fields["title"] == .text("While off") } })
+        #expect(await eventually { (try? SyncReplica(store: store).pendingCount()) == 0 })
+        await sync.signingOut()
+    }
+
+    @Test func turnedOffAtLaunchNothingStartsUntilItIsOn() async throws {
+        let server = Server(), store = try tempStore(["On this Mac"])
+        let (account, sync) = switchedAccount(store, server: server)
+        sync.defaults.syncEnabled = false
+        await account.load()
+        #expect(account.state == .signedIn(me) && !account.syncEnabled)
+        #expect(!sync.isRunning && sync.setup == .none)
+        #expect(try SyncReplica(store: store).accountId() == nil, "first sign-in waits for sync to be on")
+        #expect(await server.calls == 0)
+
+        await account.setSyncEnabled(true)
+        #expect(sync.isRunning)
+        #expect(try SyncReplica(store: store).accountId() == me.id)
+        await sync.signingOut()
+    }
+
+    @Test func signingOutWithSyncOffSinceLaunchStillRemovesThisMacsDevice() async throws {
+        let server = Server(), store = try tempStore()
+        let first = controller(store, server: server)
+        await first.signedIn(me)
+        _ = await first.syncNowAndWait()
+        await first.stop()
+        #expect(await server.devicesTable.count == 1)
+
+        let (account, sync) = switchedAccount(store, server: server)
+        sync.defaults.syncEnabled = false
+        await account.load()
+        await sync.signingOut()
+        #expect(await server.devicesTable.isEmpty)
+    }
+
+    @Test func aChangeFromAnotherProcessIsFollowed() async throws {
+        let server = Server(), store = try tempStore()
+        let (account, sync) = switchedAccount(store, server: server)
+        await account.load()
+        #expect(sync.isRunning)
+        // What `defaults write <domain> syncEnabled -bool false` does: the key changes under the app, which only observes it.
+        sync.defaults.set(false, forKey: UserDefaults.syncEnabledKey)
+        #expect(await eventually { !account.syncEnabled && !sync.isRunning })
+        sync.defaults.removeObject(forKey: UserDefaults.syncEnabledKey)
+        #expect(await eventually { account.syncEnabled && sync.isRunning })
+        await sync.signingOut()
+    }
+
+    @Test func offDuringFirstSignInsQuestionAsksAgainWhenOn() async throws {
+        let server = Server()
+        let other = controller(try tempStore(["From the other Mac"]), server: server)
+        await other.signedIn(me)
+        _ = await other.syncNowAndWait()
+        await other.signingOut()
+
+        let store = try tempStore(["On this Mac"])
+        let (account, sync) = switchedAccount(store, server: server)
+        await account.load()
+        #expect(sync.setup == .askMerge)
+        await account.setSyncEnabled(false)
+        #expect(sync.setup == .none && !sync.isRunning)
+        #expect(try SyncReplica(store: store).accountId() == nil)
+        await account.setSyncEnabled(true)
+        #expect(sync.setup == .askMerge, "the question comes back; nothing was decided for the user")
+        await sync.signingOut()
+    }
+
+    @Test func aQuickOffAndOnEndsRunning() async throws {
+        let server = Server(), store = try tempStore()
+        let (account, sync) = switchedAccount(store, server: server)
+        await account.load()
+        async let off: Void = account.setSyncEnabled(false)
+        async let on: Void = account.setSyncEnabled(true)
+        _ = await (off, on)
+        #expect(account.syncEnabled == sync.defaults.syncEnabled)
+        #expect(sync.isRunning == sync.defaults.syncEnabled)
+        await sync.signingOut()
     }
 }

@@ -36,6 +36,9 @@ struct AccountSettingsView: View {
             switch model.state {
             case .unconfigured:
                 unavailable
+            case .signedOut where !model.syncEnabled:
+                syncOff
+                noticeSection(accepting: false)
             case .signedOut where mode == .create:
                 signedOut
                 noticeSection(accepting: true)
@@ -101,8 +104,26 @@ struct AccountSettingsView: View {
         }
     }
 
+    /// The switch at the top of the sync section (sync.md, "Turning sync off"); not shown in a build without a sync server.
+    private var syncSwitch: some View {
+        Toggle("Sync this Mac", isOn: Binding(get: { model.syncEnabled }, set: { on in Task { await model.setSyncEnabled(on) } }))
+            .disabled(model.busy)
+            .accessibilityIdentifier("account.syncEnabled")
+    }
+
+    /// Signed out with sync off: no form, nothing to send.
+    private var syncOff: some View {
+        Section(AccountText.syncTitle) {
+            syncSwitch
+            Text(AccountText.syncOffSignedOut).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("account.syncOff")
+            feedback
+        }
+    }
+
     @ViewBuilder private var signedOut: some View {
         Section(AccountText.syncTitle) {
+            syncSwitch
             Text("Sync copies your tasks to your other devices through a Lekon account. Lekon works fully on this Mac without one.")
                 .foregroundStyle(.secondary)
             Picker("", selection: $mode) {
@@ -191,9 +212,15 @@ struct AccountSettingsView: View {
 
     @ViewBuilder private func signedIn(_ user: AccountUser) -> some View {
         Section(AccountText.syncTitle) {
+            syncSwitch
             LabeledContent("Account") { Text(user.email).textSelection(.enabled).accessibilityIdentifier("account.email.signedIn") }
             LabeledContent("Status") {
-                Text("Signed in").foregroundStyle(Theme.accentText).accessibilityIdentifier("account.status")
+                Text(model.syncEnabled ? "Signed in" : "Signed in, sync off").foregroundStyle(model.syncEnabled ? Theme.accentText : Theme.inkSoft)
+                    .accessibilityIdentifier("account.status")
+            }
+            if !model.syncEnabled {
+                Text(AccountText.syncOffSignedIn).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("account.syncOff")
             }
             feedback
             HStack {
@@ -209,7 +236,7 @@ struct AccountSettingsView: View {
                     .accessibilityIdentifier("account.signOut")
             }
         }
-        if let sync = model.sync { SyncSection(sync: sync, cancel: { Task { await model.cancelFirstSignIn() } }) }
+        if model.syncEnabled, let sync = model.sync { SyncSection(sync: sync, cancel: { Task { await model.cancelFirstSignIn() } }) }
         passwordSection
         deleteSection
     }
