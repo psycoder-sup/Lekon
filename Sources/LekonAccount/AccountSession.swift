@@ -8,6 +8,17 @@ public enum AccountState: Equatable, Sendable {
     case signedIn(AccountUser)
 }
 
+/// How a sign-up ended.
+public enum SignUpOutcome: Equatable, Sendable {
+    /// Confirm email is off: the account exists and this device is signed in to it.
+    case signedIn(AccountUser)
+    /// Confirm email is on: a confirmation link went to `email`, and nothing is signed in until it is followed and the person signs in.
+    case confirmationPending(email: String)
+
+    /// The signed-in user, or nil while the confirmation is pending.
+    public var user: AccountUser? { if case .signedIn(let user) = self { user } else { nil } }
+}
+
 /// The account on this device: sign-up, sign-in, the session in a `SessionStore`, its refresh, a new password and sign-out.
 /// Nothing reaches the network while the build is unconfigured or nobody is signed in; loading the state reads only the Keychain.
 public actor AccountSession {
@@ -41,11 +52,21 @@ public actor AccountSession {
     /// `noticeAccepted` is the privacy notice's checkbox (sync.md §8). The notice, the password rule and the CAPTCHA are checked before
     /// anything is sent.
     @discardableResult
-    public func signUp(email: String, password: String, captchaToken: String?, noticeAccepted: Bool) async throws -> AccountUser {
+    public func signUp(email: String, password: String, captchaToken: String?, noticeAccepted: Bool) async throws -> SignUpOutcome {
         let client = try configured()
         if let problem = Self.problem(email: email, password: password, signingUp: true, noticeAccepted: noticeAccepted) { throw problem }
         let email = try Self.checked(email: email)
-        return try await keep(client.signUp(email: email, password: password, captchaToken: captcha(captchaToken)))
+        switch try await client.signUp(email: email, password: password, captchaToken: captcha(captchaToken)) {
+        case .signedIn(let session): return .signedIn(try keep(session))
+        case .confirmationPending(let address): return .confirmationPending(email: address)
+        }
+    }
+
+    /// Sends the sign-up confirmation link to `email` again, behind the CAPTCHA. Signed-in state is untouched.
+    public func resendConfirmation(email: String, captchaToken: String?) async throws {
+        let client = try configured()
+        let email = try Self.checked(email: email)
+        try await client.resendConfirmation(email: email, captchaToken: captcha(captchaToken))
     }
 
     @discardableResult

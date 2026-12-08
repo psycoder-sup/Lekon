@@ -17,6 +17,9 @@ struct AccountSettingsView: View {
     @State var deletingAccount = false
     @State var deletePassword = ""
     @State var confirmingDelete = false
+    @FocusState var focus: Field?
+
+    enum Field: Hashable { case email, password }
 
     enum Mode: String, CaseIterable, Identifiable {
         case signIn = "Sign In", create = "Create Account"
@@ -24,7 +27,7 @@ struct AccountSettingsView: View {
     }
 
     enum CaptchaPurpose: String, Identifiable {
-        case signIn = "sign you in", create = "create your account", delete = "delete your account"
+        case signIn = "sign you in", create = "create your account", delete = "delete your account", resend = "send the confirmation email again"
         var id: String { rawValue }
     }
 
@@ -49,6 +52,16 @@ struct AccountSettingsView: View {
         .formStyle(.grouped)
         .tint(Theme.accentFill)
         .task { await model.load() }
+        .onChange(of: mode) {
+            // A message about the other form would only confuse this one; a pending confirmation stays, it is about the address.
+            model.error = nil
+            model.status = nil
+        }
+        .onChange(of: email) {
+            if let pending = model.confirmation?.email, pending.caseInsensitiveCompare(email.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame {
+                model.confirmation = nil
+            }
+        }
         .sheet(item: $captcha) { purpose in
             TurnstileSheet(purpose: purpose.rawValue) { token in
                 captcha = nil
@@ -100,22 +113,70 @@ struct AccountSettingsView: View {
             .accessibilityIdentifier("account.mode")
             TextField("Email", text: $email, prompt: Text("you@example.com"))
                 .textContentType(.username)
+                .focused($focus, equals: .email)
                 .accessibilityIdentifier("account.email")
             SecureField("Password", text: $password)
                 .textContentType(mode == .create ? .newPassword : .password)
+                .focused($focus, equals: .password)
                 .accessibilityIdentifier("account.password")
             if mode == .create {
                 SecureField("Confirm password", text: $confirmation)
                     .textContentType(.newPassword)
                     .accessibilityIdentifier("account.password.confirm")
-                Text(PasswordRule.description).font(.caption).foregroundStyle(.secondary)
+                passwordHint
             }
+        }
+    }
+
+    /// The rule, ticked once the password meets it, and a note while the two passwords differ.
+    private var passwordHint: some View {
+        let met = PasswordRule.accepts(password)
+        return VStack(alignment: .leading, spacing: 4) {
+            Label(PasswordRule.description, systemImage: met ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(met ? Theme.accentText : Theme.inkSoft)
+                .accessibilityIdentifier("account.password.rule")
+            if !confirmation.isEmpty, confirmation != password {
+                Label("The two passwords are different.", systemImage: "xmark.circle")
+                    .foregroundStyle(Theme.inkSoft)
+                    .accessibilityIdentifier("account.password.mismatch")
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Confirm email is on and this address has not followed its link: calm, with the next step and Resend Email.
+    @ViewBuilder private var confirmationBox: some View {
+        if let pending = model.confirmation {
+            VStack(alignment: .leading, spacing: 10) {
+                Label {
+                    Text(pending.message).foregroundStyle(Theme.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("account.confirmation")
+                } icon: {
+                    Image(systemName: "envelope.badge").foregroundStyle(Theme.accentText)
+                }
+                HStack {
+                    Spacer()
+                    Button("Resend Email") { resend() }
+                        .disabled(model.busy)
+                        .accessibilityIdentifier("account.confirmation.resend")
+                    if mode == .create {
+                        Button("Go to Sign In") { showSignIn() }
+                            .accessibilityIdentifier("account.confirmation.signIn")
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.accentSoft.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.accentLine))
         }
     }
 
     /// For Create Account, below the notice, so the button comes after the box that accepts it.
     private var signedOutActions: some View {
         Section {
+            confirmationBox
             feedback
             HStack {
                 if model.busy { ProgressView().controlSize(.small) }
@@ -270,15 +331,35 @@ struct AccountSettingsView: View {
         case .create: await model.signUp(email: email, password: password, noticeAccepted: noticeAccepted, captchaToken: token)
         case .signIn: await model.signIn(email: email, password: password, captchaToken: token)
         case .delete: await model.deleteAccount(password: deletePassword, captchaToken: token)
+        case .resend: await model.resendConfirmation(captchaToken: token)
         }
-        if purpose == .delete {
+        switch purpose {
+        case .delete:
             if done { resetDelete() }
-            return
+        case .resend:
+            break
+        case .create where done && model.confirmation != nil:
+            // Made, but waiting on its link: the next step is Sign In with the same address once it is confirmed.
+            showSignIn()
+        case .create, .signIn:
+            if done {
+                password = ""
+                confirmation = ""
+            } else if model.confirmation == nil {
+                focus = .password
+            }
         }
-        if done {
-            password = ""
-            confirmation = ""
-        }
+    }
+
+    private func showSignIn() {
+        mode = .signIn
+        password = ""
+        confirmation = ""
+        focus = .password
+    }
+
+    private func resend() {
+        if model.needsCaptcha { captcha = .resend } else { Task { await submit(.resend, token: nil) } }
     }
 
     private func setPassword() {

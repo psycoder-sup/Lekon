@@ -250,9 +250,66 @@ private struct Owner: OwnerCheck {
         let store = MemorySessionStore()
         let account = AccountSession(configuration: remote, store: store, http: http.session)
         let created = try await account.signUp(email: "me@example.com", password: strong, captchaToken: "t", noticeAccepted: true)
-        #expect(created == user)
+        #expect(created == .signedIn(user))
         #expect(try await account.state() == .signedIn(user))
         #expect(try store.load()?.refreshToken == "r")
+    }
+
+    /// Confirm email on: GoTrue answers sign-up with the bare user and no tokens. That is a pending confirmation, not an error, and keeps nothing.
+    @Test func signUpWithConfirmEmailOnWaitsForTheLink() async throws {
+        let replies: [(String, String)] = [
+            (#"{"id":"6f1b6a7e-0000-4000-8000-000000000001","aud":"authenticated","role":"","email":"me@example.com","confirmation_sent_at":"2026-12-08T00:00:00Z","identities":[]}"#, "me@example.com"),
+            (#"{"user":{"id":"6f1b6a7e-0000-4000-8000-000000000001","email":"me@example.com"},"session":null}"#, "me@example.com"),
+            (#"{"id":"6f1b6a7e-0000-4000-8000-000000000001"}"#, "typed@example.com"),
+        ]
+        for (body, expected) in replies {
+            let http = StubHTTP { _ in (200, Data(body.utf8)) }
+            let store = MemorySessionStore()
+            let account = AccountSession(configuration: remote, store: store, http: http.session)
+            let outcome = try await account.signUp(email: "typed@example.com", password: strong, captchaToken: "t", noticeAccepted: true)
+            #expect(outcome == .confirmationPending(email: expected))
+            #expect(try await account.state() == .signedOut)
+            #expect(try store.load() == nil)
+        }
+    }
+
+    @Test func anUnreadableSignUpAnswerIsAnError() async throws {
+        let http = StubHTTP { _ in (200, Data(#"{"hello":1}"#.utf8)) }
+        let account = AccountSession(configuration: remote, store: MemorySessionStore(), http: http.session)
+        await #expect { _ = try await account.signUp(email: "me@example.com", password: strong, captchaToken: "t", noticeAccepted: true) } throws: { error in
+            if case .server(200, _, _) = error as? AccountError { true } else { false }
+        }
+    }
+
+    @Test func signingInBeforeConfirmingIsItsOwnError() async throws {
+        let http = StubHTTP { _ in AuthReply.error(400, code: "email_not_confirmed", message: "Email not confirmed") }
+        let account = AccountSession(configuration: remote, store: MemorySessionStore(), http: http.session)
+        await #expect(throws: AccountError.emailNotConfirmed) { try await account.signIn(email: "me@example.com", password: strong, captchaToken: "t") }
+        #expect(AuthClient.error(status: 400, body: Data(#"{"error":"invalid_grant","error_description":"Email not confirmed"}"#.utf8)) == .emailNotConfirmed)
+        #expect(try await account.state() == .signedOut)
+    }
+
+    @Test func resendSendsTheSignupLinkBehindTheCaptcha() async throws {
+        let http = StubHTTP { _ in (200, Data("{}".utf8)) }
+        let account = AccountSession(configuration: remote, store: MemorySessionStore(), http: http.session)
+        await #expect(throws: AccountError.captchaRequired) { try await account.resendConfirmation(email: "me@example.com", captchaToken: nil) }
+        await #expect(throws: AccountError.invalidEmail) { try await account.resendConfirmation(email: "me@", captchaToken: "t") }
+        #expect(http.requests.isEmpty)
+        try await account.resendConfirmation(email: " me@example.com ", captchaToken: "turnstile-2")
+        let resend = try #require(http.requests.first)
+        #expect(resend.method == "POST")
+        #expect(resend.url.absoluteString == "https://example.supabase.co/auth/v1/resend")
+        #expect(resend.headers["apikey"] == "sb_publishable_test")
+        #expect(resend.json["type"] as? String == "signup")
+        #expect(resend.json["email"] as? String == "me@example.com")
+        #expect((resend.json["gotrue_meta_security"] as? [String: String])?["captcha_token"] == "turnstile-2")
+        #expect(try await account.state() == .signedOut)
+    }
+
+    @Test func aResendTooSoonIsRateLimited() async throws {
+        let http = StubHTTP { _ in AuthReply.error(429, code: "over_email_send_rate_limit") }
+        let account = AccountSession(configuration: remote, store: MemorySessionStore(), http: http.session)
+        await #expect(throws: AccountError.rateLimited) { try await account.resendConfirmation(email: "me@example.com", captchaToken: "t") }
     }
 
     @Test func aFailedSignInKeepsNoSession() async throws {

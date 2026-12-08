@@ -69,6 +69,49 @@ private func model(configuration: AccountConfiguration? = remote, stored: AuthSe
         #expect(try sessions.load() != nil)
     }
 
+    @Test func signUpWithConfirmEmailOnIsACalmPendingState() async throws {
+        let http = StubHTTP { request in
+            request.url.path.hasSuffix("/resend") ? (200, Data("{}".utf8)) : (200, Data(#"{"id":"6f1b6a7e-0000-4000-8000-000000000001","email":"me@example.com"}"#.utf8))
+        }
+        let (account, sessions) = try model(http: http)
+        await account.load()
+        #expect(await account.signUp(email: "me@example.com", password: "Correct horse 42!", noticeAccepted: true, captchaToken: "t"))
+        #expect(account.state == .signedOut)
+        #expect(account.error == nil)
+        #expect(account.confirmation == .init(email: "me@example.com", reason: .sent))
+        #expect(account.confirmation?.message == "Check your email: we sent a confirmation link to me@example.com. Click it, then sign in.")
+        #expect(try sessions.load() == nil)
+
+        #expect(await account.resendConfirmation(captchaToken: "t2"))
+        #expect(account.confirmation == .init(email: "me@example.com", reason: .resent))
+        #expect(account.error == nil)
+        let resend = try #require(http.requests.last)
+        #expect(resend.url.path == "/auth/v1/resend")
+        #expect(resend.json["email"] as? String == "me@example.com")
+    }
+
+    @Test func signInBeforeConfirmingOffersResendNotARedError() async throws {
+        let http = StubHTTP { request in
+            request.url.path.hasSuffix("/resend") ? AuthReply.error(429, code: "over_email_send_rate_limit") : AuthReply.error(400, code: "email_not_confirmed", message: "Email not confirmed")
+        }
+        let (account, _) = try model(http: http)
+        await account.load()
+        #expect(!(await account.signIn(email: " me@example.com ", password: "Correct horse 42!", captchaToken: "t")))
+        #expect(account.error == nil)
+        #expect(account.confirmation == .init(email: "me@example.com", reason: .needed))
+        #expect(account.confirmation?.message == "Confirm your email first. Check your inbox for the link from Lekon or Supabase.")
+        // A resend that fails says why and keeps the box, so Resend Email stays offered.
+        #expect(!(await account.resendConfirmation(captchaToken: "t2")))
+        #expect(account.error == AccountError.rateLimited.message)
+        #expect(account.confirmation == .init(email: "me@example.com", reason: .needed))
+        // Any other sign-in failure clears it.
+        let (other, _) = try model(http: StubHTTP { _ in AuthReply.error(400, code: "invalid_credentials") })
+        other.confirmation = .init(email: "me@example.com", reason: .sent)
+        #expect(!(await other.signIn(email: "me@example.com", password: "x", captchaToken: "t")))
+        #expect(other.confirmation == nil)
+        #expect(other.error == AccountError.invalidCredentials.message)
+    }
+
     @Test func aRefusedNewPasswordSendsNothing() async throws {
         let http = StubHTTP { _ in (200, Data("{}".utf8)) }
         let (account, _) = try model(stored: session, http: http, owner: Owner(passes: false))
@@ -224,11 +267,24 @@ extension LekonStore {
         let (deleted, _) = try model(http: http)
         await deleted.load()
         deleted.status = AccountText.deleted
+        let (sent, _) = try model(http: http)
+        await sent.load()
+        sent.confirmation = .init(email: "me@example.com", reason: .sent)
+        let (needed, _) = try model(http: http)
+        await needed.load()
+        needed.confirmation = .init(email: "me@example.com", reason: .needed)
+        let (resent, _) = try model(http: http)
+        await resent.load()
+        resent.confirmation = .init(email: "me@example.com", reason: .resent)
         var shots: [(String, AnyView, CGSize)] = [
             ("1-unavailable", AnyView(AccountSettingsView(model: unconfigured)), CGSize(width: 520, height: 300)),
             ("2-sign-in", AnyView(AccountSettingsView(model: signedOut, email: "me@example.com")), CGSize(width: 520, height: 760)),
             ("3-sign-in-error", AnyView(AccountSettingsView(model: failed, email: "me@example.com")), CGSize(width: 520, height: 780)),
             ("4-create-account", AnyView(AccountSettingsView(model: signedOut, mode: .create, email: "me@example.com", noticeAccepted: true)), CGSize(width: 520, height: 980)),
+            ("3b-confirm-email-sent", AnyView(AccountSettingsView(model: sent, email: "me@example.com")), CGSize(width: 520, height: 860)),
+            ("3c-confirm-email-needed", AnyView(AccountSettingsView(model: needed, email: "me@example.com", password: "Correct horse 42!")), CGSize(width: 520, height: 860)),
+            ("3d-confirm-email-resent", AnyView(AccountSettingsView(model: resent, email: "me@example.com")), CGSize(width: 520, height: 860)),
+            ("4b-create-account-rule-met", AnyView(AccountSettingsView(model: signedOut, mode: .create, email: "me@example.com", password: "Correct horse 42!", confirmation: "Correct horse", noticeAccepted: true)), CGSize(width: 520, height: 1000)),
             ("5-signed-in", AnyView(AccountSettingsView(model: signedIn)), CGSize(width: 520, height: 820)),
             ("6-new-password", AnyView(AccountSettingsView(model: signedIn, settingPassword: true)), CGSize(width: 520, height: 900)),
             ("7-signed-out-kept", AnyView(AccountSettingsView(model: afterSignOut)), CGSize(width: 520, height: 780)),

@@ -900,8 +900,9 @@ Create account also shows, and asks the user to accept:
 
 - the privacy notice (§8),
 - "There is no password reset yet. Keep this password in a password manager,"
-- "Lekon does not check that this email address is yours yet; it is your
-  sign-in name."
+- "Use an email address you can read: it is your sign-in name, and Lekon may
+  send a link to it that confirms it is yours." (True with Confirm email on or
+  off; see "Confirm email turned on" below.)
 
 With Confirm email off, an email address is a login name, not a verified
 contact: anyone can register any address, and an existing address answers
@@ -917,6 +918,25 @@ app's job, and a write the helper makes while the app is closed waits in
 `sync_clocks` until the app runs. Decision 0010's rule that Lekon never
 touches the *agent vendor's* credentials is unaffected: these are Lekon's own
 account tokens.
+
+### Confirm email turned on
+
+The owner turned Confirm email on for the hosted project (2026-12). The app
+handles both settings without a new build:
+
+- **Create account** with Confirm email on answers with the new user and no
+  session. That is not an error: Settings → Account shows "Check your email:
+  we sent a confirmation link to <email>. Click it, then sign in.", switches
+  the form to Sign in with the address filled in, and offers **Resend email**
+  (`POST /auth/v1/resend`, type `signup`, behind the Turnstile check). With
+  Confirm email off a session comes back and the account is signed in at once,
+  as before.
+- **Sign in** before the link is followed fails with `email_not_confirmed`;
+  the app says "Confirm your email first…" in the same calm box, with Resend
+  email.
+- GoTrue answers a sign-up for an address that already has a confirmed account
+  the same way (a user, no session) and sends nothing, so the app cannot say
+  "already registered" any more.
 
 ### Until there is a password reset
 

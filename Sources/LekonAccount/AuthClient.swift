@@ -34,6 +34,8 @@ public enum AccountError: Error, Equatable, Sendable {
     case invalidEmail
     case weakPassword(String)
     case invalidCredentials
+    /// The project has Confirm email on and this address has not followed its confirmation link yet.
+    case emailNotConfirmed
     case emailTaken
     /// Sign-up is closed, for example by the 400 MB stop (sync.md §7). Carries the server's words.
     case signupsClosed(String)
@@ -56,6 +58,7 @@ public enum AccountError: Error, Equatable, Sendable {
         case .invalidEmail: "That doesn't look like an email address."
         case .weakPassword(let detail): detail.isEmpty ? PasswordRule.description : "\(PasswordRule.description) (\(detail))"
         case .invalidCredentials: "The email address or password is wrong."
+        case .emailNotConfirmed: "Confirm your email first. Check your inbox for the link from Lekon or Supabase."
         case .emailTaken: "That email address already has an account. Sign in instead."
         case .signupsClosed(let detail): detail.isEmpty ? "Lekon is not taking new accounts right now." : detail
         case .rateLimited: "Too many attempts. Wait a few minutes, then try again."
@@ -100,8 +103,25 @@ public struct AuthClient: Sendable {
         self.configuration = configuration; self.http = http; self.now = now
     }
 
-    public func signUp(email: String, password: String, captchaToken: String?) async throws -> AuthSession {
-        try await session(from: send("signup", body: credentials(email: email, password: password, captchaToken: captchaToken)))
+    /// What sign-up answers: a session when the project has Confirm email off, or a new user and no session when it is on.
+    public enum SignUpReply: Equatable, Sendable {
+        case signedIn(AuthSession)
+        /// GoTrue sent a confirmation link to this address; sign-in works once it is followed. GoTrue answers the same way for an address that
+        /// already has a confirmed account (so a sign-up cannot tell who is registered), and then sends nothing.
+        case confirmationPending(email: String)
+    }
+
+    public func signUp(email: String, password: String, captchaToken: String?) async throws -> SignUpReply {
+        let data = try await send("signup", body: credentials(email: email, password: password, captchaToken: captchaToken))
+        if let pending = Self.pendingConfirmation(data) { return .confirmationPending(email: pending.isEmpty ? email : pending) }
+        return .signedIn(try session(from: data))
+    }
+
+    /// Sends the sign-up confirmation link again (`POST /resend`, type `signup`). Behind the CAPTCHA like sign-up.
+    public func resendConfirmation(email: String, captchaToken: String?) async throws {
+        var body: [String: Any] = ["type": "signup", "email": email]
+        if let captchaToken { body["gotrue_meta_security"] = ["captcha_token": captchaToken] }
+        _ = try await send("resend", body: body)
     }
 
     public func signIn(email: String, password: String, captchaToken: String?) async throws -> AuthSession {
@@ -213,11 +233,19 @@ public struct AuthClient: Sendable {
         }
         guard let wire = try? JSONDecoder().decode(Wire.self, from: data) else { throw AccountError.server(status: 200, code: nil, message: "The sync server sent an answer Lekon could not read.") }
         guard let access = wire.access_token, let refresh = wire.refresh_token, let user = wire.user, !access.isEmpty, !refresh.isEmpty else {
-            // With Confirm email on, sign-up answers with a user and no session. The project keeps it off (sync.md §4).
-            throw AccountError.server(status: 200, code: nil, message: "The sync server created the account but did not sign you in. Try signing in.")
+            throw AccountError.server(status: 200, code: nil, message: "The sync server did not sign you in. Try signing in again.")
         }
         let expiry = wire.expires_at.map { Date(timeIntervalSince1970: $0) } ?? now().addingTimeInterval(wire.expires_in ?? 3600)
         return AuthSession(accessToken: access, refreshToken: refresh, expiresAt: expiry, user: AccountUser(id: user.id.lowercased(), email: user.email ?? ""))
+    }
+
+    /// With Confirm email on, sign-up answers with the new user itself (`{"id", "email", ...}`, no tokens): its email, or "" when it has none.
+    /// Nil when the answer carries a session, or is no user at all.
+    static func pendingConfirmation(_ data: Data) -> String? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], object["access_token"] == nil else { return nil }
+        let user = (object["user"] as? [String: Any]) ?? object
+        guard user["id"] is String else { return nil }
+        return user["email"] as? String ?? ""
     }
 
     /// GoTrue answers `{"code", "error_code", "msg"}`, or for the token endpoint the OAuth form `{"error", "error_description"}`.
@@ -228,7 +256,9 @@ public struct AuthClient: Sendable {
         switch code {
         case "captcha_failed": return .captchaFailed
         case "invalid_credentials": return .invalidCredentials
+        case "email_not_confirmed": return .emailNotConfirmed
         case "invalid_grant" where message.localizedCaseInsensitiveContains("credentials"): return .invalidCredentials
+        case "invalid_grant" where message.localizedCaseInsensitiveContains("not confirmed"): return .emailNotConfirmed
         case "user_already_exists", "email_exists": return .emailTaken
         case "weak_password": return .weakPassword(message)
         case "email_address_invalid", "email_address_not_authorized": return .invalidEmail

@@ -12,7 +12,10 @@ import Testing
         let store = MemorySessionStore()
         let account = AccountSession(configuration: configuration, store: store)
 
-        let created = try await account.signUp(email: email, password: "First password 1!", captchaToken: nil, noticeAccepted: true)
+        guard case .signedIn(let created) = try await account.signUp(email: email, password: "First password 1!", captchaToken: nil, noticeAccepted: true) else {
+            Issue.record("The local stack keeps Confirm email off (supabase/config.toml), so sign-up signs in at once.")
+            return
+        }
         #expect(created.email == email)
         await #expect(throws: AccountError.emailTaken) {
             try await AccountSession(configuration: configuration, store: MemorySessionStore()).signUp(email: email, password: "First password 1!", captchaToken: nil, noticeAccepted: true)
