@@ -33,7 +33,7 @@ private struct Account {
 
     static func signUp(_ configuration: AccountConfiguration) async throws -> Account {
         let session = AccountSession(configuration: configuration, store: MemorySessionStore())
-        let user = try #require(await session.signUp(email: "phase6-\(UUID().uuidString.lowercased())@example.com", password: "local stack 42", captchaToken: nil, noticeAccepted: true).user)
+        let user = try #require(await session.signUp(email: "phase6-\(UUID().uuidString.lowercased())@example.com", password: localStackPassword, captchaToken: nil, noticeAccepted: true).user)
         return Account(session: session, user: user, service: SupabaseSyncService(configuration: configuration, session: session))
     }
 
@@ -52,6 +52,9 @@ private struct Account {
         return try await service.push(try JSONSerialization.data(withJSONObject: [row]))
     }
 }
+
+/// What a channel that never subscribes most likely means on the local stack: supabase/tests/check_stack.sh says for sure.
+private let notSubscribedHint = "if no channel subscribes, run supabase/tests/check_stack.sh: a stack whose database was reset by a newer Supabase CLI than the one that started Realtime refuses every subscription (Postgres 42P10); `supabase stop && supabase start` fixes it (supabase/README.md)"
 
 private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) async -> Bool {
     let end = Date().addingTimeInterval(seconds)
@@ -81,7 +84,7 @@ private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) async -
         let all = [pokeA, pokeB, spyNamed, spyAll, anon, anonNamed]
         for poke in all { await poke.start() }
         defer { Task { for poke in all { await poke.stop() } } }
-        #expect(await waitUntil(20) { [pokesA, pokesB, pokesNamed, pokesAll, anonPokes, anonNamedPokes].allSatisfy(\.subscribed) }, "every channel subscribes")
+        #expect(await waitUntil(20) { [pokesA, pokesB, pokesNamed, pokesAll, anonPokes, anonNamedPokes].allSatisfy(\.subscribed) }, "every channel subscribes; \(notSubscribedHint)")
 
         // Every channel hears only rows of the account it signed in as, whatever filter it asked for. (Each may also hear its own sign-up's
         // insert, which Realtime can deliver late.)
@@ -104,7 +107,7 @@ private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) async -
 
         // Realtime does not check RLS for deletes, so the server publishes no delete of sync_heads at all: deleting B's account (which deletes
         // its row) reaches no other subscriber, not even as a bare key. Needs the delete-account function served (supabase/tests/run.sh does).
-        try await b.session.deleteAccount(password: "local stack 42", captchaToken: nil)
+        try await b.session.deleteAccount(password: localStackPassword, captchaToken: nil)
         try await Task.sleep(nanoseconds: 3_000_000_000)
         #expect(pokesA.others(than: a.user).isEmpty && pokesAll.others(than: a.user).isEmpty && pokesNamed.received.isEmpty,
                 "nobody hears of B's deletion: \(pokesAll.received)")
@@ -116,10 +119,10 @@ private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) async -
         let configuration = try #require(stack)
         let a = try await Account.signUp(configuration)
         let other = AccountSession(configuration: configuration, store: MemorySessionStore())
-        try await other.signIn(email: a.user.email, password: "local stack 42", captchaToken: nil)
+        try await other.signIn(email: a.user.email, password: localStackPassword, captchaToken: nil)
         let service = SupabaseSyncService(configuration: configuration, session: other)
         _ = try await service.pull(after: 0, maxRows: 10)
-        try await a.session.deleteAccount(password: "local stack 42", captchaToken: nil)
+        try await a.session.deleteAccount(password: localStackPassword, captchaToken: nil)
         #expect(try await a.session.state() == .signedOut)
         await #expect(throws: SyncTransportError.sessionEnded) { _ = try await service.pull(after: 0, maxRows: 10) }
         #expect(try await other.state() == .signedOut)
@@ -138,7 +141,7 @@ private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) async -
                                 options: options, onState: { pokes.set($0) }, onPoke: { pokes.poke($0) })
         await poke.start()
         defer { Task { await poke.stop() } }
-        #expect(await waitUntil(20) { pokes.subscribed })
+        #expect(await waitUntil(20) { pokes.subscribed }, "the channel subscribes; \(notSubscribedHint)")
         try await Task.sleep(nanoseconds: 3_000_000_000)
         let pushed = try await a.pushProject()
         #expect(await waitUntil(10) { pokes.seqs(of: a.user).contains(pushed.lastSeq) }, "pokes still arrive after the token changed")

@@ -9,13 +9,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-project_id=$(sed -n 's/^project_id = "\(.*\)"/\1/p' supabase/config.toml)
+project_id=$(sed -n 's/^project_id = "\(.*\)"/\1/p' "${SUPABASE_WORKDIR:-.}/supabase/config.toml")
 db_container="supabase_db_${project_id}"
 
 if ! supabase status >/dev/null 2>&1; then
   supabase start
 fi
 supabase db reset --local
+# The reset recreates the database container on this CLI's image; stop here if the rest of the stack runs an older one.
+supabase/tests/check_stack.sh
 
 psql_local() { docker exec -i "$db_container" psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 "$@"; }
 

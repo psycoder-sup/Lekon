@@ -28,6 +28,7 @@ Supabase stack in Docker; nothing here links or talks to a hosted project.
 | `tests/database/*.test.sql` | pgTAP: isolation, entitlements, limits, stops and purge, the shared vectors, the protocol, numbers, deletion (every table with a `user_id`), the Realtime publication |
 | `tests/api_check.py` | The same rules through the real local HTTP API (Auth, PostgREST, GraphQL and the `delete-account` function) |
 | `tests/restore_check.sh` | Dumps the local stack with the owner's backup script and restores it into a throwaway stack (`scripts/supabase-restore-test.sh`) |
+| `tests/check_stack.sh` | Fails with the fix when the local stack's Realtime server is older than its database's `realtime` schema (below: Realtime never subscribes) |
 | `tests/helpers.sql` | Test helpers, installed into a `tests` schema of the local database only |
 
 ## Running the tests
@@ -53,6 +54,32 @@ The Swift tests against the local stack (`LocalStackTests`, `LocalStackSyncTests
 supabase functions serve &      # unless run.sh is serving it
 eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
 LEKON_SUPABASE_URL=$API_URL LEKON_SUPABASE_ANON_KEY=$ANON_KEY LEKON_DB_CONTAINER=supabase_db_lekon swift test --filter LocalStack
+```
+
+### Realtime never subscribes (Postgres 42P10)
+
+`supabase db reset` recreates only the database container, on the image of the CLI that runs it. Every other container keeps the image it
+was started with. So after a Supabase CLI upgrade, a reset puts a new Postgres image (which brings its own, newer `realtime` schema) next to
+the Realtime server of the older CLI. That server's subscription insert no longer matches the schema's unique index, so every
+`postgres_changes` subscription fails: `LocalStackRealtimeTests` and the Realtime step of `e2e/sync-two-macs.sh` time out, and the
+`supabase_realtime_<project_id>` logs show `42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification`.
+Nothing in the migrations causes it, and the hosted project is not affected (Supabase keeps its Realtime and Postgres in step).
+
+`supabase/tests/check_stack.sh` detects it (`run.sh` and `e2e/sync-two-macs.sh` call it). The fix is local state only:
+
+```bash
+supabase stop && supabase start   # recreates every container on the current CLI's images; keeps the local database volume
+```
+
+Every checkout with the same `project_id` shares one stack, so restart it when no other checkout is mid-run. To leave the shared stack
+alone, run a separate one from a copy of `supabase/` with another `project_id` and other ports, and point the CLI and the scripts at it with
+`SUPABASE_WORKDIR` (the copy's `supabase/` folder sits under that directory):
+
+```bash
+mkdir -p /tmp/lekon-stack && rsync -a supabase/ /tmp/lekon-stack/supabase/
+sed -i '' -e 's/^project_id = "lekon"/project_id = "lekon-2"/' -e 's/= 5442\([0-9]\)/= 5452\1/' -e 's/inspector_port = 8083/inspector_port = 8183/' /tmp/lekon-stack/supabase/config.toml
+export SUPABASE_WORKDIR=/tmp/lekon-stack
+supabase start && e2e/sync-two-macs.sh
 ```
 
 ## The protocol in brief
