@@ -900,9 +900,8 @@ Create account also shows, and asks the user to accept:
 
 - the privacy notice (§8),
 - "There is no password reset yet. Keep this password in a password manager,"
-- "Use an email address you can read: it is your sign-in name, and Lekon may
-  send a link to it that confirms it is yours." (True with Confirm email on or
-  off; see "Confirm email turned on" below.)
+- "Lekon does not check that this email address is yours yet; it is your
+  sign-in name."
 
 With Confirm email off, an email address is a login name, not a verified
 contact: anyone can register any address, and an existing address answers
@@ -919,10 +918,11 @@ app's job, and a write the helper makes while the app is closed waits in
 touches the *agent vendor's* credentials is unaffected: these are Lekon's own
 account tokens.
 
-### Confirm email turned on
+### If Confirm email is turned on
 
-The owner turned Confirm email on for the hosted project (2026-12). The app
-handles both settings without a new build:
+The hosted project keeps Confirm email off (it was on briefly in 2026-12). The
+app handles both settings without a new build; if it is turned on again, the
+sign-up point above about the email address must change with it:
 
 - **Create account** with Confirm email on answers with the new user and no
   session. That is not an error: Settings → Account shows "Check your email:

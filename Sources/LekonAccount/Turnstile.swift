@@ -91,7 +91,7 @@ public enum AccountText {
     /// The two extra points Create account asks the user to accept with the notice (sync.md §4).
     public static let signUpPoints: [String] = [
         "There is no password reset yet. Keep this password in a password manager.",
-        "Use an email address you can read: it is your sign-in name, and Lekon may send a link to it that confirms it is yours.",
+        "Lekon does not check that this email address is yours yet; it is your sign-in name.",
     ]
     public static let acceptNotice = "I have read this notice and accept the terms."
 
