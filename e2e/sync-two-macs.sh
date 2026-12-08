@@ -4,6 +4,7 @@
 # takes focus; only Mac A's capture bar is typed into.
 #
 #   e2e/sync-two-macs.sh        # needs Docker, the Supabase CLI and the macos-e2e-kit; starts the stack if needed
+#   SUPABASE_WORKDIR=<dir> e2e/sync-two-macs.sh   # a separate stack: <dir>/supabase is a copy with its own project_id and ports
 set -euo pipefail
 cd "$(dirname "$0")/.."
 KIT_ROOT="${E2E_KIT_ROOT:-$HOME/.claude/plugins/cache/macos-e2e-kit/macos-e2e-kit/0.2.0}"
@@ -11,8 +12,9 @@ KIT_ROOT="${E2E_KIT_ROOT:-$HOME/.claude/plugins/cache/macos-e2e-kit/macos-e2e-ki
 supabase status >/dev/null 2>&1 || supabase start
 eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
 export LEKON_SUPABASE_URL="$API_URL" LEKON_SUPABASE_ANON_KEY="$ANON_KEY"
-project_id=$(sed -n 's/^project_id = "\(.*\)"/\1/p' supabase/config.toml)
+project_id=$(sed -n 's/^project_id = "\(.*\)"/\1/p' "${SUPABASE_WORKDIR:-.}/supabase/config.toml")
 export LEKON_DB_CONTAINER="supabase_db_${project_id}"
+supabase/tests/check_stack.sh
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/lekon-sync-e2e.XXXXXX")"
 serve_pid=""

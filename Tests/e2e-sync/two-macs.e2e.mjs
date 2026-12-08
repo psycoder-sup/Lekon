@@ -13,7 +13,8 @@ export default async ({ d, expect, log }) => {
   const b = client({ sock: peerSock, timeoutMs: 60000 });
   const stamp = Date.now();
   const email = `e2e-${stamp}@example.com`;
-  const password = `two macs ${stamp}`;
+  // Passes the app's PasswordRule (10+ characters, lowercase, uppercase, digit, symbol), which sign-up checks before any call.
+  const password = `Two macs ${stamp}!`;
 
   await d.call("lekon.sync.signIn", { email, password, create: true }, 60000);
   await b.call("lekon.sync.signIn", { email, password }, 60000);

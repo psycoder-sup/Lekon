@@ -15,17 +15,26 @@ private let stack: AccountConfiguration? = {
     return configuration
 }()
 
+/// The password every throwaway account of the local-stack tests uses (this file and LocalStackRealtimeTests). Sign-up checks it against
+/// `PasswordRule` before any call, so it has to pass the hosted project's rule; `theLocalStackPasswordPassesThePasswordRule` keeps it so.
+let localStackPassword = "Local stack 42!"
+
+/// Runs without the stack, so a change to the password rule fails here first instead of only in the env-gated runs.
+@Test func theLocalStackPasswordPassesThePasswordRule() {
+    #expect(PasswordRule.accepts(localStackPassword))
+}
+
 private struct Live {
     let configuration: AccountConfiguration
     let email: String
-    let password = "local stack 42"
+    let password = localStackPassword
     let user: AccountUser
 
     static func signUp() async throws -> Live {
         let configuration = try #require(stack)
         let email = "phase5-\(UUID().uuidString.lowercased())@example.com"
         let session = AccountSession(configuration: configuration, store: MemorySessionStore())
-        let user = try #require(await session.signUp(email: email, password: "local stack 42", captchaToken: nil, noticeAccepted: true).user)
+        let user = try #require(await session.signUp(email: email, password: localStackPassword, captchaToken: nil, noticeAccepted: true).user)
         return Live(configuration: configuration, email: email, user: user)
     }
 
