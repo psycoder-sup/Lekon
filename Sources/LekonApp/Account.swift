@@ -9,11 +9,34 @@ import LekonSync
 final class AccountModel: ObservableObject {
     enum LocalCopy: Sendable { case keep, remove }
 
+    struct Confirmation: Equatable {
+        enum Reason: Equatable {
+            /// Create Account made the account and the server sent the link.
+            case sent
+            /// Sign In was refused because the link was never followed.
+            case needed
+            /// Resend Email sent the link again.
+            case resent
+        }
+        var email: String
+        var reason: Reason
+
+        var message: String {
+            switch reason {
+            case .sent: "Check your email: we sent a confirmation link to \(email). Click it, then sign in."
+            case .needed: AccountError.emailNotConfirmed.message
+            case .resent: "We sent a new confirmation link to \(email). Click it, then sign in."
+            }
+        }
+    }
+
     @Published private(set) var state: AccountState
     @Published private(set) var busy = false
     @Published var error: String?
     /// A plain sentence about the last thing that finished, such as where the sign-out backup went.
     @Published var status: String?
+    /// An email address waiting on its confirmation link (the project has Confirm email on): shown calmly, not as an error, with Resend Email.
+    @Published var confirmation: Confirmation?
     /// Whether sign-out may offer "Remove from this Mac": only when every row here is already in the account (`SyncReplica.removalRefusal()`).
     @Published private(set) var removalOffered = false
 
@@ -76,14 +99,38 @@ final class AccountModel: ObservableObject {
         AccountSession.problem(email: email, password: password, signingUp: signingUp, noticeAccepted: noticeAccepted)?.message
     }
 
+    /// True when the account was made, signed in or waiting on its confirmation link (`confirmation`).
     @discardableResult
     func signUp(email: String, password: String, noticeAccepted: Bool, captchaToken: String?) async -> Bool {
-        await run { _ = try await self.session.signUp(email: email, password: password, captchaToken: captchaToken, noticeAccepted: noticeAccepted) }
+        var pending: String?
+        let done = await run {
+            if case .confirmationPending(let address) = try await self.session.signUp(email: email, password: password, captchaToken: captchaToken, noticeAccepted: noticeAccepted) {
+                pending = address
+            }
+        }
+        if let pending { confirmation = Confirmation(email: pending, reason: .sent) }
+        return done
     }
 
     @discardableResult
     func signIn(email: String, password: String, captchaToken: String?) async -> Bool {
-        await run { _ = try await self.session.signIn(email: email, password: password, captchaToken: captchaToken) }
+        do {
+            return try await run(rethrowing: { $0 == .emailNotConfirmed }) { _ = try await self.session.signIn(email: email, password: password, captchaToken: captchaToken) }
+        } catch {
+            // Not an error to fix in the form: the account exists and waits on its link.
+            confirmation = Confirmation(email: email.trimmingCharacters(in: .whitespacesAndNewlines), reason: .needed)
+            return false
+        }
+    }
+
+    /// Resend Email: the confirmation link again, to the address `confirmation` names.
+    @discardableResult
+    func resendConfirmation(captchaToken: String?) async -> Bool {
+        guard let email = confirmation?.email else { return false }
+        let done = await run { try await self.session.resendConfirmation(email: email, captchaToken: captchaToken) }
+        // `run` cleared it; keep the box (and its Resend Email) up whether or not this one went out.
+        confirmation = Confirmation(email: email, reason: done ? .resent : confirmation?.reason ?? .needed)
+        return done
     }
 
     @discardableResult
@@ -196,9 +243,16 @@ final class AccountModel: ObservableObject {
     }
 
     private func run(_ body: @escaping () async throws -> Void) async -> Bool {
+        (try? await run(rethrowing: { _ in false }, body)) ?? false
+    }
+
+    /// Runs one account call with the busy flag up and the old messages gone. An `AccountError` that `rethrowing` picks is thrown to the caller
+    /// instead of shown; any other failure is shown and answers false.
+    private func run(rethrowing: (AccountError) -> Bool, _ body: @escaping () async throws -> Void) async throws -> Bool {
         busy = true
         error = nil
         status = nil
+        confirmation = nil
         defer { busy = false }
         do {
             try await body()
@@ -206,8 +260,9 @@ final class AccountModel: ObservableObject {
             await startSync()
             return true
         } catch {
-            show(error)
             if let current = try? await session.state() { state = current }
+            if let account = error as? AccountError, rethrowing(account) { throw account }
+            show(error)
             return false
         }
     }

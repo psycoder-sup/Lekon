@@ -918,6 +918,26 @@ app's job, and a write the helper makes while the app is closed waits in
 touches the *agent vendor's* credentials is unaffected: these are Lekon's own
 account tokens.
 
+### If Confirm email is turned on
+
+The hosted project keeps Confirm email off (it was on briefly in 2026-12). The
+app handles both settings without a new build; if it is turned on again, the
+sign-up point above about the email address must change with it:
+
+- **Create account** with Confirm email on answers with the new user and no
+  session. That is not an error: Settings → Account shows "Check your email:
+  we sent a confirmation link to <email>. Click it, then sign in.", switches
+  the form to Sign in with the address filled in, and offers **Resend email**
+  (`POST /auth/v1/resend`, type `signup`, behind the Turnstile check). With
+  Confirm email off a session comes back and the account is signed in at once,
+  as before.
+- **Sign in** before the link is followed fails with `email_not_confirmed`;
+  the app says "Confirm your email first…" in the same calm box, with Resend
+  email.
+- GoTrue answers a sign-up for an address that already has a confirmed account
+  the same way (a user, no session) and sends nothing, so the app cannot say
+  "already registered" any more.
+
 ### Until there is a password reset
 
 No auth email can be sent, so "Forgot password?" is not offered. What a user

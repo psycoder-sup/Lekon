@@ -33,7 +33,7 @@ private struct Account {
 
     static func signUp(_ configuration: AccountConfiguration) async throws -> Account {
         let session = AccountSession(configuration: configuration, store: MemorySessionStore())
-        let user = try await session.signUp(email: "phase6-\(UUID().uuidString.lowercased())@example.com", password: "local stack 42", captchaToken: nil, noticeAccepted: true)
+        let user = try #require(await session.signUp(email: "phase6-\(UUID().uuidString.lowercased())@example.com", password: "local stack 42", captchaToken: nil, noticeAccepted: true).user)
         return Account(session: session, user: user, service: SupabaseSyncService(configuration: configuration, session: session))
     }
 

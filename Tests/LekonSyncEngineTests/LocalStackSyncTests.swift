@@ -25,7 +25,7 @@ private struct Live {
         let configuration = try #require(stack)
         let email = "phase5-\(UUID().uuidString.lowercased())@example.com"
         let session = AccountSession(configuration: configuration, store: MemorySessionStore())
-        let user = try await session.signUp(email: email, password: "local stack 42", captchaToken: nil, noticeAccepted: true)
+        let user = try #require(await session.signUp(email: email, password: "local stack 42", captchaToken: nil, noticeAccepted: true).user)
         return Live(configuration: configuration, email: email, user: user)
     }
 
