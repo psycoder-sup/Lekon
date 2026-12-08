@@ -1,7 +1,7 @@
 # Running sync (beta)
 
 The owner's runbook for the hosted side of sync: setting up the Supabase project, the release configuration, account deletion,
-the weekly backup and the quarterly restore test. The design is [design/sync.md](design/sync.md); the server is
+the weekly backup and the quarterly restore test (neither is run for now; see "Backups"). The design is [design/sync.md](design/sync.md); the server is
 [`supabase/`](../supabase/README.md).
 
 Nothing secret is in this repository, and nothing here asks you to put one there. The secrets live in four places only:
@@ -108,7 +108,7 @@ live first, because the app links to them and the Create Account sheet loads the
     Create an account (the Turnstile check must pass), capture a task, check it in the Table Editor, sign in on a second
     instance and see the task arrive within seconds (the Realtime poke), then Settings → Account → Delete Account, and check
     in the Table Editor that the account and its rows are gone.
-14. **Backups** (below), and run the first one by hand.
+14. **Backups** (below): not run for now. If they are turned on, set them up and run the first one by hand.
 
 ## Release configuration
 
@@ -167,7 +167,7 @@ To delete an account by hand (an abuse report, or a request to the contact addre
 Delete user. That is the same deletion, audit log included.
 
 **What remains after a deletion.** On the server, only the ledger row: the account's random user id and the deletion time, for a
-year. The account's data stays in the encrypted backups made before the deletion until they rotate out: weekly dumps are kept 8
+year. No backups are kept for now (see "Backups"), so nothing else remains. If backups are turned on again, the account's data stays in the encrypted backups made before the deletion until they rotate out: weekly dumps are kept 8
 weeks and monthly dumps 3 months, so a deleted account is gone from every backup at most about three months (and up to a week
 more, as dumps are weekly) after it was deleted.
 
@@ -181,7 +181,13 @@ otherwise they stay until their owners delete them again.
 
 ## Backups
 
-The free plan has no backups, so the owner keeps them (design §6): every week a dump of roles, schema and data into an
+> **Not run for now.** The owner decided on 2026-12-07 not to run the weekly backup, so the hosted project has no backups (the
+> free plan keeps none); every signed-in device still holds a full copy. The app no longer mentions backups. The procedure below,
+> and the quarterly restore test after it, are kept as reference for if the backup is turned on later. Turning it on means
+> putting the retention sentence back into the privacy notice and the delete-account text (`AccountText` in
+> `Sources/LekonAccount/Turnstile.swift`, design §8), and into the live privacy page.
+
+The free plan has no backups, so the owner would keep them (design §6): every week a dump of roles, schema and data into an
 encrypted disk image, keeping 8 weekly and 3 monthly dumps. They hold every user's tasks in plaintext: never put them in the
 repository, and in cloud storage only inside the encrypted image.
 
