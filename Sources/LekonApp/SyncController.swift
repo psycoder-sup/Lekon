@@ -66,6 +66,11 @@ final class SyncController: ObservableObject {
     private var notBefore: Date?
     private var lastPending = 0
     private var lastDeviceCheck: Date?
+    /// Bumped when sync is turned off or the account goes: a first sign-in that started before drops its answer instead of acting on it, since a
+    /// newer one may already run (sync turned off and on again while the account was being checked).
+    private var setupGeneration = 0
+    /// First sign-in's adoption while it runs, so a newer first sign-in waits for it rather than adopting the file a second time.
+    private var adopting: Task<URL?, Error>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     let defaults: UserDefaults
 
@@ -140,6 +145,8 @@ final class SyncController: ObservableObject {
         self.user = user
         let service = makeService(configuration, session)
         self.service = service
+        if let adopting { _ = await adopting.result }
+        let generation = setupGeneration
         let summary: SyncReplica.LocalSummary
         do { summary = try replica().localSummary() } catch {
             setup = .failed("Lekon could not read the tasks on this Mac: \(error.localizedDescription)")
@@ -151,9 +158,10 @@ final class SyncController: ObservableObject {
         setup = .checking
         do {
             let peek = try await service.pull(after: 0, maxRows: 1)
-            guard defaults.syncEnabled else { setup = .none; return }
+            guard generation == setupGeneration else { return }
             if peek.rows.isEmpty { await join(.merge) } else { setup = .askMerge }
         } catch {
+            guard generation == setupGeneration else { return }
             setup = .failed(Self.describe(error))
         }
     }
@@ -169,15 +177,22 @@ final class SyncController: ObservableObject {
     /// First sign-in's answer: back up, join the account (merge or replace), then sync.
     func join(_ adoption: SyncReplica.Adoption) async {
         guard let user else { return }
+        let generation = setupGeneration
         setup = .working
         do {
             let replica = try replica()
             let account = user.id
-            backup = try await Task.detached { try replica.adopt(account: account, as: adoption) }.value
+            let adopt = Task.detached { try replica.adopt(account: account, as: adoption) }
+            adopting = adopt
+            defer { if adopting == adopt { adopting = nil } }
+            backup = try await adopt.value
+            // Joined, but sync was turned off meanwhile: the next first sign-in finds the file in the account and starts the loop.
+            guard generation == setupGeneration else { return }
             setup = .none
             if adoption == .replace { didChangeStore?() }
             start()
         } catch {
+            guard generation == setupGeneration else { return }
             setup = .failed("Lekon could not set up sync on this Mac: \(error.localizedDescription) Nothing was changed.")
         }
     }
@@ -409,6 +424,7 @@ final class SyncController: ObservableObject {
     /// Sync turned off: stop, and forget the status and any first sign-in question. The session and the file's account stay, so turning sync
     /// on again runs `signedIn` once more: it starts the loop, whose first pass sends what changed here meanwhile.
     func pause() async {
+        setupGeneration += 1
         await stop()
         status = nil
         setup = .none
@@ -417,6 +433,7 @@ final class SyncController: ObservableObject {
 
     /// Sign-out: stop, and take this Mac out of the account's devices so it never keeps Suggestions to itself.
     func signingOut() async {
+        setupGeneration += 1
         await stop()
         // With sync off since launch no service was made, but the device row is still there.
         let server = service ?? configuration.map { makeService($0, session) }
@@ -430,6 +447,7 @@ final class SyncController: ObservableObject {
 
     /// The account was deleted on the server, with its devices: stop and forget it, without any call.
     func accountDeleted() async {
+        setupGeneration += 1
         await stop()
         status = nil
         setup = .none

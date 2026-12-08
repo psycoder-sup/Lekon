@@ -23,6 +23,7 @@ private actor Server: SyncService {
     var pushCalls = 0
     var pullCalls = 0
     var deviceCalls = 0
+    var pullDelay: UInt64 = 0
     var calls: Int { pushCalls + pullCalls + deviceCalls }
     var refuseNotEntitled = false
 
@@ -43,6 +44,7 @@ private actor Server: SyncService {
     }
     func pull(after cursor: Int64, maxRows: Int) async throws -> PullAnswer {
         pullCalls += 1
+        if pullDelay > 0 { try? await Task.sleep(nanoseconds: pullDelay) }
         if offline { throw SyncTransportError.offline("offline") }
         let newer = rows.values.filter { $0.seq > cursor }.sorted { $0.seq < $1.seq }.map { PulledRow(row: $0.row, serverSeq: $0.seq) }
         let page = Array(newer.prefix(maxRows))
@@ -458,6 +460,26 @@ private func switchedAccount(_ store: LekonStore, server: Server, poke: FakePoke
         #expect(try SyncReplica(store: store).accountId() == nil)
         await account.setSyncEnabled(true)
         #expect(sync.setup == .askMerge, "the question comes back; nothing was decided for the user")
+        await sync.signingOut()
+    }
+
+    @Test func offAndOnWhileTheAccountIsCheckedJoinsOnce() async throws {
+        let server = Server(), store = try tempStore(["On this Mac"])
+        await server.set { $0.pullDelay = 300_000_000 }
+        let (account, sync) = switchedAccount(store, server: server)
+        let loading = Task { await account.load() }
+        #expect(await eventually { sync.setup == .checking })
+        await account.setSyncEnabled(false)
+        await account.setSyncEnabled(true)
+        await loading.value
+        #expect(await eventually { sync.isRunning && sync.setup == .none })
+        await server.set { $0.pullDelay = 0 }
+        _ = await sync.syncNowAndWait()
+        let device = try SyncReplica(store: store).deviceId()
+        #expect(await server.devicesTable.keys.sorted() == [device].compactMap { $0 }, "one adoption, one device")
+        let folder = try #require(sync.backup).deletingLastPathComponent()
+        let backups = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("Lekon-before-sync-") }
+        #expect(backups.count == 1)
         await sync.signingOut()
     }
 
