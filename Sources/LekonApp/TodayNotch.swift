@@ -303,6 +303,8 @@ final class TodayNotchController {
     private var noticeWatch: AnyCancellable?
     /// The notch was off and came up only for quick capture, so it goes again once the notice folds and the sun stops.
     private var shownForNotice = false
+    /// Quick capture reports in the notch only while the notch is the chosen indicator; the droplet reports its own, and the floating chip none.
+    var reportsCapture = true
     /// Done folded the notch under the pointer: the list waits for the pointer to leave before hover opens it again.
     private var holdUntilExit = false
     private var panel: TodayNotchPanel?
@@ -347,6 +349,7 @@ final class TodayNotchController {
 
     /// A notice shows even when the user keeps the notch off, and the quick list folds away while it is open so the two never stack.
     private func noticeChanged(_ notice: QuickCaptureNotice?, open: Bool) {
+        guard reportsCapture else { return }
         let working = switch notice { case .working, .confirming: true; default: false }
         if open {
             if layout.expanded { collapse?.cancel(); collapse = nil; withAnimation(TodayNotchView.animation) { layout.expanded = false } }

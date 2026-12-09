@@ -44,7 +44,7 @@ struct PendingCaptures {
 typealias NoticeTimer = @MainActor (_ seconds: Double, _ fire: @escaping @MainActor () -> Void) -> () -> Void
 
 /// Routes a quick capture: to Suggestions, which answer with a plan of Lekon operations, or straight to Inbox.
-/// The bar closes as soon as the user presses Return; progress, the result with Undo, and any confirmation show in the notch.
+/// The bar closes as soon as the user presses Return; progress, the result with Undo, and any confirmation show in the notch, or in the droplet when it is the Today indicator.
 /// The notch stays out of the way: a working line, a result or a fallback note opens it for a few seconds and then folds away.
 /// While Suggestions work, or a plan waits for Run, the folded notch's sun turns. A plan that waits for Run keeps the notch open until the user answers.
 /// The typed text is never lost: when Suggestions are off, fail, time out, or answer with nothing usable, the text is too long for them, or the user cancels a plan, it is saved to Inbox as typed.
@@ -63,6 +63,10 @@ final class QuickCapture: ObservableObject {
     @Published private(set) var isOpen = false
     /// Set while the bar's own save failed, so the text stays in the bar with the reason.
     @Published private(set) var error: String?
+    /// The notch opens on a working line for a few seconds; the droplet keeps it folded and turns the sun in its bead.
+    var opensWorkingLine = true {
+        didSet { if !opensWorkingLine, isOpen, case .working = notice { dismiss() } }
+    }
 
     private let app: AppModel
     private let planner: @MainActor (String) async throws -> CommandPlan
@@ -221,7 +225,7 @@ final class QuickCapture: ObservableObject {
 
     private func show(_ value: QuickCaptureNotice) {
         notice = value
-        isOpen = true
+        if case .working = value { isOpen = opensWorkingLine } else { isOpen = true }
         recallDeadline = nil
         startTimer()
     }

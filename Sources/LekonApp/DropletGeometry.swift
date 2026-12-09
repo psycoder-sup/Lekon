@@ -81,8 +81,6 @@ enum DropletEasing {
     /// A new task: the bead grows a little and returns, once, with no wobble. `t` is seconds since it arrived.
     static let bumpDuration: Double = 0.7
     static func bump(at t: Double) -> Double { t >= 0 && t < bumpDuration ? sin(t / bumpDuration * .pi) * 4 : 0 }
-    /// Suggestions at work: a gentle breath, like the notch's turning sun.
-    static func pulse(at t: Double) -> Double { sin(t * 4) * 1.1 }
 }
 
 /// The droplet's outline, in a frame where `a` runs along the edge and `d` goes into the screen (the edge is d = 0).
