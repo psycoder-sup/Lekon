@@ -545,6 +545,28 @@ enum E2EHost {
             }
             return .object(["expanded": .bool(expanded)])
         }
+        // Dragging the droplet would move the user's pointer as well. A press, its moves and its release, at points on the droplet's display (top-left origin).
+        bridge.registry.register("lekon.droplet.drag") { args in
+            func number(_ value: E2EBridgeCore.JSONValue?) -> Double? {
+                switch value { case .int(let int): Double(int); case .double(let double): double; default: nil }
+            }
+            guard let phase = args?["phase"]?.stringValue, let x = number(args?["x"]), let y = number(args?["y"]) else {
+                throw E2EOpError(code: "invalid_args", message: "phase, x and y are required")
+            }
+            let point = CGPoint(x: x, y: y)
+            return try await MainActor.run { () throws -> E2EBridgeCore.JSONValue in
+                guard let droplet else { throw E2EOpError(code: "invalid_state", message: "no droplet") }
+                switch phase {
+                case "began":
+                    guard let screen = TodayNotchController.indicatorScreen() else { throw E2EOpError(code: "invalid_state", message: "no screen") }
+                    droplet.pressBegan(at: point, screen: TodayDropletController.metrics(screen))
+                case "moved": droplet.pressMoved(to: point)
+                case "ended": droplet.pressEnded(at: point)
+                default: throw E2EOpError(code: "invalid_args", message: "phase is began, moved or ended")
+                }
+                return .object(["edge": .string(droplet.layout.edge.rawValue), "lifted": .bool(droplet.layout.lifted), "expanded": .bool(droplet.layout.expanded)])
+            }
+        }
         bridge.registry.register("lekon.droplet.bump") { _ in
             await MainActor.run { droplet?.bump() }
             return .object([:])

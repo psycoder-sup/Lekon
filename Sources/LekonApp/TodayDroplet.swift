@@ -9,11 +9,17 @@ struct DropletShape: Shape {
     var edge: DropletEdge
     /// The bead breathing or bumping; drawn on top of the animated outline, never animated itself.
     var swell: CGFloat = 0
+    /// Dragged off its edge: a round bead with no fillets, until it lands.
+    var lifted = false
 
     func path(in rect: CGRect) -> Path {
         let along = DropletFrame.alongAcross(rect.size, edge: edge).along
         var transform = DropletFrame.transform(edge: edge, in: rect.size).concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY))
-        let local = outline.swelling(by: swell).path(center: along / 2)
+        let local: CGPath = if lifted {
+            CGPath(ellipseIn: CGRect(x: along / 2 - DropletOutline.radius, y: TodayDropletLayout.liftedDepth - DropletOutline.radius, width: 2 * DropletOutline.radius, height: 2 * DropletOutline.radius), transform: nil)
+        } else {
+            outline.swelling(by: swell).path(center: along / 2)
+        }
         return Path(local.copy(using: &transform) ?? local)
     }
 }
@@ -37,23 +43,50 @@ struct DropletShape: Shape {
     @Published var openings = 0
     /// Set while the panel is open on a quick capture notice instead of Today's list. Kept through the close, so the notice fades out as it was.
     @Published var notice: QuickCaptureNotice?
+    /// The bead is being dragged off its edge, or flying back to one.
+    @Published var lifted = false
 
-    static let contentWidth: CGFloat = 300
+    nonisolated static let contentWidth: CGFloat = 300
     /// Room for a recalled quick capture result, with its note, above a full list.
-    static let maxContentHeight: CGFloat = 480
+    nonisolated static let maxContentHeight: CGFloat = 480
     static let maxListHeight: CGFloat = 300
     /// Room around the expanded droplet inside the panel for the overshoot and the bump.
-    static let margin: CGFloat = 24
+    nonisolated static let margin: CGFloat = 24
+    /// Where a lifted bead is centred in the panel, from its edge, so the whole circle shows.
+    nonisolated static let liftedDepth: CGFloat = DropletOutline.radius + 9
+    /// The header row of the open panel, where a press can drag the droplet.
+    static let headerHeight: CGFloat = 40
+
+    /// The expanded content's top-left corner in the panel.
+    static func contentOrigin(edge: DropletEdge, panel size: CGSize, height: CGFloat) -> CGPoint {
+        let along = DropletFrame.alongAcross(size, edge: edge).along
+        return switch edge {
+        case .top: CGPoint(x: along / 2 - contentWidth / 2, y: 0)
+        case .left: CGPoint(x: 0, y: along / 2 - height / 2)
+        case .right: CGPoint(x: size.width - contentWidth, y: along / 2 - height / 2)
+        }
+    }
+
+    /// The panel's frame on a screen (AppKit coordinates) with its middle `center` along the edge. `inset` moves it into the screen, or past the edge when negative.
+    static func panelFrame(edge: DropletEdge, center: CGFloat, inset: CGFloat = 0, screen frame: CGRect) -> CGRect {
+        let size = panelSize(edge: edge)
+        let origin: CGPoint = switch edge {
+        case .top: CGPoint(x: frame.minX + center - size.width / 2, y: frame.maxY - size.height - inset)
+        case .left: CGPoint(x: frame.minX + inset, y: frame.maxY - center - size.height / 2)
+        case .right: CGPoint(x: frame.maxX - size.width - inset, y: frame.maxY - center - size.height / 2)
+        }
+        return CGRect(origin: origin, size: size)
+    }
 
     /// The panel never resizes, so window resizing can't fight the animation.
-    static func panelSize(edge: DropletEdge) -> CGSize {
+    nonisolated static func panelSize(edge: DropletEdge) -> CGSize {
         let along = contentWidthAlong(edge: edge, height: maxContentHeight) + 2 * DropletOutline.fillet + 2 * margin
         let across = (edge == .top ? maxContentHeight : contentWidth) + margin
         return edge == .top ? CGSize(width: along, height: across) : CGSize(width: across, height: along)
     }
 
     /// Along the edge, the content is its width on the top edge and its height on a side edge.
-    static func contentWidthAlong(edge: DropletEdge, height: CGFloat) -> CGFloat { edge == .top ? contentWidth : height }
+    nonisolated static func contentWidthAlong(edge: DropletEdge, height: CGFloat) -> CGFloat { edge == .top ? contentWidth : height }
 
     static func outline(expanded: Bool, edge: DropletEdge, contentHeight: CGFloat) -> DropletOutline {
         guard expanded else { return .collapsed }
@@ -62,7 +95,7 @@ struct DropletShape: Shape {
     }
 
     /// The widest the droplet gets along the edge from its middle, fillets included, for placing it on the screen.
-    static func halfReach(edge: DropletEdge) -> CGFloat { contentWidthAlong(edge: edge, height: maxContentHeight) / 2 + DropletOutline.fillet }
+    nonisolated static func halfReach(edge: DropletEdge) -> CGFloat { contentWidthAlong(edge: edge, height: maxContentHeight) / 2 + DropletOutline.fillet }
 
     var panelSize: CGSize { Self.panelSize(edge: edge) }
 
@@ -101,7 +134,14 @@ struct DropletShape: Shape {
         case .left: CGPoint(x: max(point.x, 0.5), y: point.y)
         case .right: CGPoint(x: min(point.x, size.width - 0.5), y: point.y)
         }
-        return DropletShape(outline: outline, edge: edge).path(in: CGRect(origin: .zero, size: size)).contains(probe)
+        return DropletShape(outline: outline, edge: edge, lifted: lifted).path(in: CGRect(origin: .zero, size: size)).contains(probe)
+    }
+
+    /// Whether a point is on the open panel's header row, which has no buttons, so a press there can drag.
+    func headerContains(_ point: CGPoint) -> Bool {
+        guard expanded else { return false }
+        let origin = Self.contentOrigin(edge: edge, panel: panelSize, height: min(Self.maxContentHeight, contentHeight))
+        return CGRect(x: origin.x, y: origin.y, width: Self.contentWidth, height: Self.headerHeight).contains(point)
     }
 
     /// Hover reaches a little past the small bead, and past the open panel's edges, so a pointer near it counts.
@@ -151,7 +191,7 @@ struct TodayDropletView: View {
     var body: some View {
         let size = layout.panelSize, edge = layout.edge
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !lively)) { context in
-            let shape = DropletShape(outline: layout.presented(at: context.date), edge: edge, swell: swell(at: context.date))
+            let shape = DropletShape(outline: layout.presented(at: context.date), edge: edge, swell: swell(at: context.date), lifted: layout.lifted)
             ZStack(alignment: .topLeading) {
                 Color.clear
                 bead(size: size)
@@ -172,7 +212,8 @@ struct TodayDropletView: View {
     private func bead(size: CGSize) -> some View {
         let along = DropletFrame.alongAcross(size, edge: layout.edge).along
         let collapsed = DropletOutline.collapsed
-        let center = DropletFrame.point(a: along / 2, d: max(collapsed.depth - DropletOutline.radius * 0.95, collapsed.depth / 2), edge: layout.edge, in: size)
+        let depth = layout.lifted ? TodayDropletLayout.liftedDepth : max(collapsed.depth - DropletOutline.radius * 0.95, collapsed.depth / 2)
+        let center = DropletFrame.point(a: along / 2, d: depth, edge: layout.edge, in: size)
         let count = Self.beadCount(remaining)
         return Group {
             if Self.beadShowsSun(capture) {
@@ -204,14 +245,9 @@ struct TodayDropletView: View {
 
     /// The expanded panel: the same counts and list the notch shows, and how to capture. Laid out at its full size all along so its height is known before it opens.
     private func content(size: CGSize) -> some View {
-        let along = DropletFrame.alongAcross(size, edge: layout.edge).along
         let width = TodayDropletLayout.contentWidth
         let height = min(TodayDropletLayout.maxContentHeight, layout.contentHeight)
-        let origin: CGPoint = switch layout.edge {
-        case .top: CGPoint(x: along / 2 - width / 2, y: 0)
-        case .left: CGPoint(x: 0, y: along / 2 - height / 2)
-        case .right: CGPoint(x: size.width - width, y: along / 2 - height / 2)
-        }
+        let origin = TodayDropletLayout.contentOrigin(edge: layout.edge, panel: size, height: height)
         return Group {
             if let notice = layout.notice { noticePanel(notice) } else { todayPanel }
         }
@@ -289,12 +325,24 @@ private final class TodayDropletHostingView: NSHostingView<TodayDropletView> {
 private final class TodayDropletPanel: NSPanel {
     /// Takes a mouse-down (hosting view, top-left origin) before SwiftUI does; true when handled.
     var mouseDown: (CGPoint) -> Bool = { _ in false }
+    /// The drag and the release of a press that mouseDown took. They go to this window even when the pointer leaves it.
+    var mouseDragged: () -> Void = {}
+    var mouseUp: () -> Void = {}
+    private var pressing = false
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown, let content = contentView,
-           mouseDown(CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)) { return }
+        switch event.type {
+        case .leftMouseDown:
+            if let content = contentView, mouseDown(CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)) { pressing = true; return }
+        case .leftMouseDragged where pressing:
+            return mouseDragged()
+        case .leftMouseUp where pressing:
+            pressing = false
+            return mouseUp()
+        default: break
+        }
         super.sendEvent(event)
     }
 }
@@ -311,8 +359,23 @@ final class TodayDropletController {
     private var screenObserver: NSObjectProtocol?
     private var defaultsObserver: NSObjectProtocol?
     private var watches: Set<AnyCancellable> = []
-    /// The placement and display the panel was last placed for, so unrelated defaults writes don't move it.
-    private var placedFor: (DropletPlacement, String)?
+    /// What the panel was last placed for, so unrelated defaults writes don't move it.
+    private var placedFor: Placed?
+    private struct Placed: Equatable {
+        /// The UUID of the display it is on, which keys its saved placement.
+        var display: String
+        /// The display setting, which may be Automatic.
+        var chosen: String
+        var placement: DropletPlacement
+    }
+    private let defaults: UserDefaults
+    /// The press on the bead, or on the open panel's header, from mouse-down to mouse-up.
+    private var drag: DropletDrag?
+    private var dragScreen: DropletScreen?
+    /// The release's move to where the droplet rests.
+    private var flight: Task<Void, Never>?
+    /// A press, a drag or a landing is going on, so hover leaves the droplet alone.
+    var isPressed: Bool { drag != nil || flight != nil }
     private var pending: Task<Void, Never>?
     private var bumpEnd: Task<Void, Never>?
     private var arrivals: DropletArrivals?
@@ -336,12 +399,14 @@ final class TodayDropletController {
     /// Where the last mouse move left the pointer.
     private var pointerInside = false
 
-    init(model: AppModel, capture: QuickCapture, presents: Bool = true, reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
+    init(model: AppModel, capture: QuickCapture, presents: Bool = true, defaults: UserDefaults = InstanceScope.current.defaults,
+         reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
         self.model = model
         self.capture = capture
         self.presents = presents
+        self.defaults = defaults
         self.reduceMotion = reduceMotion
-        layout.edge = DropletPlacement.load(InstanceScope.current.defaults).edge
+        layout.edge = DropletPlacement.load(defaults).edge
         model.$today.combineLatest(model.$nextActionCount).sink { [weak self] today, next in
             MainActor.assumeIsolated { self?.countsChanged(today: today, nextActions: next) }
         }.store(in: &watches)
@@ -407,6 +472,8 @@ final class TodayDropletController {
             created.acceptsMouseMovedEvents = true
             created.ignoresMouseEvents = true
             created.mouseDown = { [weak self] point in self?.mouseDown(at: point) ?? false }
+            created.mouseDragged = { [weak self] in if let self, let point = self.pointerOnScreen() { self.pressMoved(to: point) } }
+            created.mouseUp = { [weak self] in if let self, let point = self.pointerOnScreen() { self.pressEnded(at: point) } }
             let view = TodayDropletHostingView(rootView: TodayDropletView(model: model, layout: layout, capture: capture, press: { [weak self] in self?.press() }, done: { [weak self] in self?.done() }))
             view.sizingOptions = []
             created.contentView = view
@@ -415,10 +482,10 @@ final class TodayDropletController {
                 MainActor.assumeIsolated { self?.place() }
             }
             // Settings and the menu write the edge, the position and the display; the panel follows whichever did.
-            defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: InstanceScope.current.defaults, queue: .main) { [weak self] _ in
+            defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, let placed = self.placedFor else { return }
-                    if placed.0 != DropletPlacement.load(InstanceScope.current.defaults) || placed.1 != TodayNotchController.chosenDisplay { self.place() }
+                    if placed.placement != DropletPlacement.load(self.defaults) || placed.chosen != TodayNotchController.chosenDisplay { self.place() }
                 }
             }
         }
@@ -440,15 +507,21 @@ final class TodayDropletController {
         timer?.invalidate(); timer = nil
         mouseMonitors.forEach(NSEvent.removeMonitor); mouseMonitors = []
         pending?.cancel(); pending = nil
+        drag = nil; dragScreen = nil
+        flight?.cancel(); flight = nil
+        layout.lifted = false
         layout.expanded = false
         layout.snap()
         panel?.orderOut(nil)
     }
 
-    /// Put the panel on its edge of the notch's display, at the saved position.
+    /// Put the panel on its edge of the notch's display, at the position saved for that display.
     private func place() {
-        let placement = DropletPlacement.load(InstanceScope.current.defaults)
-        placedFor = (placement, TodayNotchController.chosenDisplay)
+        guard !isPressed else { return }
+        let screen = TodayNotchController.indicatorScreen()
+        let display = screen?.displayUUID ?? ""
+        let placement = DropletPlacement.resolve(defaults, display: display, previous: placedFor.map { ($0.display, $0.placement) })
+        placedFor = Placed(display: display, chosen: TodayNotchController.chosenDisplay, placement: placement)
         if layout.edge != placement.edge {
             pending?.cancel(); pending = nil
             // An open notice moves to the new edge still open, so Run or Cancel stays in reach; the list folds.
@@ -456,32 +529,118 @@ final class TodayDropletController {
             layout.edge = placement.edge
             layout.snap()
         }
-        guard let panel, let screen = TodayNotchController.indicatorScreen() else { return }
-        let frame = screen.frame
-        let menuBar = max(screen.safeAreaInsets.top, frame.maxY - screen.visibleFrame.maxY)
-        var notch: ClosedRange<CGFloat>?
-        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            notch = left.width...(frame.width - right.width)
-        }
-        let edge = placement.edge
-        let center = DropletScreenPlacement.center(position: placement.position, edge: edge, edgeLength: edge == .top ? frame.width : frame.height,
-                                                   halfReach: TodayDropletLayout.halfReach(edge: edge), menuBar: menuBar, notch: notch)
-        let size = TodayDropletLayout.panelSize(edge: edge)
-        let origin: CGPoint = switch edge {
-        case .top: CGPoint(x: frame.minX + center - size.width / 2, y: frame.maxY - size.height)
-        case .left: CGPoint(x: frame.minX, y: frame.maxY - center - size.height / 2)
-        case .right: CGPoint(x: frame.maxX - size.width, y: frame.maxY - center - size.height / 2)
-        }
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        guard let panel, let screen else { return }
+        let metrics = Self.metrics(screen)
+        let center = metrics.restingCenter(position: placement.position, edge: placement.edge)
+        panel.setFrame(TodayDropletLayout.panelFrame(edge: placement.edge, center: center, screen: screen.frame), display: true)
         // The panel moved under a pointer that may not: read where the pointer is now, so a hold from the old place does not stay.
         if !mouseMonitors.isEmpty { mouseMoved() }
     }
 
-    /// A click on the closed bead opens it at once; on the open panel the list's buttons take it.
+    /// The droplet's display as the placement rules see it: its size, the menu bar, and the camera notch if it has one.
+    static func metrics(_ screen: NSScreen) -> DropletScreen {
+        let frame = screen.frame
+        var notch: ClosedRange<CGFloat>?
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            notch = left.width...(frame.width - right.width)
+        }
+        return DropletScreen(id: screen.displayUUID ?? "", size: frame.size, menuBar: max(screen.safeAreaInsets.top, frame.maxY - screen.visibleFrame.maxY), notch: notch)
+    }
+
+    /// The pointer on the droplet's display, top-left origin.
+    private func pointerOnScreen() -> CGPoint? {
+        guard let frame = TodayNotchController.indicatorScreen()?.frame else { return nil }
+        let mouse = NSEvent.mouseLocation
+        return CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
+    }
+
+    /// A press on the closed bead, or on the open panel's header, may become a drag. A click on the bead still opens it, on release.
+    /// The list's buttons and an open quick capture notice keep their clicks.
     private func mouseDown(at point: CGPoint) -> Bool {
-        guard !layout.expanded, layout.shapeContains(point) else { return false }
-        setExpanded(true)
+        if flight != nil { return true }
+        let onBead = !layout.expanded && layout.shapeContains(point)
+        let onHeader = layout.headerContains(point) && !(reportsCapture && capture.isOpen)
+        guard onBead || onHeader, let screen = TodayNotchController.indicatorScreen(), let pointer = pointerOnScreen() else { return false }
+        pressBegan(at: pointer, screen: Self.metrics(screen))
         return true
+    }
+
+    /// The press begins, at a point on the droplet's display (top-left origin). Hover waits until it ends.
+    func pressBegan(at point: CGPoint, screen: DropletScreen) {
+        pending?.cancel(); pending = nil
+        let center = screen.restingCenter(position: DropletPlacement.load(defaults).position, edge: layout.edge)
+        drag = DropletDrag(edge: layout.edge, center: center, start: point, screen: screen)
+        dragScreen = screen
+    }
+
+    /// Past a few points the press is a drag: the open panel folds, and the bead slides along its edge or, further in, follows the pointer.
+    func pressMoved(to point: CGPoint) {
+        guard var press = drag, let screen = dragScreen else { return }
+        let started = !press.moved
+        guard press.move(to: point, screen: screen) else { return }
+        drag = press
+        if started, layout.expanded { setPanel(false) }
+        if layout.lifted != press.detached { layout.lifted = press.detached }
+        guard let panel, let frame = TodayNotchController.indicatorScreen()?.frame else { return }
+        panel.setFrame(Self.dragFrame(press, pointer: point, screen: screen, frame: frame), display: true)
+    }
+
+    /// Where the panel is while dragged: on its edge at the slide position, or a lifted bead under the pointer.
+    private static func dragFrame(_ press: DropletDrag, pointer: CGPoint, screen: DropletScreen, frame: CGRect) -> CGRect {
+        guard press.detached else { return TodayDropletLayout.panelFrame(edge: press.edge, center: press.slide(for: pointer, screen: screen), screen: frame) }
+        let bead = press.bead(for: pointer)
+        return TodayDropletLayout.panelFrame(edge: press.edge, center: screen.along(bead, edge: press.edge),
+                                             inset: screen.depth(bead, edge: press.edge) - TodayDropletLayout.liftedDepth, screen: frame)
+    }
+
+    /// A release without a drag is a click: it opens the closed bead. After a drag the droplet goes to where it rests, saved for this display,
+    /// on the approved curve, and hover waits for the pointer to leave before it opens the list.
+    func pressEnded(at point: CGPoint) {
+        guard let press = drag, let screen = dragScreen else { return }
+        drag = nil; dragScreen = nil
+        guard press.moved else {
+            if !layout.expanded { setExpanded(true) }
+            return
+        }
+        let (placement, center) = press.drop(at: point, screen: screen)
+        placedFor = Placed(display: screen.id, chosen: TodayNotchController.chosenDisplay, placement: placement)
+        placement.save(defaults, display: screen.id)
+        holdUntilExit = true
+        guard let panel, let frame = TodayNotchController.indicatorScreen()?.frame, !reduceMotion() else { return land(placement) }
+        let from: CGRect, to: CGRect
+        if press.detached {
+            // The lifted bead keeps its place on the screen while the panel turns to the new edge, then flies in until its round end sits where the hanging bead's does.
+            let bead = press.bead(for: point)
+            layout.edge = placement.edge
+            layout.snap()
+            from = TodayDropletLayout.panelFrame(edge: placement.edge, center: screen.along(bead, edge: placement.edge),
+                                                 inset: screen.depth(bead, edge: placement.edge) - TodayDropletLayout.liftedDepth, screen: frame)
+            to = TodayDropletLayout.panelFrame(edge: placement.edge, center: center, inset: DropletDrag.beadDepth - TodayDropletLayout.liftedDepth, screen: frame)
+        } else {
+            from = panel.frame
+            to = TodayDropletLayout.panelFrame(edge: placement.edge, center: center, screen: frame)
+        }
+        panel.setFrame(from, display: true)
+        let start = Date()
+        flight = Task { [weak self] in
+            while !Task.isCancelled {
+                let t = Date().timeIntervalSince(start) / DropletEasing.openDuration
+                guard t < 1 else { break }
+                let e = CGFloat(DropletEasing.ease(t))
+                panel.setFrameOrigin(CGPoint(x: from.minX + (to.minX - from.minX) * e, y: from.minY + (to.minY - from.minY) * e))
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.flight = nil
+            self.land(placement)
+        }
+    }
+
+    /// The droplet hangs from its edge again, where it was saved.
+    private func land(_ placement: DropletPlacement) {
+        layout.lifted = false
+        if layout.edge != placement.edge { layout.edge = placement.edge; layout.snap() }
+        place()
     }
 
     /// The default accessibility action, the same as a click. On an open notice it is Done; a plan waiting for Run stays.
@@ -510,6 +669,7 @@ final class TodayDropletController {
     /// An open notice waits while the pointer is on it, as in the notch, and the list does not open over it.
     func pointerMoved(inside: Bool) {
         pointerInside = inside
+        if isPressed { pending?.cancel(); pending = nil; return }
         if reportsCapture { capture.hover(inside, by: self); holdsHover = inside }
         if holdUntilExit { if inside { pending?.cancel(); pending = nil; return } else { holdUntilExit = false } }
         if reportsCapture, capture.isOpen { pending?.cancel(); pending = nil; return }
@@ -558,6 +718,8 @@ final class TodayDropletController {
         guard let panel, let content = panel.contentView else { return }
         let mouse = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
         let point = CGPoint(x: mouse.x, y: content.bounds.height - mouse.y)
+        // A press keeps the mouse; hover and pass-through wait until it ends.
+        if isPressed { return pointerMoved(inside: layout.hoverContains(point)) }
         let onShape = layout.shapeContains(point)
         if panel.ignoresMouseEvents == onShape { panel.ignoresMouseEvents = !onShape }
         pointerMoved(inside: layout.hoverContains(point))

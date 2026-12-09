@@ -306,3 +306,239 @@ import LekonCore
         #expect(still.layout.bumpedAt == nil)
     }
 }
+
+/// A 14-inch MacBook Pro's screen: a notch in the middle of the top edge, under a 37 pt menu bar.
+private let notched = DropletScreen(id: "built-in", size: CGSize(width: 1512, height: 982), menuBar: 37, notch: 656...856)
+
+@Suite struct DropletDragTests {
+    /// A press on the bead of a top droplet centred at `center`.
+    private func press(edge: DropletEdge = .top, center: CGFloat = 400, screen: DropletScreen = notched) -> (DropletDrag, CGPoint) {
+        let start = screen.point(along: center, depth: DropletDrag.beadDepth, edge: edge)
+        return (DropletDrag(edge: edge, center: center, start: start, screen: screen), start)
+    }
+
+    @Test func aPressBecomesADragAfterAFewPoints() {
+        #expect(DropletDrag.threshold == 4)
+        #expect(!DropletDrag.isDrag(from: .zero, to: CGPoint(x: 2, y: 2)))
+        #expect(DropletDrag.isDrag(from: .zero, to: CGPoint(x: 3, y: 3)))
+        var (drag, start) = press()
+        let small = drag.move(to: CGPoint(x: start.x + 3, y: start.y), screen: notched)
+        #expect(!small); #expect(!drag.moved)
+        let enough = drag.move(to: CGPoint(x: start.x + 4, y: start.y), screen: notched)
+        #expect(enough)
+        // Once a drag, always a drag: coming back to the start does not make it a click again.
+        let back = drag.move(to: start, screen: notched)
+        #expect(back); #expect(drag.moved)
+    }
+
+    @Test func nearItsEdgeTheBeadSlidesAlongItAndFurtherInItLifts() {
+        var (drag, start) = press()
+        drag.move(to: CGPoint(x: start.x + 120, y: start.y + 20), screen: notched)
+        #expect(!drag.detached)
+        #expect(drag.slide(for: CGPoint(x: start.x + 120, y: start.y + 20), screen: notched) == 520)
+        // The bead stays on the screen while it slides, however far the pointer goes.
+        #expect(drag.slide(for: CGPoint(x: -300, y: start.y), screen: notched) == notched.dragRange(.top).lowerBound)
+        #expect(notched.dragRange(.top).lowerBound == 8 + 15 + 7.5)
+        drag.move(to: CGPoint(x: start.x, y: start.y + 60), screen: notched)
+        #expect(drag.detached)
+        // Back near the edge, it hangs from it again.
+        drag.move(to: CGPoint(x: start.x, y: start.y + 10), screen: notched)
+        #expect(!drag.detached)
+    }
+
+    @Test func aReleaseInsideTheScreenSnapsToTheNearestSupportedEdge() {
+        func drop(at p: CGPoint) -> DropletPlacement {
+            var (drag, _) = press()
+            drag.move(to: p, screen: notched)
+            #expect(drag.detached)
+            return drag.drop(at: p, screen: notched).placement
+        }
+        // The bead's centre is where the pointer pressed it, so these are bead positions too.
+        #expect(drop(at: CGPoint(x: 60, y: 500)).edge == .left)
+        #expect(drop(at: CGPoint(x: 1450, y: 500)).edge == .right)
+        #expect(drop(at: CGPoint(x: 1000, y: 120)).edge == .top)
+        // The bottom is not an edge: near it, the nearer of the others wins.
+        #expect(drop(at: CGPoint(x: 700, y: 960)).edge == .left)
+        #expect(drop(at: CGPoint(x: 1300, y: 960)).edge == .right)
+        // On the new edge it keeps the pointer's place along it.
+        let left = drop(at: CGPoint(x: 60, y: 500))
+        #expect(abs(left.position - 500.0 / 982) < 0.001)
+    }
+
+    @Test func aDragThatNeverLeftItsEdgeStaysOnIt() {
+        var (drag, start) = press()
+        // Into the top-left corner, but no deeper than the slide band: still the top edge.
+        let p = CGPoint(x: 2, y: start.y + 30)
+        drag.move(to: p, screen: notched)
+        let (placement, center) = drag.drop(at: p, screen: notched)
+        #expect(placement.edge == .top)
+        #expect(center == notched.restingCenter(position: 0, edge: .top))
+    }
+
+    @Test func itNeverRestsOverTheCameraNotchOrInACorner() {
+        let half = TodayDropletLayout.halfReach(edge: .top)
+        func slide(to x: CGFloat) -> (DropletPlacement, CGFloat) {
+            var (drag, start) = press()
+            let p = CGPoint(x: x, y: start.y)
+            drag.move(to: p, screen: notched)
+            return drag.drop(at: p, screen: notched)
+        }
+        // Over the notch: pushed to the nearer side, with the whole open panel clear of it.
+        let (leftOfNotch, l) = slide(to: 740)
+        #expect(l == 656 - 8 - half)
+        let (rightOfNotch, r) = slide(to: 780)
+        #expect(r == 856 + 8 + half)
+        // The saved position is where it rests, so Settings shows it and it comes back to the same spot.
+        #expect(abs(notched.restingCenter(position: leftOfNotch.position, edge: .top) - l) < 0.01)
+        #expect(abs(notched.restingCenter(position: rightOfNotch.position, edge: .top) - r) < 0.01)
+        // In a corner: pushed along the edge until the open panel fits.
+        #expect(slide(to: 10).1 == 8 + half)
+        #expect(slide(to: 1510).1 == 1512 - 8 - half)
+        // A side droplet dropped in a top corner goes below the menu bar.
+        var (drag, _) = press()
+        let corner = CGPoint(x: 1500, y: 60)
+        drag.move(to: corner, screen: notched)
+        let (side, c) = drag.drop(at: corner, screen: notched)
+        #expect(side.edge == .right)
+        #expect(c == 37 + 8 + TodayDropletLayout.halfReach(edge: .right))
+    }
+
+    @Test func aScreenWithoutANotchLetsItRestInTheMiddle() {
+        let plain = DropletScreen(id: "external", size: CGSize(width: 1920, height: 1080), menuBar: 24, notch: nil)
+        var (drag, start) = press(screen: plain)
+        let p = CGPoint(x: 960, y: start.y)
+        drag.move(to: p, screen: plain)
+        #expect(drag.drop(at: p, screen: plain).center == 960)
+    }
+}
+
+@Suite struct DropletDisplayPlacementTests {
+    private func suite() throws -> (UserDefaults, String) {
+        let name = "lekon-droplet-tests-\(UUID().uuidString)"
+        return (try #require(UserDefaults(suiteName: name)), name)
+    }
+
+    @Test func eachDisplayKeepsItsOwnPlacementAndSettingsShowsTheCurrentOne() throws {
+        let (defaults, name) = try suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        // A display seen for the first time starts from the placement Settings shows.
+        var placed = DropletPlacement.resolve(defaults, display: "A", previous: nil)
+        #expect(placed == DropletPlacement())
+        #expect(DropletPlacement.saved(defaults, display: "A") == DropletPlacement())
+
+        // A drag on A saves there.
+        let onA = DropletPlacement(edge: .left, position: 0.6)
+        onA.save(defaults, display: "A")
+        placed = DropletPlacement.resolve(defaults, display: "A", previous: ("A", placed))
+        #expect(placed == onA)
+
+        // Moving to B: B starts where the droplet was, then keeps its own.
+        placed = DropletPlacement.resolve(defaults, display: "B", previous: ("A", placed))
+        #expect(placed == onA)
+        let onB = DropletPlacement(edge: .right, position: 0.2)
+        onB.save(defaults, display: "B")
+        #expect(DropletPlacement.load(defaults) == onB)
+
+        // Back on A, A's placement returns, and Settings shows it.
+        placed = DropletPlacement.resolve(defaults, display: "A", previous: ("B", onB))
+        #expect(placed == onA)
+        #expect(DropletPlacement.load(defaults) == onA)
+        #expect(DropletPlacement.saved(defaults, display: "B") == onB)
+    }
+
+    @Test func aChangeInSettingsIsSavedForTheDisplayItIsOn() throws {
+        let (defaults, name) = try suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let first = DropletPlacement.resolve(defaults, display: "A", previous: nil)
+        // Settings writes the two keys, as its Edge picker and Position slider do.
+        defaults.set("right", forKey: DropletPlacement.edgeKey)
+        defaults.set(0.8, forKey: DropletPlacement.positionKey)
+        let placed = DropletPlacement.resolve(defaults, display: "A", previous: ("A", first))
+        #expect(placed == DropletPlacement(edge: .right, position: 0.8))
+        #expect(DropletPlacement.saved(defaults, display: "A") == placed)
+        // An unreadable entry is no entry.
+        defaults.set(["C": ["edge": "bottom", "position": 0.5]], forKey: DropletPlacement.displaysKey)
+        #expect(DropletPlacement.saved(defaults, display: "C") == nil)
+        #expect(DropletPlacement.saved(defaults, display: "") == nil)
+    }
+}
+
+@MainActor
+@Suite struct DropletDragControllerTests {
+    private func makeController(_ defaults: UserDefaults) -> TodayDropletController {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-droplet-\(UUID().uuidString)")
+        let model = AppModel(databaseURL: directory.appendingPathComponent("db.sqlite"), suggestionsConfiguration: { _ in
+            ProposalEngine.Configuration(binaryOverride: URL(fileURLWithPath: "/nonexistent/claude"), workingDirectory: directory.appendingPathComponent("agent"))
+        })
+        return TodayDropletController(model: model, capture: QuickCapture(app: model), presents: false, defaults: defaults, reduceMotion: { true })
+    }
+
+    private func bead(_ defaults: UserDefaults) -> CGPoint {
+        CGPoint(x: notched.restingCenter(position: DropletPlacement.load(defaults).position, edge: .top), y: DropletDrag.beadDepth)
+    }
+
+    @Test func hoverNeverOpensTheDropletWhileItIsPressedOrDragged() async throws {
+        let name = "lekon-droplet-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let droplet = makeController(defaults)
+        let start = bead(defaults)
+        droplet.pointerMoved(inside: true)
+        droplet.pressBegan(at: start, screen: notched)
+        droplet.pressMoved(to: CGPoint(x: start.x + 30, y: start.y))
+        droplet.pointerMoved(inside: true)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(!droplet.layout.expanded)
+
+        // Dropped under the pointer, it waits for the pointer to leave before hover opens it again.
+        droplet.pressEnded(at: CGPoint(x: start.x + 30, y: start.y))
+        #expect(!droplet.isPressed)
+        droplet.pointerMoved(inside: true)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(!droplet.layout.expanded)
+        droplet.pointerMoved(inside: false)
+        droplet.pointerMoved(inside: true)
+        // The 120 ms hover delay, with room for a loaded test run.
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(droplet.layout.expanded)
+    }
+
+    @Test func aClickStillOpensTheBeadAndADragFoldsTheOpenPanel() throws {
+        let name = "lekon-droplet-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let droplet = makeController(defaults)
+        let start = bead(defaults)
+        droplet.pressBegan(at: start, screen: notched)
+        droplet.pressMoved(to: CGPoint(x: start.x + 2, y: start.y + 1))
+        droplet.pressEnded(at: CGPoint(x: start.x + 2, y: start.y + 1))
+        #expect(droplet.layout.expanded)
+        // Nothing moved, so nothing was saved.
+        #expect(defaults.object(forKey: DropletPlacement.displaysKey) == nil)
+
+        droplet.pressBegan(at: start, screen: notched)
+        droplet.pressMoved(to: CGPoint(x: start.x + 10, y: start.y))
+        #expect(!droplet.layout.expanded)
+    }
+
+    @Test func aDropIsSavedForItsDisplayAndMovesTheDropletToTheNewEdge() throws {
+        let name = "lekon-droplet-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let droplet = makeController(defaults)
+        let start = bead(defaults)
+        let end = CGPoint(x: 1480, y: 500)
+        droplet.pressBegan(at: start, screen: notched)
+        droplet.pressMoved(to: CGPoint(x: 900, y: 300))
+        #expect(droplet.layout.lifted)
+        droplet.pressMoved(to: end)
+        droplet.pressEnded(at: end)
+        #expect(!droplet.layout.lifted)
+        #expect(droplet.layout.edge == .right)
+        let saved = try #require(DropletPlacement.saved(defaults, display: notched.id))
+        #expect(saved.edge == .right)
+        #expect(abs(saved.position - 500.0 / 982) < 0.001)
+        // Settings > Display reads the same two keys.
+        #expect(DropletPlacement.load(defaults) == saved)
+    }
+}
