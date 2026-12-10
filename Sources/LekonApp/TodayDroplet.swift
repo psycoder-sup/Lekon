@@ -35,9 +35,12 @@ struct DropletShape: Shape {
     @Published var bumpedAt: Date?
     /// Changes every time the panel opens, so the list's failure from the last opening is gone.
     @Published var openings = 0
+    /// Set while the panel is open on a quick capture notice instead of Today's list. Kept through the close, so the notice fades out as it was.
+    @Published var notice: QuickCaptureNotice?
 
     static let contentWidth: CGFloat = 300
-    static let maxContentHeight: CGFloat = 420
+    /// Room for a recalled quick capture result, with its note, above a full list.
+    static let maxContentHeight: CGFloat = 480
     static let maxListHeight: CGFloat = 300
     /// Room around the expanded droplet inside the panel for the overshoot and the bump.
     static let margin: CGFloat = 24
@@ -123,6 +126,8 @@ struct TodayDropletView: View {
     @ObservedObject var layout: TodayDropletLayout
     @ObservedObject var capture: QuickCapture
     var press: () -> Void
+    /// The Done button: folds the notice, or the list under a recalled one, now.
+    var done: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var remaining: Int { model.today?.remaining ?? 0 }
@@ -133,16 +138,14 @@ struct TodayDropletView: View {
     private var lively: Bool {
         if layout.tween.isRunning(at: Date()) { return true }
         guard !reduceMotion, !layout.expanded else { return false }
-        if capture.isWorking { return true }
         if let bumped = layout.bumpedAt { return Date().timeIntervalSince(bumped) < DropletEasing.bumpDuration }
         return false
     }
 
     private func swell(at date: Date) -> CGFloat {
         guard !reduceMotion, !layout.expanded else { return 0 }
-        var amount = capture.isWorking ? DropletEasing.pulse(at: date.timeIntervalSinceReferenceDate) : 0
-        if let bumped = layout.bumpedAt { amount += DropletEasing.bump(at: date.timeIntervalSince(bumped)) }
-        return CGFloat(amount)
+        guard let bumped = layout.bumpedAt else { return 0 }
+        return CGFloat(DropletEasing.bump(at: date.timeIntervalSince(bumped)))
     }
 
     var body: some View {
@@ -165,16 +168,22 @@ struct TodayDropletView: View {
         .accessibilityIdentifier("droplet")
     }
 
-    /// Today's count, centred in the round part of the bead, and only while it is one.
+    /// Today's count, centred in the round part of the bead, and only while it is one. While Suggestions work on a quick capture the sun takes its place and turns.
     private func bead(size: CGSize) -> some View {
         let along = DropletFrame.alongAcross(size, edge: layout.edge).along
         let collapsed = DropletOutline.collapsed
         let center = DropletFrame.point(a: along / 2, d: max(collapsed.depth - DropletOutline.radius * 0.95, collapsed.depth / 2), edge: layout.edge, in: size)
         let count = Self.beadCount(remaining)
-        return Text(count)
-            .font(count.count > 2 ? .system(size: 9, weight: .semibold, design: .rounded) : Self.countFont)
-            .foregroundStyle(Self.ivory)
-            .contentTransition(.numericText())
+        return Group {
+            if Self.beadShowsSun(capture) {
+                NotchSun(working: true).font(.system(size: 13)).accessibilityIdentifier("droplet.bead.sun")
+            } else {
+                Text(count)
+                    .font(count.count > 2 ? .system(size: 9, weight: .semibold, design: .rounded) : Self.countFont)
+                    .foregroundStyle(Self.ivory)
+                    .contentTransition(.numericText())
+            }
+        }
             .fixedSize()
             .position(center)
             .opacity(layout.expanded ? 0 : 1)
@@ -183,7 +192,14 @@ struct TodayDropletView: View {
             .accessibilityAction(.default, press)
             .accessibilityLabel("Today, \(remaining) remaining, \(model.nextActionCount) next actions" + (capture.isWorking ? ", Lekon is working on a capture" : ""))
             .accessibilityHint(layout.expanded ? "Collapse" : "Expand")
+            // A folded result comes back for the pointer on hover; assistive tech gets its Undo here, as on the notch.
+            .accessibilityActions { if capture.recallable != nil { Button("Undo the last capture") { capture.undo() } } }
             .accessibilityIdentifier("droplet.bead")
+    }
+
+    /// A working line stays folded in the bead; a plan waiting for Run opens the panel instead.
+    static func beadShowsSun(_ capture: QuickCapture) -> Bool {
+        if case .working = capture.notice { !capture.isOpen } else { false }
     }
 
     /// The expanded panel: the same counts and list the notch shows, and how to capture. Laid out at its full size all along so its height is known before it opens.
@@ -196,26 +212,8 @@ struct TodayDropletView: View {
         case .left: CGPoint(x: 0, y: along / 2 - height / 2)
         case .right: CGPoint(x: size.width - width, y: along / 2 - height / 2)
         }
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                NotchSun(working: capture.isWorking)
-                Text("Today").font(.headline)
-                Spacer(minLength: 0)
-                Text("\(remaining)").font(Font(TodayNotchView.countFont)).contentTransition(.numericText())
-                Text("left").foregroundStyle(.secondary)
-                Text("\(model.nextActionCount)").font(Font(TodayNotchView.countFont)).contentTransition(.numericText()).padding(.leading, 4)
-                Text("next").foregroundStyle(.secondary)
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .padding(.horizontal, 16).padding(.top, layout.edge == .top ? 6 : 0)
-            .frame(height: 40)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("droplet.header")
-            TodayTaskList(model: model, maxHeight: TodayDropletLayout.maxListHeight)
-                .id(layout.openings)
-            Text("⇧⌘L to capture").font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 16).padding(.bottom, 14)
-                .accessibilityIdentifier("droplet.hint")
+        return Group {
+            if let notice = layout.notice { noticePanel(notice) } else { todayPanel }
         }
         .padding(.horizontal, 2)
         .foregroundStyle(Self.ivory)
@@ -228,6 +226,58 @@ struct TodayDropletView: View {
         .animation(.easeOut(duration: layout.expanded ? 0.18 : 0.1).delay(layout.expanded ? DropletEasing.openDuration * 0.45 : 0), value: layout.expanded)
         .allowsHitTesting(layout.expanded)
         .accessibilityHidden(!layout.expanded)
+    }
+
+    private var headerPadding: CGFloat { layout.edge == .top ? 6 : 0 }
+
+    /// Quick capture's result, Run or Cancel, or error, in the same words and buttons as the notch.
+    private func noticePanel(_ notice: QuickCaptureNotice) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                NotchSun(working: capture.isWorking)
+                Text("Lekon").font(.headline)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 16).padding(.top, headerPadding)
+            .frame(height: 40)
+            NotchCaptureNotice(notice: notice, capture: capture, done: done)
+                .padding(.horizontal, 2).padding(.bottom, 2)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("droplet.capture")
+    }
+
+    /// Today's counts and list, with the line still working or the result that can still be undone above them.
+    private var todayPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                NotchSun(working: capture.isWorking)
+                Text("Today").font(.headline)
+                Spacer(minLength: 0)
+                Text("\(remaining)").font(Font(TodayNotchView.countFont)).contentTransition(.numericText())
+                Text("left").foregroundStyle(.secondary)
+                Text("\(model.nextActionCount)").font(Font(TodayNotchView.countFont)).contentTransition(.numericText()).padding(.leading, 4)
+                Text("next").foregroundStyle(.secondary)
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 16).padding(.top, headerPadding)
+            .frame(height: 40)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("droplet.header")
+            if let recalled = capture.hoverNotice {
+                NotchCaptureNotice(notice: recalled, capture: capture, done: done)
+                    .padding(.top, 10)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 10).padding(.bottom, 6)
+                    .accessibilityIdentifier("droplet.recalled")
+            }
+            TodayTaskList(model: model, maxHeight: TodayDropletLayout.maxListHeight)
+                .id(layout.openings)
+            Text("⇧⌘L to capture").font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 16).padding(.bottom, 14)
+                .accessibilityIdentifier("droplet.hint")
+        }
     }
 }
 
@@ -269,6 +319,22 @@ final class TodayDropletController {
     private let presents: Bool
     private var shownWithoutPanel = false
     private let reduceMotion: () -> Bool
+    /// Quick capture reports here while the droplet is the chosen indicator.
+    var reportsCapture = false {
+        didSet {
+            guard reportsCapture != oldValue else { return }
+            if !reportsCapture { releaseHover() }
+            noticeChanged(capture.notice, open: capture.isOpen)
+        }
+    }
+    /// The user's choice: the droplet is the indicator and "Show Today Chip" is on. Quick capture can bring it up besides, until its notice folds and the sun stops.
+    private var wantsVisible = false
+    /// The droplet told quick capture the pointer is on it, so its notice waits; given back when the droplet hides or stops reporting.
+    private var holdsHover = false
+    /// Done folded the panel under the pointer: hover waits for the pointer to leave before it opens the list.
+    private var holdUntilExit = false
+    /// Where the last mouse move left the pointer.
+    private var pointerInside = false
 
     init(model: AppModel, capture: QuickCapture, presents: Bool = true, reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
         self.model = model
@@ -279,14 +345,52 @@ final class TodayDropletController {
         model.$today.combineLatest(model.$nextActionCount).sink { [weak self] today, next in
             MainActor.assumeIsolated { self?.countsChanged(today: today, nextActions: next) }
         }.store(in: &watches)
-        capture.$notice.sink { [weak self] notice in
-            MainActor.assumeIsolated { if case .done(let result) = notice, !result.undone { self?.bump() } }
+        // Published values arrive before the object changes, so read them from the sink, not from capture.
+        capture.$notice.combineLatest(capture.$isOpen).sink { [weak self] notice, open in
+            MainActor.assumeIsolated { self?.noticeChanged(notice, open: open) }
         }.store(in: &watches)
     }
 
     var isVisible: Bool { presents ? panel?.isVisible == true : shownWithoutPanel }
 
-    func setVisible(_ visible: Bool) { visible ? show() : hide() }
+    /// The user's choice. A notice quick capture still needs keeps the droplet up after the choice turns it off.
+    func setVisible(_ visible: Bool) {
+        wantsVisible = visible
+        visible ? show() : showIf(needed: reportsCapture && TodayNotchController.needsIndicator(capture.notice, open: capture.isOpen))
+    }
+
+    private func showIf(needed: Bool) {
+        if wantsVisible || needed { if !isVisible { show() } } else if isVisible { hide() }
+    }
+
+    /// An open result, plan or error opens the panel on it, over the list if that was open; the working line stays in the bead.
+    /// Like the notch, a droplet the user keeps off comes up while quick capture needs it.
+    private func noticeChanged(_ notice: QuickCaptureNotice?, open: Bool) {
+        guard reportsCapture else { return showIf(needed: false) }
+        if open, let notice {
+            pending?.cancel(); pending = nil
+            showIf(needed: true)
+            layout.notice = notice
+            setPanel(true)
+        } else {
+            if layout.notice != nil, layout.expanded { setPanel(false) }
+            showIf(needed: TodayNotchController.needsIndicator(notice, open: open))
+        }
+    }
+
+    private func releaseHover() {
+        guard holdsHover else { return }
+        holdsHover = false
+        capture.hover(false, by: self)
+    }
+
+    /// The Done button: the notice folds now, and so does the list when it was open under a recalled result.
+    func done() {
+        capture.dismiss()
+        pending?.cancel(); pending = nil
+        if layout.expanded { setPanel(false) }
+        holdUntilExit = pointerInside
+    }
 
     func show() {
         guard presents else { shownWithoutPanel = true; return }
@@ -303,7 +407,7 @@ final class TodayDropletController {
             created.acceptsMouseMovedEvents = true
             created.ignoresMouseEvents = true
             created.mouseDown = { [weak self] point in self?.mouseDown(at: point) ?? false }
-            let view = TodayDropletHostingView(rootView: TodayDropletView(model: model, layout: layout, capture: capture, press: { [weak self] in self?.press() }))
+            let view = TodayDropletHostingView(rootView: TodayDropletView(model: model, layout: layout, capture: capture, press: { [weak self] in self?.press() }, done: { [weak self] in self?.done() }))
             view.sizingOptions = []
             created.contentView = view
             panel = created
@@ -332,6 +436,7 @@ final class TodayDropletController {
 
     func hide() {
         shownWithoutPanel = false
+        releaseHover()
         timer?.invalidate(); timer = nil
         mouseMonitors.forEach(NSEvent.removeMonitor); mouseMonitors = []
         pending?.cancel(); pending = nil
@@ -346,7 +451,8 @@ final class TodayDropletController {
         placedFor = (placement, TodayNotchController.chosenDisplay)
         if layout.edge != placement.edge {
             pending?.cancel(); pending = nil
-            layout.expanded = false
+            // An open notice moves to the new edge still open, so Run or Cancel stays in reach; the list folds.
+            layout.expanded = layout.expanded && layout.notice != nil
             layout.edge = placement.edge
             layout.snap()
         }
@@ -367,6 +473,8 @@ final class TodayDropletController {
         case .right: CGPoint(x: frame.maxX - size.width, y: frame.maxY - center - size.height / 2)
         }
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        // The panel moved under a pointer that may not: read where the pointer is now, so a hold from the old place does not stay.
+        if !mouseMonitors.isEmpty { mouseMoved() }
     }
 
     /// A click on the closed bead opens it at once; on the open panel the list's buttons take it.
@@ -376,11 +484,22 @@ final class TodayDropletController {
         return true
     }
 
-    /// The default accessibility action, the same as a click.
-    func press() { setExpanded(!layout.expanded) }
+    /// The default accessibility action, the same as a click. On an open notice it is Done; a plan waiting for Run stays.
+    func press() {
+        guard layout.expanded, layout.notice != nil, capture.isOpen else { return setExpanded(!layout.expanded) }
+        if case .confirming = capture.notice { return }
+        done()
+    }
 
+    /// Open on Today's list, or close. An open quick capture notice keeps the list shut, as in the notch.
     func setExpanded(_ open: Bool) {
         pending?.cancel(); pending = nil
+        if open, reportsCapture, capture.isOpen { return }
+        if open { layout.notice = nil }
+        setPanel(open)
+    }
+
+    private func setPanel(_ open: Bool) {
         guard layout.expanded != open else { return }
         if open { model.refreshToday(); layout.openings += 1 }
         layout.reduceMotion = reduceMotion()
@@ -388,8 +507,14 @@ final class TodayDropletController {
     }
 
     /// Open after the pointer rests on the bead for a moment, close a little after it leaves. Apart from the panel so tests can move a pointer.
+    /// An open notice waits while the pointer is on it, as in the notch, and the list does not open over it.
     func pointerMoved(inside: Bool) {
-        if inside == layout.expanded { pending?.cancel(); pending = nil; return }
+        pointerInside = inside
+        if reportsCapture { capture.hover(inside, by: self); holdsHover = inside }
+        if holdUntilExit { if inside { pending?.cancel(); pending = nil; return } else { holdUntilExit = false } }
+        if reportsCapture, capture.isOpen { pending?.cancel(); pending = nil; return }
+        let showingList = layout.expanded && layout.notice == nil
+        if inside == showingList { pending?.cancel(); pending = nil; return }
         guard pending == nil else { return }
         let delay = inside ? DropletEasing.hoverOpenDelay : DropletEasing.hoverCloseDelay
         pending = Task { [weak self] in
@@ -463,9 +588,22 @@ final class TodayIndicators {
         let style = TodayIndicatorStyle.load(defaults)
         if let applied, applied == (show, style) { return }
         applied = (show, style)
+        Self.route(style, notch: notch, droplet: droplet)
         chip.setVisible(show && style == .floating)
         notch.setVisible(show && style == .notch)
         droplet.setVisible(show && style == .droplet)
+    }
+
+    /// Quick capture reports in the chosen indicator, even while "Show Today Chip" hides it: the notch or the droplet.
+    /// The floating chip has no room for it, so with the chip nothing comes up.
+    static func route(_ style: TodayIndicatorStyle, notch: TodayNotchController, droplet: TodayDropletController) {
+        // The departing indicator lets go first, so it never takes back what the incoming one has just taken, such as the pointer's hold.
+        if style != .notch { notch.reportsCapture = false }
+        if style != .droplet { droplet.reportsCapture = false }
+        // The droplet keeps the working line in its bead; the notch opens on it for a few seconds. Set before the droplet reports, so it never opens on it.
+        droplet.capture.opensWorkingLine = style != .droplet
+        notch.reportsCapture = style == .notch
+        droplet.reportsCapture = style == .droplet
     }
 }
 

@@ -350,3 +350,366 @@ private let recall = QuickCapture.recallSeconds
         #expect(!notch.isVisible, "it goes once the result folds")
     }
 }
+
+/// Quick capture in the droplet, and which indicator reports it.
+@MainActor
+@Suite struct QuickCaptureDropletTests {
+    private struct Rig {
+        let model: AppModel
+        let timers: ManualTimers
+        let capture: QuickCapture
+        let notch: TodayNotchController
+        let droplet: TodayDropletController
+    }
+
+    private func rig(_ style: TodayIndicatorStyle, plan: @escaping @MainActor (String) async throws -> CommandPlan = { _ in CommandPlan(steps: [.createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction))]) }) -> Rig {
+        let model = app()
+        let timers = ManualTimers()
+        let capture = QuickCapture(app: model, planner: plan, suggestionsOn: { true }, journal: journal(), timer: timers.timer, now: timers.clock)
+        let notch = TodayNotchController(model: model, capture: capture, presentsGlance: false, presents: false)
+        let droplet = TodayDropletController(model: model, capture: capture, presents: false, reduceMotion: { false })
+        TodayIndicators.route(style, notch: notch, droplet: droplet)
+        notch.setVisible(style == .notch)
+        droplet.setVisible(style == .droplet)
+        return Rig(model: model, timers: timers, capture: capture, notch: notch, droplet: droplet)
+    }
+
+    /// Past the droplet's hover delays.
+    private func rest() async throws { try await Task.sleep(for: .milliseconds(400)) }
+
+    @Test func inDropletModeTheNotchNeverComesUpAndTheWorkingLineStaysInTheBead() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        #expect(!rig.notch.isVisible, "the notch never comes up in droplet mode")
+        #expect(!rig.capture.isOpen, "the working line does not open the droplet")
+        #expect(!rig.droplet.layout.expanded)
+        #expect(TodayDropletView.beadShowsSun(rig.capture), "the sun turns in the bead")
+        #expect(rig.capture.hoverNotice == .working("buy milk"), "a hover shows the working line above Today")
+        #expect(rig.timers.waiting.isEmpty, "nothing folds a line that is still working")
+
+        await rig.capture.settle()
+        #expect(rig.capture.isOpen)
+        #expect(rig.droplet.layout.expanded, "the result opens the droplet")
+        #expect(rig.droplet.layout.notice == rig.capture.notice)
+        #expect(!TodayDropletView.beadShowsSun(rig.capture))
+        #expect(!rig.notch.isVisible)
+
+        rig.timers.fire(open)
+        #expect(!rig.droplet.layout.expanded, "it folds back to the bead after 2.5 s")
+        #expect(!rig.notch.isVisible)
+    }
+
+    @Test func aDropletTheUserKeepsOffComesUpOnlyWhileQuickCaptureNeedsIt() async throws {
+        let rig = rig(.droplet)
+        rig.droplet.setVisible(false)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        #expect(rig.droplet.isVisible, "the bead comes up to turn its sun")
+        await rig.capture.settle()
+        #expect(rig.droplet.isVisible)
+        rig.timers.fire(open)
+        #expect(!rig.droplet.isVisible, "it goes once the result folds")
+        #expect(!rig.notch.isVisible)
+    }
+
+    @Test func inFloatingModeNeitherTheNotchNorTheDropletComesUp() async throws {
+        let rig = rig(.floating)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        #expect(!rig.notch.isVisible)
+        #expect(!rig.droplet.isVisible)
+        rig.timers.fire(open)
+        await rig.capture.settle()
+        #expect(rig.capture.result != nil, "the capture itself still runs")
+        #expect(!rig.notch.isVisible)
+        #expect(!rig.droplet.isVisible)
+    }
+
+    @Test func inNotchModeTheNotchReportsAsBeforeAndTheDropletStaysOut() async throws {
+        let rig = rig(.notch)
+        rig.notch.setVisible(false)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        #expect(rig.capture.isOpen, "the notch opens on the working line")
+        #expect(rig.notch.isVisible)
+        #expect(!rig.droplet.isVisible)
+        #expect(!TodayDropletView.beadShowsSun(rig.capture))
+        rig.timers.fire(open)
+        await rig.capture.settle()
+        #expect(rig.notch.isVisible)
+        #expect(!rig.droplet.layout.expanded)
+    }
+
+    @Test func switchingToTheDropletWhileTheNotchShowsAWorkingLineFoldsItIntoTheBead() {
+        let rig = rig(.notch)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        #expect(rig.capture.isOpen)
+        TodayIndicators.route(.droplet, notch: rig.notch, droplet: rig.droplet)
+        rig.notch.setVisible(false)
+        rig.droplet.setVisible(true)
+        #expect(!rig.capture.isOpen)
+        #expect(!rig.droplet.layout.expanded)
+        #expect(TodayDropletView.beadShowsSun(rig.capture))
+        #expect(!rig.notch.isVisible)
+    }
+
+    @Test func thePointerHoldsAnOpenResultAndTheListDoesNotOpenOverIt() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.droplet.pointerMoved(inside: true)
+        #expect(rig.timers.waiting.isEmpty, "the result waits while the pointer is on it")
+        try await rest()
+        #expect(rig.droplet.layout.expanded)
+        #expect(rig.droplet.layout.notice == rig.capture.notice, "still the result, not the list")
+
+        rig.droplet.pointerMoved(inside: false)
+        #expect(rig.timers.waiting == [open], "the fold timer starts when the pointer leaves")
+        rig.timers.fire(open)
+        #expect(!rig.droplet.layout.expanded)
+    }
+
+    @Test func hoveringTheFoldedBeadShowsTheResultWithUndoAboveTodayForFiveMinutes() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.timers.fire(open)
+        let result = try #require(rig.capture.result)
+
+        rig.droplet.pointerMoved(inside: true)
+        try await rest()
+        #expect(rig.droplet.layout.expanded, "hover opens Today")
+        #expect(rig.droplet.layout.notice == nil, "the list, not the notice panel")
+        #expect(rig.capture.hoverNotice == .done(result), "with the result and its Undo on top")
+
+        rig.capture.undo()
+        #expect(try rig.model.database().tasks(with: TaskStatus.allCases).isEmpty, "Undo from the hover works")
+        #expect(rig.droplet.layout.notice?.isUndone == true, "the undone line opens the droplet on its own")
+        rig.droplet.pointerMoved(inside: false)
+        rig.timers.fire(open)
+        #expect(!rig.droplet.layout.expanded)
+
+        // A fresh result is offered for five minutes, then hover shows Today alone.
+        rig.capture.text = "call the vet"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.timers.fire(open)
+        #expect(rig.capture.hoverNotice != nil)
+        rig.timers.fire(recall)
+        #expect(rig.capture.hoverNotice == nil)
+    }
+
+    @Test func runOrCancelNeverFoldsAndDoneWaitsForThePointerToLeave() async throws {
+        let model = app()
+        let project = try model.database().saveProject(title: "Old house")
+        let timers = ManualTimers()
+        let capture = QuickCapture(app: model, planner: { _ in CommandPlan(steps: [.archiveProject(id: project.id)]) }, suggestionsOn: { true }, journal: journal(), timer: timers.timer, now: timers.clock)
+        let notch = TodayNotchController(model: model, capture: capture, presentsGlance: false, presents: false)
+        let droplet = TodayDropletController(model: model, capture: capture, presents: false, reduceMotion: { false })
+        TodayIndicators.route(.droplet, notch: notch, droplet: droplet)
+        droplet.setVisible(true)
+
+        capture.text = "archive old house"
+        capture.submit(plain: false)
+        await capture.settle()
+        guard case .confirming = capture.notice else { Issue.record("expected a confirmation, got \(String(describing: capture.notice))"); return }
+        #expect(droplet.layout.expanded, "Run or Cancel opens the droplet")
+        droplet.pointerMoved(inside: true)
+        droplet.pointerMoved(inside: false)
+        droplet.press()
+        #expect(timers.waiting.isEmpty)
+        #expect(droplet.layout.expanded, "neither the pointer leaving nor a press closes it")
+
+        droplet.pointerMoved(inside: true)
+        capture.confirm()
+        #expect(capture.result?.summary == "Archived project “Old house”")
+        #expect(droplet.layout.expanded)
+        droplet.done()
+        #expect(!droplet.layout.expanded)
+        droplet.pointerMoved(inside: true)
+        try await rest()
+        #expect(!droplet.layout.expanded, "the list does not pop open under the pointer that pressed Done")
+        droplet.pointerMoved(inside: false)
+        droplet.pointerMoved(inside: true)
+        try await rest()
+        #expect(droplet.layout.expanded, "a fresh hover opens it")
+        #expect(!notch.isVisible)
+    }
+
+    // The tallest Today panel: a recalled result with a note above a full list.
+    @Test func aRecalledNoteAboveAFullListStillFitsTheDroplet() async throws {
+        let model = app()
+        let store = try model.database()
+        for index in 1...20 {
+            let task = try store.clarify(try store.capture(Capture(title: "Today task \(index)")).id, as: Clarification(disposition: .nextAction, duplicates: .allow))
+            _ = try store.commitToday(task.id)
+        }
+        model.refreshToday()
+        let timers = ManualTimers()
+        let capture = QuickCapture(app: model, planner: { _ in throw CancellationError() }, suggestionsOn: { true }, journal: journal(), timer: timers.timer, now: timers.clock)
+        capture.text = String(repeating: "a long line typed into the bar ", count: 6)
+        capture.submit(plain: false)
+        await capture.settle()
+        timers.fire(open)
+        guard capture.hoverNotice != nil, capture.result?.note != nil else { Issue.record("expected a recalled fallback note"); return }
+
+        for edge in DropletEdge.allCases {
+            let layout = TodayDropletLayout()
+            layout.edge = edge
+            layout.expanded = true
+            let size = layout.panelSize
+            let host = NSHostingView(rootView: TodayDropletView(model: model, layout: layout, capture: capture, press: {}))
+            host.frame = CGRect(origin: .zero, size: size)
+            for _ in 0..<5 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100)) }
+            #expect(layout.contentHeight > TodayDropletLayout.maxListHeight, "the list is full")
+            #expect(layout.contentHeight <= TodayDropletLayout.maxContentHeight, "the panel fits on the \(edge) edge: \(layout.contentHeight)")
+        }
+    }
+}
+
+private extension QuickCaptureNotice {
+    var isUndone: Bool { if case .done(let result) = self { result.undone } else { false } }
+}
+
+@MainActor
+extension QuickCaptureDropletTests {
+    // Review finding: routing to a hidden droplet replayed Run or Cancel, then hiding it erased the notice.
+    @Test func switchingToAHiddenDropletKeepsRunOrCancelOnScreen() async throws {
+        let rig = rig(.notch)
+        let project = try rig.model.database().saveProject(title: "Archive me")
+        let capture = QuickCapture(app: rig.model, planner: { _ in CommandPlan(steps: [.archiveProject(id: project.id)]) }, suggestionsOn: { true }, journal: journal())
+        let notch = TodayNotchController(model: rig.model, capture: capture, presentsGlance: false, presents: false)
+        let droplet = TodayDropletController(model: rig.model, capture: capture, presents: false)
+        TodayIndicators.route(.notch, notch: notch, droplet: droplet)
+        capture.text = "archive project"
+        capture.submit(plain: false)
+        await capture.settle()
+        #expect(notch.isVisible)
+        // TodayIndicators.apply(), lines 576-579, when Show Today Chip is off.
+        TodayIndicators.route(.droplet, notch: notch, droplet: droplet)
+        notch.setVisible(false)
+        droplet.setVisible(false)
+        #expect(capture.isOpen)
+        #expect(droplet.isVisible, "Run/Cancel must stay visible after switching to Droplet")
+        #expect(droplet.layout.expanded, "The confirmation must remain open")
+    }
+
+    // Review finding: a notice recovered at launch brought the notch up before the saved style was routed.
+    @Test func aRecoveredNoticeWaitsForRoutingBeforeTheNotchComesUp() {
+        let model = app()
+        let pending = journal()
+        pending.add(PendingCaptures.Entry(id: "quick-capture:review-recovery", text: "recovered text"))
+        let capture = QuickCapture(app: model, journal: pending)
+        capture.recoverPending()
+        // App.swift constructs the notch after recoverPending, before applying the style.
+        let notch = TodayNotchController(model: model, capture: capture, presentsGlance: false, presents: false)
+        #expect(!notch.isVisible, "In Droplet/Floating mode the notch must never come up at startup")
+    }
+
+    // Review finding: the same ordering hid the working bead.
+    @Test func switchingToAHiddenDropletWhileWorkingShowsTheBead() {
+        let rig = rig(.notch)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        TodayIndicators.route(.droplet, notch: rig.notch, droplet: rig.droplet)
+        rig.notch.setVisible(false)
+        rig.droplet.setVisible(false)
+        #expect(rig.droplet.isVisible, "A hidden indicator must still show the busy bead")
+    }
+
+    // Review finding: a new edge folded Run or Cancel, and nothing could open it again.
+    @Test func changingTheEdgeKeepsRunOrCancelOpen() async throws {
+        let model = app()
+        let project = try model.database().saveProject(title: "Old project")
+        let capture = QuickCapture(app: model, planner: { _ in CommandPlan(steps: [.archiveProject(id: project.id)]) }, suggestionsOn: { true }, journal: journal())
+        let droplet = TodayDropletController(model: model, capture: capture)
+        droplet.reportsCapture = true
+        capture.opensWorkingLine = false
+        droplet.setVisible(true)
+        defer { droplet.hide() }
+        capture.text = "archive old project"
+        capture.submit(plain: false)
+        await capture.settle()
+        #expect(droplet.layout.expanded)
+        let defaults = InstanceScope.current.defaults
+        let previous = defaults.object(forKey: DropletPlacement.edgeKey)
+        defer { if let previous { defaults.set(previous, forKey: DropletPlacement.edgeKey) } else { defaults.removeObject(forKey: DropletPlacement.edgeKey) } }
+        let next: DropletEdge = droplet.layout.edge == .right ? .left : .right
+        defaults.set(next.rawValue, forKey: DropletPlacement.edgeKey)
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        #expect(droplet.layout.edge == next)
+        #expect(capture.isOpen)
+        #expect(droplet.layout.expanded, "Run/Cancel must remain expanded after moving to another edge")
+    }
+
+    // Review finding: a hovered droplet that hid kept holding the notice, so it never folded.
+    @Test func aHoveredDropletThatHidesLetsTheNoticeFold() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.droplet.pointerMoved(inside: true)
+        #expect(rig.timers.waiting.isEmpty)
+        TodayIndicators.route(.floating, notch: rig.notch, droplet: rig.droplet)
+        rig.notch.setVisible(false)
+        rig.droplet.setVisible(false)
+        #expect(rig.timers.waiting == [open], "The hidden droplet must release its hover hold")
+        // The hand-moved clock fires nothing by itself; a real one would fold the result and then end its Undo within these ten minutes.
+        rig.timers.fire(open)
+        rig.timers.now += 600
+        TodayIndicators.route(.droplet, notch: rig.notch, droplet: rig.droplet)
+        rig.droplet.setVisible(true)
+        #expect(!rig.droplet.layout.expanded, "A ten-minute-old result should no longer open automatically")
+    }
+}
+
+@MainActor
+extension QuickCaptureDropletTests {
+    // Review finding: switching from Droplet to Notch with the pointer resting where both reach, the incoming notch took the pointer's hold
+    // and the departing droplet then cleared it, so the result folded under the pointer. Steps as the re-review probe ran them.
+    @Test func theIncomingNotchKeepsThePointersHoldWhenTheDropletLetsGo() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "overlapping result"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.droplet.pointerMoved(inside: true)
+        #expect(rig.timers.waiting.isEmpty)
+        // The notch reports first and samples the pointer as a real show() does; only then does the droplet let go.
+        rig.notch.reportsCapture = true
+        rig.notch.pointerMoved(inside: true)
+        rig.capture.opensWorkingLine = true
+        rig.droplet.reportsCapture = false
+        rig.notch.setVisible(true)
+        rig.droplet.setVisible(false)
+        #expect(rig.timers.waiting.isEmpty, "the pointer is still on the incoming notch")
+        #expect(rig.capture.isOpen)
+        rig.notch.pointerMoved(inside: false)
+        #expect(rig.timers.waiting == [open], "it folds once the pointer leaves the notch")
+    }
+
+    // The same stationary pointer, in both directions, through route().
+    @Test func aStationaryPointerKeepsItsHoldThroughASwitchEitherWay() async throws {
+        for (from, to) in [(TodayIndicatorStyle.droplet, TodayIndicatorStyle.notch), (.notch, .droplet)] {
+            let rig = rig(from)
+            rig.capture.text = "overlapping result"
+            rig.capture.submit(plain: false)
+            if from == .notch { rig.timers.fire(open) }
+            await rig.capture.settle()
+            let outgoing: (Bool) -> Void = from == .droplet ? { rig.droplet.pointerMoved(inside: $0) } : { rig.notch.pointerMoved(inside: $0, onSun: false) }
+            let incoming: (Bool) -> Void = to == .droplet ? { rig.droplet.pointerMoved(inside: $0) } : { rig.notch.pointerMoved(inside: $0, onSun: false) }
+            outgoing(true)
+            TodayIndicators.route(to, notch: rig.notch, droplet: rig.droplet)
+            incoming(true)
+            rig.notch.setVisible(to == .notch)
+            rig.droplet.setVisible(to == .droplet)
+            #expect(rig.timers.waiting.isEmpty, "\(from) to \(to): the pointer still holds the result")
+            #expect(rig.capture.isOpen)
+            incoming(false)
+            #expect(rig.timers.waiting == [open], "\(from) to \(to): it folds once the pointer leaves")
+        }
+    }
+}

@@ -44,7 +44,7 @@ struct PendingCaptures {
 typealias NoticeTimer = @MainActor (_ seconds: Double, _ fire: @escaping @MainActor () -> Void) -> () -> Void
 
 /// Routes a quick capture: to Suggestions, which answer with a plan of Lekon operations, or straight to Inbox.
-/// The bar closes as soon as the user presses Return; progress, the result with Undo, and any confirmation show in the notch.
+/// The bar closes as soon as the user presses Return; progress, the result with Undo, and any confirmation show in the notch, or in the droplet when it is the Today indicator.
 /// The notch stays out of the way: a working line, a result or a fallback note opens it for a few seconds and then folds away.
 /// While Suggestions work, or a plan waits for Run, the folded notch's sun turns. A plan that waits for Run keeps the notch open until the user answers.
 /// The typed text is never lost: when Suggestions are off, fail, time out, or answer with nothing usable, the text is too long for them, or the user cancels a plan, it is saved to Inbox as typed.
@@ -63,6 +63,10 @@ final class QuickCapture: ObservableObject {
     @Published private(set) var isOpen = false
     /// Set while the bar's own save failed, so the text stays in the bar with the reason.
     @Published private(set) var error: String?
+    /// The notch opens on a working line for a few seconds; the droplet keeps it folded and turns the sun in its bead.
+    var opensWorkingLine = true {
+        didSet { if !opensWorkingLine, isOpen, case .working = notice { dismiss() } }
+    }
 
     private let app: AppModel
     private let planner: @MainActor (String) async throws -> CommandPlan
@@ -74,6 +78,9 @@ final class QuickCapture: ObservableObject {
     private let timer: NoticeTimer
     private var cancelTimer: (() -> Void)?
     private var hovering = false
+    /// Each indicator with the pointer on it. One leaving, or giving its hold back on a style switch, never clears another's.
+    /// Whether each holder is still alive: an indicator that goes away without letting go no longer holds anything.
+    private var hoverOwners: [ObjectIdentifier: () -> Bool] = [:]
     private let now: @MainActor () -> Date
     /// When the folded result's Undo stops coming back on hover: `recallSeconds` after it first folded, whatever the pointer does.
     private var recallDeadline: Date?
@@ -201,11 +208,19 @@ final class QuickCapture: ObservableObject {
         app.reload()
     }
 
-    /// The pointer is on the notch. An open notice waits while it stays there and folds a few seconds after it leaves; a folded result's recall time runs on regardless.
-    func hover(_ inside: Bool) {
-        guard hovering != inside else { return }
-        hovering = inside
-        if inside { if isOpen { stopTimer() } } else { startTimer() }
+    /// The pointer is on the notch or the droplet, named by `owner`. An open notice waits while any indicator has it and folds a few seconds after the last one lets go; a folded result's recall time runs on regardless.
+    func hover(_ inside: Bool, by owner: AnyObject? = nil) {
+        let id = owner.map(ObjectIdentifier.init) ?? ObjectIdentifier(QuickCapture.self)
+        if inside {
+            hoverOwners[id] = owner.map { owner in { [weak owner] in owner != nil } } ?? { true }
+        } else {
+            hoverOwners[id] = nil
+        }
+        hoverOwners = hoverOwners.filter { $0.value() }
+        let held = !hoverOwners.isEmpty
+        guard hovering != held else { return }
+        hovering = held
+        if held { if isOpen { stopTimer() } } else { startTimer() }
     }
 
     /// The Done button, and the timer: the notch folds away now. A plan waiting for Run never folds; it needs Run or Cancel.
@@ -220,8 +235,9 @@ final class QuickCapture: ObservableObject {
     }
 
     private func show(_ value: QuickCaptureNotice) {
+        // Open first: an indicator that watches both never sees the new notice folded on its way in, so it does not hide for a moment.
+        if case .working = value { isOpen = opensWorkingLine } else { isOpen = true }
         notice = value
-        isOpen = true
         recallDeadline = nil
         startTimer()
     }
