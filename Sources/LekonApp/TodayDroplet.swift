@@ -556,6 +556,7 @@ final class TodayDropletController {
             // An open notice moves to the new edge still open, so Run or Cancel stays in reach; the list folds.
             layout.expanded = layout.expanded && layout.notice != nil
             layout.edge = placement.edge
+            heldArea = nil
             layout.snap()
         }
         guard let panel, let screen else { return }
@@ -597,6 +598,8 @@ final class TodayDropletController {
     /// The press begins, at a point on the droplet's display (top-left origin). Hover waits until it ends.
     func pressBegan(at point: CGPoint, screen: DropletScreen) {
         pending?.cancel(); pending = nil
+        // Done's held area belongs to the panel where Done was pressed; after a drag the drop's own hold, on the bead, decides.
+        heldArea = nil
         let center = screen.restingCenter(position: DropletPlacement.load(defaults).position, edge: layout.edge)
         drag = DropletDrag(edge: layout.edge, center: center, start: point, screen: screen)
         dragScreen = screen
@@ -674,7 +677,7 @@ final class TodayDropletController {
     /// The droplet hangs from its edge again, where it was saved.
     private func land(_ placement: DropletPlacement) {
         layout.lifted = false
-        if layout.edge != placement.edge { layout.edge = placement.edge; layout.snap() }
+        if layout.edge != placement.edge { layout.edge = placement.edge; layout.snap(); heldArea = nil }
         place()
         // A result, plan or error that came during the drag, or one the drag folded, opens now; one that went meanwhile stays shut.
         noticeChanged(capture.notice, open: capture.isOpen)
