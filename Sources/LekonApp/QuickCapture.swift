@@ -223,7 +223,16 @@ final class QuickCapture: ObservableObject {
         if held { if isOpen { stopTimer() } } else { startTimer() }
     }
 
-    /// The Done button, and the timer: the notch folds away now. A plan waiting for Run never folds; it needs Run or Cancel.
+    /// The Done button: the notice folds and does not come back on hover, a recalled result included. A line still working folds into the sun; a plan waiting for Run never folds.
+    func acknowledge() {
+        switch notice {
+        case .confirming: return
+        case .working: dismiss()
+        default: clear()
+        }
+    }
+
+    /// The timer: the notch folds away now, and a result with Undo comes back on hover until its recall time ends. A plan waiting for Run never folds; it needs Run or Cancel.
     func dismiss() {
         if case .confirming = notice { return }
         stopTimer()

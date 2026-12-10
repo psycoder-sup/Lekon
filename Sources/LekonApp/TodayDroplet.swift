@@ -145,9 +145,10 @@ struct DropletShape: Shape {
     }
 
     /// Hover reaches a little past the small bead, and past the open panel's edges, so a pointer near it counts.
-    func hoverContains(_ point: CGPoint) -> Bool {
-        Self.hoverRect(outline: outline, expanded: expanded, edge: edge, panel: panelSize).contains(point)
-    }
+    func hoverContains(_ point: CGPoint) -> Bool { hoverArea.contains(point) }
+
+    /// Where hover reaches now, in the panel (top-left origin).
+    var hoverArea: CGRect { Self.hoverRect(outline: outline, expanded: expanded, edge: edge, panel: panelSize) }
 
     static func hoverRect(outline: DropletOutline, expanded: Bool, edge: DropletEdge, panel: CGSize) -> CGRect {
         let c = DropletFrame.alongAcross(panel, edge: edge).along / 2
@@ -404,6 +405,8 @@ final class TodayDropletController {
     private var holdsHover = false
     /// Done folded the panel under the pointer: hover waits for the pointer to leave before it opens the list.
     private var holdUntilExit = false
+    /// The open panel's hover area when Done folded it. The hold lasts until the pointer leaves all of it, not just the bead, which on a side edge sits under Done.
+    private var heldArea: CGRect?
     /// Where the last mouse move left the pointer.
     private var pointerInside = false
 
@@ -468,12 +471,14 @@ final class TodayDropletController {
         capture.hover(false, by: self)
     }
 
-    /// The Done button: the notice folds now, and so does the list when it was open under a recalled result.
+    /// The Done button: the notice folds now and does not come back on hover, and so does the list when it was open under a recalled result.
     func done() {
-        capture.dismiss()
+        let openArea = layout.expanded ? layout.hoverArea : nil
+        capture.acknowledge()
         pending?.cancel(); pending = nil
         if layout.expanded { setPanel(false) }
         holdUntilExit = pointerInside
+        heldArea = pointerInside ? openArea : nil
     }
 
     func show() {
@@ -551,6 +556,7 @@ final class TodayDropletController {
             // An open notice moves to the new edge still open, so Run or Cancel stays in reach; the list folds.
             layout.expanded = layout.expanded && layout.notice != nil
             layout.edge = placement.edge
+            heldArea = nil
             layout.snap()
         }
         guard let panel, let screen else { return }
@@ -592,6 +598,8 @@ final class TodayDropletController {
     /// The press begins, at a point on the droplet's display (top-left origin). Hover waits until it ends.
     func pressBegan(at point: CGPoint, screen: DropletScreen) {
         pending?.cancel(); pending = nil
+        // Done's held area belongs to the panel where Done was pressed; after a drag the drop's own hold, on the bead, decides.
+        heldArea = nil
         let center = screen.restingCenter(position: DropletPlacement.load(defaults).position, edge: layout.edge)
         drag = DropletDrag(edge: layout.edge, center: center, start: point, screen: screen)
         dragScreen = screen
@@ -669,7 +677,7 @@ final class TodayDropletController {
     /// The droplet hangs from its edge again, where it was saved.
     private func land(_ placement: DropletPlacement) {
         layout.lifted = false
-        if layout.edge != placement.edge { layout.edge = placement.edge; layout.snap() }
+        if layout.edge != placement.edge { layout.edge = placement.edge; layout.snap(); heldArea = nil }
         place()
         // A result, plan or error that came during the drag, or one the drag folded, opens now; one that went meanwhile stays shut.
         noticeChanged(capture.notice, open: capture.isOpen)
@@ -699,11 +707,15 @@ final class TodayDropletController {
 
     /// Open after the pointer rests on the bead for a moment, close a little after it leaves. Apart from the panel so tests can move a pointer.
     /// An open notice waits while the pointer is on it, as in the notch, and the list does not open over it.
-    func pointerMoved(inside: Bool) {
+    /// `held` is whether the pointer is still where the panel was when Done folded it; without that area, the hold ends when the pointer leaves the droplet.
+    func pointerMoved(inside: Bool, held: Bool? = nil) {
         pointerInside = inside
         if isPressed { pending?.cancel(); pending = nil; return }
         if reportsCapture { capture.hover(inside, by: self); holdsHover = inside }
-        if holdUntilExit { if inside { pending?.cancel(); pending = nil; return } else { holdUntilExit = false } }
+        if holdUntilExit {
+            if held ?? inside { pending?.cancel(); pending = nil; return }
+            holdUntilExit = false; heldArea = nil
+        }
         if reportsCapture, capture.isOpen { pending?.cancel(); pending = nil; return }
         let showingList = layout.expanded && layout.notice == nil
         if inside == showingList { pending?.cancel(); pending = nil; return }
@@ -751,10 +763,16 @@ final class TodayDropletController {
         let mouse = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
         let point = CGPoint(x: mouse.x, y: content.bounds.height - mouse.y)
         // A press keeps the mouse; hover and pass-through wait until it ends.
-        if isPressed { return pointerMoved(inside: layout.hoverContains(point)) }
-        let onShape = layout.shapeContains(point)
-        if panel.ignoresMouseEvents == onShape { panel.ignoresMouseEvents = !onShape }
-        pointerMoved(inside: layout.hoverContains(point))
+        if !isPressed {
+            let onShape = layout.shapeContains(point)
+            if panel.ignoresMouseEvents == onShape { panel.ignoresMouseEvents = !onShape }
+        }
+        pointerMoved(at: point)
+    }
+
+    /// The pointer at a point in the panel (top-left origin). Apart from the mouse so tests can move a pointer over the real geometry.
+    func pointerMoved(at point: CGPoint) {
+        pointerMoved(inside: layout.hoverContains(point), held: heldArea.map { $0.contains(point) })
     }
 }
 
