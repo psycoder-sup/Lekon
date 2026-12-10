@@ -104,10 +104,11 @@ private let recall = QuickCapture.recallSeconds
         #expect(timers.waiting.isEmpty, "no timer folds a plan that waits for Run")
         #expect(capture.isWorking, "the sun shows Lekon is waiting")
 
+        capture.acknowledge()
         capture.dismiss()
         capture.hover(true)
         capture.hover(false)
-        #expect(capture.isOpen, "neither Done nor the pointer leaving closes it")
+        #expect(capture.isOpen, "neither Done, the timer's fold nor the pointer leaving closes it")
         #expect(timers.waiting.isEmpty)
 
         capture.confirm()
@@ -117,7 +118,7 @@ private let recall = QuickCapture.recallSeconds
         #expect(timers.waiting == [open], "the result folds like any other")
     }
 
-    @Test func doneFoldsTheResultAtOnceAndKeepsItsUndoForAHover() async throws {
+    @Test func doneFoldsTheResultAtOnceAndItDoesNotComeBackOnHover() async throws {
         let timers = ManualTimers()
         let capture = capture(app(), timers) { _ in CommandPlan(steps: [.createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction))]) }
         capture.text = "buy milk"
@@ -125,10 +126,42 @@ private let recall = QuickCapture.recallSeconds
         await capture.settle()
         #expect(capture.isOpen)
 
-        capture.dismiss()
+        capture.acknowledge()
         #expect(!capture.isOpen)
-        #expect(timers.waiting == [recall], "the open timer is gone; only the Undo's clock runs")
+        #expect(capture.notice == nil, "the user is done with it")
+        #expect(capture.hoverNotice == nil)
+        #expect(capture.recallable == nil)
+        #expect(timers.waiting.isEmpty, "no open timer and no recall clock")
+    }
+
+    @Test func theTimersFoldKeepsTheUndoForAHoverAndDoneThenEndsIt() async throws {
+        let timers = ManualTimers()
+        let capture = capture(app(), timers) { _ in CommandPlan(steps: [.createTask(CommandNewTask(title: "Buy milk", bucket: .nextAction))]) }
+        capture.text = "buy milk"
+        capture.submit(plain: false)
+        await capture.settle()
+
+        timers.fire(open)
+        #expect(!capture.isOpen)
+        #expect(timers.waiting == [recall], "only the Undo's clock runs")
         #expect(capture.hoverNotice == capture.result.map(QuickCaptureNotice.done))
+
+        capture.acknowledge()
+        #expect(capture.hoverNotice == nil, "Done on the recalled result ends the recall")
+        #expect(capture.notice == nil)
+        #expect(timers.waiting.isEmpty)
+    }
+
+    @Test func doneOnAWorkingLineLeavesItTurningTheSun() async throws {
+        let timers = ManualTimers()
+        let capture = capture(app(), timers) { _ in try await Task.sleep(for: .seconds(60)); return CommandPlan(steps: []) }
+        capture.text = "buy milk"
+        capture.submit(plain: false)
+        #expect(capture.isOpen)
+        capture.acknowledge()
+        #expect(!capture.isOpen)
+        #expect(capture.isWorking, "the request is still out")
+        #expect(capture.hoverNotice == .working("buy milk"))
     }
 
     @Test func thePointerHoldsAnOpenNoticeAndTheTimerRestartsWhenItLeaves() async throws {
@@ -329,6 +362,7 @@ private let recall = QuickCapture.recallSeconds
         notch.pointerMoved(inside: false)
         notch.pointerMoved(inside: true)
         #expect(notch.layout.expanded, "a fresh hover opens it")
+        #expect(capture.hoverNotice == nil, "on Today alone: the result Done closed does not come back")
 
         notch.done()
         #expect(!notch.layout.expanded, "Done also shuts a list opened over a recalled result")
@@ -538,6 +572,81 @@ private let recall = QuickCapture.recallSeconds
         try await rest()
         #expect(droplet.layout.expanded, "a fresh hover opens it")
         #expect(!notch.isVisible)
+    }
+
+    /// Points in the panel (top-left origin): on the folded bead, and in the open panel away from the bead.
+    private func points(_ droplet: TodayDropletController) -> (bead: CGPoint, panel: CGPoint, away: CGPoint) {
+        let layout = droplet.layout
+        let bead = TodayDropletLayout.hoverRect(outline: .collapsed, expanded: false, edge: layout.edge, panel: layout.panelSize)
+        let open = TodayDropletLayout.hoverRect(outline: TodayDropletLayout.outline(expanded: true, edge: layout.edge, contentHeight: layout.contentHeight),
+                                                expanded: true, edge: layout.edge, panel: layout.panelSize)
+        let panel = CGPoint(x: open.midX, y: open.midY)
+        #expect(open.contains(CGPoint(x: bead.midX, y: bead.midY)) && !bead.contains(panel))
+        return (CGPoint(x: bead.midX, y: bead.midY), panel, CGPoint(x: -10, y: -10))
+    }
+
+    @Test(arguments: DropletEdge.allCases)
+    func afterDoneTheDropletStaysFoldedUntilThePointerLeavesWhereThePanelWas(edge: DropletEdge) async throws {
+        let rig = rig(.droplet)
+        rig.droplet.layout.edge = edge
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        #expect(rig.droplet.layout.expanded)
+        let at = points(rig.droplet)
+
+        // On a side edge Done sits over the folded bead: press it there.
+        rig.droplet.pointerMoved(at: at.bead)
+        rig.droplet.done()
+        #expect(!rig.droplet.layout.expanded)
+        #expect(rig.capture.notice == nil)
+        rig.droplet.pointerMoved(at: at.panel)
+        rig.droplet.pointerMoved(at: at.bead)
+        try await rest()
+        #expect(!rig.droplet.layout.expanded, "off the bead and back, still where the panel was: it stays folded")
+
+        rig.droplet.pointerMoved(at: at.away)
+        rig.droplet.pointerMoved(at: at.bead)
+        try await rest()
+        #expect(rig.droplet.layout.expanded, "a fresh hover opens it")
+        #expect(rig.droplet.layout.notice == nil)
+        #expect(rig.capture.hoverNotice == nil, "on Today alone: the result Done closed does not come back")
+    }
+
+    @Test func doneOnARecalledResultInTheDropletEndsTheRecall() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.timers.fire(open)
+        let at = points(rig.droplet)
+
+        rig.droplet.pointerMoved(at: at.bead)
+        try await rest()
+        #expect(rig.droplet.layout.expanded)
+        #expect(rig.capture.hoverNotice != nil, "the folded result comes back with its Undo")
+        rig.droplet.pointerMoved(at: at.panel)
+        rig.droplet.done()
+        #expect(!rig.droplet.layout.expanded)
+        #expect(rig.capture.hoverNotice == nil)
+        #expect(rig.timers.waiting.isEmpty, "no recall clock left")
+
+        rig.droplet.pointerMoved(at: at.away)
+        rig.droplet.pointerMoved(at: at.bead)
+        try await rest()
+        #expect(rig.droplet.layout.expanded)
+        #expect(rig.capture.hoverNotice == nil, "Today alone")
+    }
+
+    @Test func undoStillShowsTheUndoneLineInTheDroplet() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.droplet.pointerMoved(at: points(rig.droplet).panel)
+        rig.capture.undo()
+        #expect(rig.droplet.layout.expanded)
+        #expect(rig.droplet.layout.notice?.isUndone == true)
     }
 
     // The tallest Today panel: a recalled result with a note above a full list.

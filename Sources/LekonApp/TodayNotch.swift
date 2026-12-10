@@ -380,9 +380,9 @@ final class TodayNotchController {
         capture.hover(false, by: self)
     }
 
-    /// The Done button: the notice folds now, and so does the list when it was open under a recalled result.
+    /// The Done button: the notice folds now and does not come back on hover, and so does the list when it was open under a recalled result.
     func done() {
-        capture.dismiss()
+        capture.acknowledge()
         collapse?.cancel(); collapse = nil
         if layout.expanded { withAnimation(TodayNotchView.animation) { layout.expanded = false } }
         holdUntilExit = pointerInside
