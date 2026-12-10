@@ -42,6 +42,36 @@ struct DropletPlacement: Equatable, Sendable {
         let position = defaults.object(forKey: positionKey) == nil ? defaultPosition : clampPosition(defaults.double(forKey: positionKey))
         return DropletPlacement(edge: edge, position: position)
     }
+
+    /// Each display's own placement, by display UUID. The two keys above always hold the placement on the display the droplet is on now, which is what Settings shows.
+    static let displaysKey = "todayDropletDisplays"
+
+    /// The placement saved for this display, or nil when it has none.
+    static func saved(_ defaults: UserDefaults, display: String) -> DropletPlacement? {
+        guard !display.isEmpty, let entry = defaults.dictionary(forKey: displaysKey)?[display] as? [String: Any],
+              let edge = (entry["edge"] as? String).flatMap(DropletEdge.init(rawValue:)), let position = entry["position"] as? Double else { return nil }
+        return DropletPlacement(edge: edge, position: clampPosition(position))
+    }
+
+    /// Saves this placement for the display and as the one Settings shows. Writes only what changed, since every write wakes the defaults observers.
+    func save(_ defaults: UserDefaults, display: String) {
+        if defaults.string(forKey: Self.edgeKey) != edge.rawValue { defaults.set(edge.rawValue, forKey: Self.edgeKey) }
+        if defaults.object(forKey: Self.positionKey) as? Double != position { defaults.set(position, forKey: Self.positionKey) }
+        guard !display.isEmpty, Self.saved(defaults, display: display) != self else { return }
+        var all = defaults.dictionary(forKey: Self.displaysKey) ?? [:]
+        all[display] = ["edge": edge.rawValue, "position": position]
+        defaults.set(all, forKey: Self.displaysKey)
+    }
+
+    /// The placement for the display the droplet is about to be placed on. `previous` is the display it was last placed on and the placement it had there.
+    /// On the same display, a change to the two keys came from Settings, so the display keeps it. On another display, that display's own placement comes back,
+    /// and a display seen for the first time starts from where the droplet was. Either way the keys and the display's entry agree afterwards.
+    static func resolve(_ defaults: UserDefaults, display: String, previous: (display: String, placement: DropletPlacement)?) -> DropletPlacement {
+        let shown = load(defaults)
+        let placement = previous?.display == display ? shown : saved(defaults, display: display) ?? shown
+        placement.save(defaults, display: display)
+        return placement
+    }
 }
 
 /// The owner's approved motion: a soft start, then a slight overshoot that settles back, on open and on close.
@@ -176,7 +206,8 @@ struct DropletScreenPlacement: Equatable {
         if edge == .top, let notch {
             let gap: CGFloat = 8
             let left = notch.lowerBound - gap - halfReach, right = notch.upperBound + gap + halfReach
-            if c > left && c < right {
+            // Half a point of slack, so a saved position that rests right beside the notch reads back on the same side.
+            if c > left + 0.5 && c < right - 0.5 {
                 let leftFits = left >= lo, rightFits = right <= hi
                 if leftFits && (!rightFits || c - left <= right - c) { c = left } else if rightFits { c = right }
             }
@@ -216,5 +247,104 @@ struct DropletTween: Equatable {
         let e = CGFloat(DropletEasing.ease(max(0, date.timeIntervalSince(start)) / duration, s: overshoot))
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * e }
         return DropletOutline(halfWidth: mix(from.halfWidth, to.halfWidth), depth: mix(from.depth, to.depth), cornerRadius: mix(from.cornerRadius, to.cornerRadius))
+    }
+}
+
+/// The droplet's display, in a frame with a top-left origin, for placing and dragging it without a real screen.
+struct DropletScreen: Equatable {
+    /// The display's UUID, which keys its saved placement. Empty when unknown.
+    var id: String
+    var size: CGSize
+    var menuBar: CGFloat
+    /// The camera notch, as an x range from the screen's left.
+    var notch: ClosedRange<CGFloat>?
+
+    func edgeLength(_ edge: DropletEdge) -> CGFloat { edge == .top ? size.width : size.height }
+
+    /// How far along the edge a point is: from the left on the top edge, from the top on a side edge.
+    func along(_ p: CGPoint, edge: DropletEdge) -> CGFloat { edge == .top ? p.x : p.y }
+
+    /// How far into the screen a point is from the edge.
+    func depth(_ p: CGPoint, edge: DropletEdge) -> CGFloat {
+        switch edge { case .top: p.y; case .left: p.x; case .right: size.width - p.x }
+    }
+
+    /// The point `along` the edge and `depth` into the screen.
+    func point(along a: CGFloat, depth d: CGFloat, edge: DropletEdge) -> CGPoint {
+        switch edge { case .top: CGPoint(x: a, y: d); case .left: CGPoint(x: d, y: a); case .right: CGPoint(x: size.width - d, y: a) }
+    }
+
+    /// Where the droplet rests for a saved position: clear of the corners, the menu bar and the camera notch.
+    func restingCenter(position: Double, edge: DropletEdge) -> CGFloat {
+        DropletScreenPlacement.center(position: position, edge: edge, edgeLength: edgeLength(edge), halfReach: TodayDropletLayout.halfReach(edge: edge), menuBar: menuBar, notch: notch)
+    }
+
+    /// While it is dragged the bead itself stays on the screen; where it may rest is decided on release.
+    func dragRange(_ edge: DropletEdge) -> ClosedRange<CGFloat> {
+        let half = DropletOutline.collapsed.halfWidth + DropletOutline.fillet
+        let lo = (edge == .top ? 0 : menuBar) + DropletScreenPlacement.endInset + half
+        let hi = edgeLength(edge) - DropletScreenPlacement.endInset - half
+        return lo <= hi ? lo...hi : (edgeLength(edge) / 2)...(edgeLength(edge) / 2)
+    }
+
+    /// The nearest edge the droplet can hang from. The bottom is not one, so a point near it goes to the nearer of the others.
+    func nearestEdge(to p: CGPoint) -> DropletEdge {
+        DropletEdge.allCases.min { depth(p, edge: $0) < depth(p, edge: $1) } ?? .top
+    }
+}
+
+/// One press on the droplet, from mouse-down to mouse-up, in the screen's top-left frame. Pure, so the rules can be tested without a pointer.
+struct DropletDrag: Equatable {
+    /// A press that moves this far is a drag, not a click.
+    static let threshold: CGFloat = 4
+    /// Past this far into the screen the bead leaves its edge and follows the pointer; nearer, it slides along the edge.
+    static let detachDepth: CGFloat = 44
+    /// Where the round part of the hanging bead is centred, from the edge.
+    static let beadDepth: CGFloat = DropletOutline.collapsed.depth - DropletOutline.radius
+
+    var edge: DropletEdge
+    var start: CGPoint
+    /// The pointer's offset from the bead's centre at the press, so the bead does not jump under it.
+    var grab: CGVector
+    private(set) var moved = false
+    /// The bead has left its edge and follows the pointer freely, until the release snaps it to an edge.
+    private(set) var detached = false
+
+    /// `center` is the droplet's middle along `edge` when the press began.
+    init(edge: DropletEdge, center: CGFloat, start: CGPoint, screen: DropletScreen) {
+        self.edge = edge
+        self.start = start
+        let bead = screen.point(along: center, depth: Self.beadDepth, edge: edge)
+        grab = CGVector(dx: start.x - bead.x, dy: start.y - bead.y)
+    }
+
+    static func isDrag(from a: CGPoint, to b: CGPoint) -> Bool { hypot(b.x - a.x, b.y - a.y) >= threshold }
+
+    /// Where the bead's centre is for a pointer at `p`.
+    func bead(for p: CGPoint) -> CGPoint { CGPoint(x: p.x - grab.dx, y: p.y - grab.dy) }
+
+    /// Records a move. Returns true once the press has become a drag.
+    @discardableResult
+    mutating func move(to p: CGPoint, screen: DropletScreen) -> Bool {
+        if !moved, Self.isDrag(from: start, to: p) { moved = true }
+        guard moved else { return false }
+        detached = screen.depth(bead(for: p), edge: edge) > Self.detachDepth
+        return true
+    }
+
+    /// The droplet's middle along its own edge while it slides there.
+    func slide(for p: CGPoint, screen: DropletScreen) -> CGFloat {
+        let range = screen.dragRange(edge)
+        return min(range.upperBound, max(range.lowerBound, screen.along(bead(for: p), edge: edge)))
+    }
+
+    /// Where it rests after a release at `p`: on its own edge if it never left it, otherwise on the nearest edge, pushed clear of the notch and the corners.
+    func drop(at p: CGPoint, screen: DropletScreen) -> (placement: DropletPlacement, center: CGFloat) {
+        let bead = bead(for: p)
+        let target = detached ? screen.nearestEdge(to: bead) : edge
+        let length = screen.edgeLength(target)
+        let along = min(length, max(0, screen.along(bead, edge: target)))
+        let center = screen.restingCenter(position: length > 0 ? Double(along / length) : DropletPlacement.defaultPosition, edge: target)
+        return (DropletPlacement(edge: target, position: length > 0 ? DropletPlacement.clampPosition(Double(center / length)) : DropletPlacement.defaultPosition), center)
     }
 }

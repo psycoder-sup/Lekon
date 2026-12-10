@@ -12,7 +12,7 @@ struct SuggestionsSettingsView: View {
     static func displayNote(_ style: TodayIndicatorStyle) -> String {
         switch style {
         case .notch: "The Today notch and the Glance panel appear on this display. Automatic picks the display with a camera notch, then the main display."
-        case .droplet: "The Today droplet hangs from an edge of this display, and opens when you rest the pointer on it. Automatic picks the display with a camera notch, then the main display."
+        case .droplet: "The Today droplet hangs from an edge of this display, and opens when you rest the pointer on it. Drag it to move it; each display keeps its own place. Automatic picks the display with a camera notch, then the main display."
         case .floating: "The floating Today chip stays where you drag it. Choose Notch or Droplet to pick a display."
         }
     }
