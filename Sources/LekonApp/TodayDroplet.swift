@@ -321,10 +321,16 @@ final class TodayDropletController {
     private let reduceMotion: () -> Bool
     /// Quick capture reports here while the droplet is the chosen indicator.
     var reportsCapture = false {
-        didSet { if reportsCapture != oldValue { noticeChanged(capture.notice, open: capture.isOpen) } }
+        didSet {
+            guard reportsCapture != oldValue else { return }
+            if !reportsCapture { releaseHover() }
+            noticeChanged(capture.notice, open: capture.isOpen)
+        }
     }
-    /// The droplet was off and came up only for quick capture, so it goes again once the notice folds and the sun stops.
-    private var shownForNotice = false
+    /// The user's choice: the droplet is the indicator and "Show Today Chip" is on. Quick capture can bring it up besides, until its notice folds and the sun stops.
+    private var wantsVisible = false
+    /// The droplet told quick capture the pointer is on it, so its notice waits; given back when the droplet hides or stops reporting.
+    private var holdsHover = false
     /// Done folded the panel under the pointer: hover waits for the pointer to leave before it opens the list.
     private var holdUntilExit = false
     /// Where the last mouse move left the pointer.
@@ -347,30 +353,35 @@ final class TodayDropletController {
 
     var isVisible: Bool { presents ? panel?.isVisible == true : shownWithoutPanel }
 
+    /// The user's choice. A notice quick capture still needs keeps the droplet up after the choice turns it off.
     func setVisible(_ visible: Bool) {
-        shownForNotice = false
-        visible ? show() : hide()
+        wantsVisible = visible
+        visible ? show() : showIf(needed: reportsCapture && TodayNotchController.needsIndicator(capture.notice, open: capture.isOpen))
+    }
+
+    private func showIf(needed: Bool) {
+        if wantsVisible || needed { if !isVisible { show() } } else if isVisible { hide() }
     }
 
     /// An open result, plan or error opens the panel on it, over the list if that was open; the working line stays in the bead.
     /// Like the notch, a droplet the user keeps off comes up while quick capture needs it.
     private func noticeChanged(_ notice: QuickCaptureNotice?, open: Bool) {
-        guard reportsCapture else { return }
-        let working = switch notice { case .working, .confirming: true; default: false }
+        guard reportsCapture else { return showIf(needed: false) }
         if open, let notice {
             pending?.cancel(); pending = nil
-            if !isVisible { shownForNotice = true; show() }
+            showIf(needed: true)
             layout.notice = notice
             setPanel(true)
         } else {
             if layout.notice != nil, layout.expanded { setPanel(false) }
-            if working {
-                if !isVisible { shownForNotice = true; show() }
-            } else if shownForNotice {
-                shownForNotice = false
-                hide()
-            }
+            showIf(needed: TodayNotchController.needsIndicator(notice, open: open))
         }
+    }
+
+    private func releaseHover() {
+        guard holdsHover else { return }
+        holdsHover = false
+        capture.hover(false)
     }
 
     /// The Done button: the notice folds now, and so does the list when it was open under a recalled result.
@@ -425,6 +436,7 @@ final class TodayDropletController {
 
     func hide() {
         shownWithoutPanel = false
+        releaseHover()
         timer?.invalidate(); timer = nil
         mouseMonitors.forEach(NSEvent.removeMonitor); mouseMonitors = []
         pending?.cancel(); pending = nil
@@ -439,7 +451,8 @@ final class TodayDropletController {
         placedFor = (placement, TodayNotchController.chosenDisplay)
         if layout.edge != placement.edge {
             pending?.cancel(); pending = nil
-            layout.expanded = false
+            // An open notice moves to the new edge still open, so Run or Cancel stays in reach; the list folds.
+            layout.expanded = layout.expanded && layout.notice != nil
             layout.edge = placement.edge
             layout.snap()
         }
@@ -495,7 +508,7 @@ final class TodayDropletController {
     /// An open notice waits while the pointer is on it, as in the notch, and the list does not open over it.
     func pointerMoved(inside: Bool) {
         pointerInside = inside
-        if reportsCapture { capture.hover(inside) }
+        if reportsCapture { capture.hover(inside); holdsHover = inside }
         if holdUntilExit { if inside { pending?.cancel(); pending = nil; return } else { holdUntilExit = false } }
         if reportsCapture, capture.isOpen { pending?.cancel(); pending = nil; return }
         let showingList = layout.expanded && layout.notice == nil

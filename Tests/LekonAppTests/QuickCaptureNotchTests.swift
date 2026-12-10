@@ -574,3 +574,95 @@ private let recall = QuickCapture.recallSeconds
 private extension QuickCaptureNotice {
     var isUndone: Bool { if case .done(let result) = self { result.undone } else { false } }
 }
+
+@MainActor
+extension QuickCaptureDropletTests {
+    // Review finding: routing to a hidden droplet replayed Run or Cancel, then hiding it erased the notice.
+    @Test func switchingToAHiddenDropletKeepsRunOrCancelOnScreen() async throws {
+        let rig = rig(.notch)
+        let project = try rig.model.database().saveProject(title: "Archive me")
+        let capture = QuickCapture(app: rig.model, planner: { _ in CommandPlan(steps: [.archiveProject(id: project.id)]) }, suggestionsOn: { true }, journal: journal())
+        let notch = TodayNotchController(model: rig.model, capture: capture, presentsGlance: false, presents: false)
+        let droplet = TodayDropletController(model: rig.model, capture: capture, presents: false)
+        TodayIndicators.route(.notch, notch: notch, droplet: droplet)
+        capture.text = "archive project"
+        capture.submit(plain: false)
+        await capture.settle()
+        #expect(notch.isVisible)
+        // TodayIndicators.apply(), lines 576-579, when Show Today Chip is off.
+        TodayIndicators.route(.droplet, notch: notch, droplet: droplet)
+        notch.setVisible(false)
+        droplet.setVisible(false)
+        #expect(capture.isOpen)
+        #expect(droplet.isVisible, "Run/Cancel must stay visible after switching to Droplet")
+        #expect(droplet.layout.expanded, "The confirmation must remain open")
+    }
+
+    // Review finding: a notice recovered at launch brought the notch up before the saved style was routed.
+    @Test func aRecoveredNoticeWaitsForRoutingBeforeTheNotchComesUp() {
+        let model = app()
+        let pending = journal()
+        pending.add(PendingCaptures.Entry(id: "quick-capture:review-recovery", text: "recovered text"))
+        let capture = QuickCapture(app: model, journal: pending)
+        capture.recoverPending()
+        // App.swift constructs the notch after recoverPending, before applying the style.
+        let notch = TodayNotchController(model: model, capture: capture, presentsGlance: false, presents: false)
+        #expect(!notch.isVisible, "In Droplet/Floating mode the notch must never come up at startup")
+    }
+
+    // Review finding: the same ordering hid the working bead.
+    @Test func switchingToAHiddenDropletWhileWorkingShowsTheBead() {
+        let rig = rig(.notch)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        TodayIndicators.route(.droplet, notch: rig.notch, droplet: rig.droplet)
+        rig.notch.setVisible(false)
+        rig.droplet.setVisible(false)
+        #expect(rig.droplet.isVisible, "A hidden indicator must still show the busy bead")
+    }
+
+    // Review finding: a new edge folded Run or Cancel, and nothing could open it again.
+    @Test func changingTheEdgeKeepsRunOrCancelOpen() async throws {
+        let model = app()
+        let project = try model.database().saveProject(title: "Old project")
+        let capture = QuickCapture(app: model, planner: { _ in CommandPlan(steps: [.archiveProject(id: project.id)]) }, suggestionsOn: { true }, journal: journal())
+        let droplet = TodayDropletController(model: model, capture: capture)
+        droplet.reportsCapture = true
+        capture.opensWorkingLine = false
+        droplet.setVisible(true)
+        defer { droplet.hide() }
+        capture.text = "archive old project"
+        capture.submit(plain: false)
+        await capture.settle()
+        #expect(droplet.layout.expanded)
+        let defaults = InstanceScope.current.defaults
+        let previous = defaults.object(forKey: DropletPlacement.edgeKey)
+        defer { if let previous { defaults.set(previous, forKey: DropletPlacement.edgeKey) } else { defaults.removeObject(forKey: DropletPlacement.edgeKey) } }
+        let next: DropletEdge = droplet.layout.edge == .right ? .left : .right
+        defaults.set(next.rawValue, forKey: DropletPlacement.edgeKey)
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        #expect(droplet.layout.edge == next)
+        #expect(capture.isOpen)
+        #expect(droplet.layout.expanded, "Run/Cancel must remain expanded after moving to another edge")
+    }
+
+    // Review finding: a hovered droplet that hid kept holding the notice, so it never folded.
+    @Test func aHoveredDropletThatHidesLetsTheNoticeFold() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "buy milk"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.droplet.pointerMoved(inside: true)
+        #expect(rig.timers.waiting.isEmpty)
+        TodayIndicators.route(.floating, notch: rig.notch, droplet: rig.droplet)
+        rig.notch.setVisible(false)
+        rig.droplet.setVisible(false)
+        #expect(rig.timers.waiting == [open], "The hidden droplet must release its hover hold")
+        // The hand-moved clock fires nothing by itself; a real one would fold the result and then end its Undo within these ten minutes.
+        rig.timers.fire(open)
+        rig.timers.now += 600
+        TodayIndicators.route(.droplet, notch: rig.notch, droplet: rig.droplet)
+        rig.droplet.setVisible(true)
+        #expect(!rig.droplet.layout.expanded, "A ten-minute-old result should no longer open automatically")
+    }
+}

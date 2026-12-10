@@ -224,8 +224,9 @@ final class QuickCapture: ObservableObject {
     }
 
     private func show(_ value: QuickCaptureNotice) {
-        notice = value
+        // Open first: an indicator that watches both never sees the new notice folded on its way in, so it does not hide for a moment.
         if case .working = value { isOpen = opensWorkingLine } else { isOpen = true }
+        notice = value
         recallDeadline = nil
         startTimer()
     }

@@ -301,10 +301,18 @@ final class TodayNotchController {
     let glance: GlanceController
     let capture: QuickCapture
     private var noticeWatch: AnyCancellable?
-    /// The notch was off and came up only for quick capture, so it goes again once the notice folds and the sun stops.
-    private var shownForNotice = false
+    /// The user's choice: the notch is the indicator and "Show Today Chip" is on. Quick capture can bring it up besides, until its notice folds and the sun stops.
+    private var wantsVisible = false
     /// Quick capture reports in the notch only while the notch is the chosen indicator; the droplet reports its own, and the floating chip none.
-    var reportsCapture = true
+    var reportsCapture = true {
+        didSet {
+            guard reportsCapture != oldValue else { return }
+            if !reportsCapture { releaseHover() }
+            noticeChanged(capture.notice, open: capture.isOpen)
+        }
+    }
+    /// The notch told quick capture the pointer is on it, so its notice waits; given back when the notch hides or stops reporting.
+    private var holdsHover = false
     /// Done folded the notch under the pointer: the list waits for the pointer to leave before hover opens it again.
     private var holdUntilExit = false
     private var panel: TodayNotchPanel?
@@ -335,31 +343,41 @@ final class TodayNotchController {
         glance.openChanged = { [weak self] open in self?.glanceChanged(open) }
         glance.ownsClick = { [weak self] window in window === self?.panel }
         // Published values arrive before the object changes, so read them from the sink, not from capture.
-        noticeWatch = self.capture.$notice.combineLatest(self.capture.$isOpen).sink { [weak self] notice, open in
+        // A notice that is already there, such as one recovered at launch, waits for the indicators to be routed and shown.
+        noticeWatch = self.capture.$notice.combineLatest(self.capture.$isOpen).dropFirst().sink { [weak self] notice, open in
             MainActor.assumeIsolated { self?.noticeChanged(notice, open: open) }
         }
     }
 
+    /// The user's choice. A notice quick capture still needs keeps the notch up after the choice turns it off.
     func setVisible(_ visible: Bool) {
-        shownForNotice = false
-        visible ? show() : hide()
+        wantsVisible = visible
+        visible ? show() : showIf(needed: reportsCapture && Self.needsIndicator(capture.notice, open: capture.isOpen))
     }
 
     var isVisible: Bool { presents ? panel?.isVisible == true : shownWithoutPanel }
 
+    /// An open notice, a line still working, or a plan waiting for Run.
+    static func needsIndicator(_ notice: QuickCaptureNotice?, open: Bool) -> Bool {
+        if open, notice != nil { return true }
+        return switch notice { case .working, .confirming: true; default: false }
+    }
+
+    private func showIf(needed: Bool) {
+        if wantsVisible || needed { if !isVisible { show() } } else if isVisible { hide() }
+    }
+
     /// A notice shows even when the user keeps the notch off, and the quick list folds away while it is open so the two never stack.
     private func noticeChanged(_ notice: QuickCaptureNotice?, open: Bool) {
-        guard reportsCapture else { return }
-        let working = switch notice { case .working, .confirming: true; default: false }
-        if open {
-            if layout.expanded { collapse?.cancel(); collapse = nil; withAnimation(TodayNotchView.animation) { layout.expanded = false } }
-            if !isVisible { shownForNotice = true; show() }
-        } else if working {
-            if !isVisible { shownForNotice = true; show() }
-        } else if shownForNotice {
-            shownForNotice = false
-            hide()
-        }
+        guard reportsCapture else { return showIf(needed: false) }
+        if open, layout.expanded { collapse?.cancel(); collapse = nil; withAnimation(TodayNotchView.animation) { layout.expanded = false } }
+        showIf(needed: Self.needsIndicator(notice, open: open))
+    }
+
+    private func releaseHover() {
+        guard holdsHover else { return }
+        holdsHover = false
+        capture.hover(false)
     }
 
     /// The Done button: the notice folds now, and so does the list when it was open under a recalled result.
@@ -415,6 +433,7 @@ final class TodayNotchController {
 
     func hide() {
         shownWithoutPanel = false
+        releaseHover()
         glance.close()
         timer?.invalidate(); timer = nil
         mouseMonitors.forEach(NSEvent.removeMonitor); mouseMonitors = []
@@ -522,7 +541,7 @@ final class TodayNotchController {
     func pointerMoved(inside: Bool, onSun: Bool = false) {
         pointerInside = inside
         if layout.sunHovered != onSun { layout.sunHovered = onSun }
-        capture.hover(inside)
+        if reportsCapture { capture.hover(inside); holdsHover = inside }
         if holdUntilExit { if inside { return } else { holdUntilExit = false } }
         // Glance shows today's list already, so hovering doesn't expand the notch while it's open. An open quick capture notice holds the notch the same way;
         // a folded one lets the list open as usual, with a result that can still be undone above it.
