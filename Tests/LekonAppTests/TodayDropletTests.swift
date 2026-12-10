@@ -542,3 +542,167 @@ private let notched = DropletScreen(id: "built-in", size: CGSize(width: 1512, he
         #expect(DropletPlacement.load(defaults) == saved)
     }
 }
+
+/// A press, a drag and quick capture at once, and Settings edits before the droplet first shows.
+@MainActor
+@Suite struct DropletDragRegressionTests {
+    private struct Rig {
+        var droplet: TodayDropletController
+        var capture: QuickCapture
+        var defaults: UserDefaults
+        var name: String
+    }
+
+    /// Holds the planner's answer until the test lets it through, so it arrives at a chosen moment.
+    @MainActor final class Gate { var open = true }
+
+    /// The droplet reports quick capture, whose command always needs the user's OK (Run or Cancel), as on the review's reproduction.
+    private func rig(reduceMotion: Bool = true, gate: Gate = Gate()) -> Rig {
+        let name = "lekon-droplet-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let model = AppModel(databaseURL: directory.appendingPathComponent("db.sqlite"), suggestionsConfiguration: { _ in
+            ProposalEngine.Configuration(binaryOverride: URL(fileURLWithPath: "/nonexistent/claude"), workingDirectory: directory.appendingPathComponent("agent"))
+        })
+        let capture = QuickCapture(app: model, planner: { _ in
+            while !gate.open { try await Task.sleep(for: .milliseconds(2)) }
+            return CommandPlan(steps: [.archiveProject(id: "awaiting-user-confirmation")])
+        }, suggestionsOn: { true }, journal: PendingCaptures(defaults: defaults))
+        capture.opensWorkingLine = false
+        let droplet = TodayDropletController(model: model, capture: capture, presents: false, defaults: defaults, currentDisplay: { notched.id }, reduceMotion: { reduceMotion })
+        droplet.reportsCapture = true
+        droplet.setVisible(true)
+        return Rig(droplet: droplet, capture: capture, defaults: defaults, name: name)
+    }
+
+    private var bead: CGPoint { CGPoint(x: notched.restingCenter(position: DropletPlacement.defaultPosition, edge: .top), y: DropletDrag.beadDepth) }
+
+    private func isConfirming(_ capture: QuickCapture) -> Bool { if case .confirming = capture.notice { true } else { false } }
+
+    @Test func aConfirmationThatOpensDuringThePressComesBackAfterTheDrag() async throws {
+        let rig = rig()
+        defer { rig.defaults.removePersistentDomain(forName: rig.name) }
+        rig.capture.text = "archive old project"
+        #expect(rig.capture.submit(plain: false))
+        rig.droplet.pressBegan(at: bead, screen: notched)
+        await rig.capture.settle()
+        #expect(isConfirming(rig.capture)); #expect(rig.droplet.layout.expanded)
+        let end = CGPoint(x: bead.x + 80, y: bead.y)
+        rig.droplet.pressMoved(to: end)
+        #expect(!rig.droplet.layout.expanded, "the drag folds it")
+        rig.droplet.pressEnded(at: end)
+        #expect(rig.droplet.layout.expanded, "Run and Cancel come back once it lands")
+        #expect(rig.droplet.layout.notice == rig.capture.notice)
+        // And they stay in reach: hover and the bead's action do not fold a plan waiting for Run.
+        rig.droplet.pointerMoved(inside: false)
+        rig.droplet.pointerMoved(inside: true)
+        try await Task.sleep(for: .milliseconds(400))
+        rig.droplet.press()
+        #expect(rig.droplet.layout.expanded)
+    }
+
+    @Test func aConfirmationThatArrivesMidDragOpensOnLanding() async throws {
+        let rig = rig()
+        defer { rig.defaults.removePersistentDomain(forName: rig.name) }
+        rig.capture.text = "archive old project"
+        #expect(rig.capture.submit(plain: false))
+        rig.droplet.pressBegan(at: bead, screen: notched)
+        let end = CGPoint(x: bead.x + 80, y: bead.y)
+        rig.droplet.pressMoved(to: end)
+        await rig.capture.settle()
+        #expect(isConfirming(rig.capture)); #expect(rig.capture.isOpen)
+        #expect(!rig.droplet.layout.expanded, "no panel opens under a dragged bead")
+        rig.droplet.pressEnded(at: end)
+        #expect(rig.droplet.layout.expanded)
+        #expect(rig.droplet.layout.notice == rig.capture.notice)
+    }
+
+    @Test func aConfirmationThatArrivesDuringTheFlightOpensOnLanding() async throws {
+        let gate = Gate()
+        gate.open = false
+        let rig = rig(reduceMotion: false, gate: gate)
+        defer { rig.defaults.removePersistentDomain(forName: rig.name) }
+        // Long enough that the answer surely comes mid-flight, however loaded the test run.
+        rig.droplet.flightDuration = 3
+        rig.capture.text = "archive old project"
+        #expect(rig.capture.submit(plain: false))
+        rig.droplet.pressBegan(at: bead, screen: notched)
+        let end = CGPoint(x: 60, y: 500)
+        rig.droplet.pressMoved(to: end)
+        rig.droplet.pressEnded(at: end)
+        #expect(rig.droplet.isPressed, "flying to the left edge")
+        gate.open = true
+        await rig.capture.settle()
+        #expect(isConfirming(rig.capture))
+        #expect(rig.droplet.isPressed)
+        #expect(!rig.droplet.layout.expanded, "no panel opens under a flying bead")
+        for _ in 0..<100 where rig.droplet.isPressed { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!rig.droplet.isPressed)
+        #expect(rig.droplet.layout.edge == .left)
+        #expect(rig.droplet.layout.expanded, "Run and Cancel open once it lands")
+        #expect(rig.droplet.layout.notice == rig.capture.notice)
+    }
+
+    @Test func aFastReleasePastTheThresholdIsADragNotAClick() {
+        let rig = rig()
+        defer { rig.defaults.removePersistentDomain(forName: rig.name) }
+        rig.droplet.pressBegan(at: bead, screen: notched)
+        rig.droplet.pressMoved(to: CGPoint(x: bead.x + 3, y: bead.y))
+        rig.droplet.pressEnded(at: CGPoint(x: bead.x + 8, y: bead.y))
+        #expect(!rig.droplet.layout.expanded, "the release is eight points from the press")
+        #expect(DropletPlacement.saved(rig.defaults, display: notched.id) != nil)
+    }
+
+    @Test func theReleasePointDecidesWhetherTheBeadLifted() {
+        let rig = rig()
+        defer { rig.defaults.removePersistentDomain(forName: rig.name) }
+        rig.droplet.pressBegan(at: bead, screen: notched)
+        rig.droplet.pressMoved(to: CGPoint(x: 20, y: 40))
+        // Released past the lift line, nearest the left edge.
+        rig.droplet.pressEnded(at: CGPoint(x: 20, y: 60))
+        #expect(rig.droplet.layout.edge == .left)
+    }
+
+    @Test func settingsEditedBeforeTheFirstShowArePreserved() async throws {
+        let name = "lekon-droplet-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        // Last launch saved this display at left, 0.6.
+        DropletPlacement(edge: .left, position: 0.6).save(defaults, display: notched.id)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let model = AppModel(databaseURL: directory.appendingPathComponent("db.sqlite"), suggestionsConfiguration: { _ in
+            ProposalEngine.Configuration(binaryOverride: URL(fileURLWithPath: "/nonexistent/claude"), workingDirectory: directory.appendingPathComponent("agent"))
+        })
+        // This launch the droplet is off, so it never placed itself; Settings > Display picks right, 0.8.
+        let droplet = TodayDropletController(model: model, capture: QuickCapture(app: model), presents: false, defaults: defaults, currentDisplay: { notched.id }, reduceMotion: { true })
+        defaults.set("right", forKey: DropletPlacement.edgeKey)
+        defaults.set(0.8, forKey: DropletPlacement.positionKey)
+        try await Task.sleep(for: .milliseconds(50))
+        let edited = DropletPlacement(edge: .right, position: 0.8)
+        #expect(DropletPlacement.saved(defaults, display: notched.id) == edited)
+        // Its first placement keeps the edit, and Settings still shows it.
+        #expect(DropletPlacement.resolve(defaults, display: notched.id, previous: nil) == edited)
+        #expect(DropletPlacement.load(defaults) == edited)
+        _ = droplet
+    }
+
+    @Test func withNoEditTheFirstPlacementRestoresTheDisplaysOwn() async throws {
+        let name = "lekon-droplet-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let own = DropletPlacement(edge: .left, position: 0.6)
+        own.save(defaults, display: notched.id)
+        // The droplet was last on another display, so Settings shows that one's placement.
+        DropletPlacement(edge: .right, position: 0.2).save(defaults, display: "external")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let model = AppModel(databaseURL: directory.appendingPathComponent("db.sqlite"), suggestionsConfiguration: { _ in
+            ProposalEngine.Configuration(binaryOverride: URL(fileURLWithPath: "/nonexistent/claude"), workingDirectory: directory.appendingPathComponent("agent"))
+        })
+        let droplet = TodayDropletController(model: model, capture: QuickCapture(app: model), presents: false, defaults: defaults, currentDisplay: { notched.id }, reduceMotion: { true })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(DropletPlacement.saved(defaults, display: notched.id) == own)
+        #expect(DropletPlacement.resolve(defaults, display: notched.id, previous: nil) == own)
+        #expect(DropletPlacement.load(defaults) == own)
+        _ = droplet
+    }
+}

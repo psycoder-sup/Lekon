@@ -369,13 +369,21 @@ final class TodayDropletController {
         var placement: DropletPlacement
     }
     private let defaults: UserDefaults
+    /// The UUID of the display the droplet shows on.
+    private let currentDisplay: () -> String
+    /// The placement Settings showed when last looked at, so an edit before the first placement can be told from no edit.
+    private var settingsSeen = DropletPlacement()
     /// The press on the bead, or on the open panel's header, from mouse-down to mouse-up.
     private var drag: DropletDrag?
     private var dragScreen: DropletScreen?
     /// The release's move to where the droplet rests.
     private var flight: Task<Void, Never>?
+    /// The approved 375 ms; a test stretches it to catch something arriving mid-flight.
+    var flightDuration = DropletEasing.openDuration
     /// A press, a drag or a landing is going on, so hover leaves the droplet alone.
     var isPressed: Bool { drag != nil || flight != nil }
+    /// The press has become a drag, or the release's flight is under way.
+    private var isDragging: Bool { drag?.moved == true || flight != nil }
     private var pending: Task<Void, Never>?
     private var bumpEnd: Task<Void, Never>?
     private var arrivals: DropletArrivals?
@@ -400,13 +408,22 @@ final class TodayDropletController {
     private var pointerInside = false
 
     init(model: AppModel, capture: QuickCapture, presents: Bool = true, defaults: UserDefaults = InstanceScope.current.defaults,
+         currentDisplay: @escaping () -> String = { TodayNotchController.indicatorScreen()?.displayUUID ?? "" },
          reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
         self.model = model
         self.capture = capture
         self.presents = presents
         self.defaults = defaults
+        self.currentDisplay = currentDisplay
         self.reduceMotion = reduceMotion
-        layout.edge = DropletPlacement.load(defaults).edge
+        let shown = DropletPlacement.load(defaults)
+        layout.edge = shown.edge
+        settingsSeen = shown
+        // Settings and the menu write the edge, the position and the display; the panel follows whichever did.
+        // Watched from the start, so an edit made while the droplet has never shown still goes to its display.
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.defaultsChanged() }
+        }
         model.$today.combineLatest(model.$nextActionCount).sink { [weak self] today, next in
             MainActor.assumeIsolated { self?.countsChanged(today: today, nextActions: next) }
         }.store(in: &watches)
@@ -432,6 +449,8 @@ final class TodayDropletController {
     /// Like the notch, a droplet the user keeps off comes up while quick capture needs it.
     private func noticeChanged(_ notice: QuickCaptureNotice?, open: Bool) {
         guard reportsCapture else { return showIf(needed: false) }
+        // While the bead is dragged or flying it has no panel to open; it replays the latest notice once it lands.
+        if isDragging { return }
         if open, let notice {
             pending?.cancel(); pending = nil
             showIf(needed: true)
@@ -481,13 +500,6 @@ final class TodayDropletController {
             screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.place() }
             }
-            // Settings and the menu write the edge, the position and the display; the panel follows whichever did.
-            defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, let placed = self.placedFor else { return }
-                    if placed.placement != DropletPlacement.load(self.defaults) || placed.chosen != TodayNotchController.chosenDisplay { self.place() }
-                }
-            }
         }
         place()
         model.refreshToday()
@@ -515,11 +527,23 @@ final class TodayDropletController {
         panel?.orderOut(nil)
     }
 
+    /// Once placed, the panel follows a change of placement or display. Before that, an edit in Settings is saved for the display it will show on,
+    /// so the first placement shows it instead of that display's older entry; with no edit, the first placement restores the display's own.
+    private func defaultsChanged() {
+        let shown = DropletPlacement.load(defaults)
+        defer { settingsSeen = shown }
+        if let placed = placedFor {
+            if placed.placement != shown || placed.chosen != TodayNotchController.chosenDisplay { place() }
+        } else if shown != settingsSeen {
+            shown.save(defaults, display: currentDisplay())
+        }
+    }
+
     /// Put the panel on its edge of the notch's display, at the position saved for that display.
     private func place() {
         guard !isPressed else { return }
         let screen = TodayNotchController.indicatorScreen()
-        let display = screen?.displayUUID ?? ""
+        let display = currentDisplay()
         let placement = DropletPlacement.resolve(defaults, display: display, previous: placedFor.map { ($0.display, $0.placement) })
         placedFor = Placed(display: display, chosen: TodayNotchController.chosenDisplay, placement: placement)
         if layout.edge != placement.edge {
@@ -596,6 +620,8 @@ final class TodayDropletController {
     /// A release without a drag is a click: it opens the closed bead. After a drag the droplet goes to where it rests, saved for this display,
     /// on the approved curve, and hover waits for the pointer to leave before it opens the list.
     func pressEnded(at point: CGPoint) {
+        // The release is a move too: past the threshold it is a drag, past the lift line the bead has left its edge.
+        pressMoved(to: point)
         guard let press = drag, let screen = dragScreen else { return }
         drag = nil; dragScreen = nil
         guard press.moved else {
@@ -606,28 +632,32 @@ final class TodayDropletController {
         placedFor = Placed(display: screen.id, chosen: TodayNotchController.chosenDisplay, placement: placement)
         placement.save(defaults, display: screen.id)
         holdUntilExit = true
-        guard let panel, let frame = TodayNotchController.indicatorScreen()?.frame, !reduceMotion() else { return land(placement) }
-        let from: CGRect, to: CGRect
-        if press.detached {
-            // The lifted bead keeps its place on the screen while the panel turns to the new edge, then flies in until its round end sits where the hanging bead's does.
-            let bead = press.bead(for: point)
-            layout.edge = placement.edge
-            layout.snap()
-            from = TodayDropletLayout.panelFrame(edge: placement.edge, center: screen.along(bead, edge: placement.edge),
-                                                 inset: screen.depth(bead, edge: placement.edge) - TodayDropletLayout.liftedDepth, screen: frame)
-            to = TodayDropletLayout.panelFrame(edge: placement.edge, center: center, inset: DropletDrag.beadDepth - TodayDropletLayout.liftedDepth, screen: frame)
-        } else {
-            from = panel.frame
-            to = TodayDropletLayout.panelFrame(edge: placement.edge, center: center, screen: frame)
+        guard !reduceMotion() else { return land(placement) }
+        // The panel's path, when there is a panel; the flight's timing holds either way, so a notice waits for the landing.
+        var path: (from: CGRect, to: CGRect)?
+        if let panel, let frame = TodayNotchController.indicatorScreen()?.frame {
+            if press.detached {
+                // The lifted bead keeps its place on the screen while the panel turns to the new edge, then flies in until its round end sits where the hanging bead's does.
+                let bead = press.bead(for: point)
+                layout.edge = placement.edge
+                layout.snap()
+                path = (TodayDropletLayout.panelFrame(edge: placement.edge, center: screen.along(bead, edge: placement.edge),
+                                                      inset: screen.depth(bead, edge: placement.edge) - TodayDropletLayout.liftedDepth, screen: frame),
+                        TodayDropletLayout.panelFrame(edge: placement.edge, center: center, inset: DropletDrag.beadDepth - TodayDropletLayout.liftedDepth, screen: frame))
+            } else {
+                path = (panel.frame, TodayDropletLayout.panelFrame(edge: placement.edge, center: center, screen: frame))
+            }
+            if let path { panel.setFrame(path.from, display: true) }
         }
-        panel.setFrame(from, display: true)
         let start = Date()
         flight = Task { [weak self] in
             while !Task.isCancelled {
-                let t = Date().timeIntervalSince(start) / DropletEasing.openDuration
+                let t = Date().timeIntervalSince(start) / (self?.flightDuration ?? DropletEasing.openDuration)
                 guard t < 1 else { break }
-                let e = CGFloat(DropletEasing.ease(t))
-                panel.setFrameOrigin(CGPoint(x: from.minX + (to.minX - from.minX) * e, y: from.minY + (to.minY - from.minY) * e))
+                if let path, let panel = self?.panel {
+                    let e = CGFloat(DropletEasing.ease(t))
+                    panel.setFrameOrigin(CGPoint(x: path.from.minX + (path.to.minX - path.from.minX) * e, y: path.from.minY + (path.to.minY - path.from.minY) * e))
+                }
                 try? await Task.sleep(for: .milliseconds(8))
             }
             guard let self, !Task.isCancelled else { return }
@@ -641,6 +671,8 @@ final class TodayDropletController {
         layout.lifted = false
         if layout.edge != placement.edge { layout.edge = placement.edge; layout.snap() }
         place()
+        // A result, plan or error that came during the drag, or one the drag folded, opens now; one that went meanwhile stays shut.
+        noticeChanged(capture.notice, open: capture.isOpen)
     }
 
     /// The default accessibility action, the same as a click. On an open notice it is Done; a plan waiting for Run stays.
