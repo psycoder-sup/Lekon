@@ -340,8 +340,8 @@ final class TodayNotchController {
         self.capture = capture ?? QuickCapture(app: model)
         self.loadProjects = loadProjects
         glance = GlanceController(model: model, presents: presentsGlance)
-        glance.openChanged = { [weak self] open in self?.glanceChanged(open) }
-        glance.ownsClick = { [weak self] window in window === self?.panel }
+        glance.onOpenChange { [weak self] open in self?.glanceChanged(open) }
+        glance.ownsClicks { [weak self] window in window === self?.panel }
         // Published values arrive before the object changes, so read them from the sink, not from capture.
         // A notice that is already there, such as one recovered at launch, waits for the indicators to be routed and shown.
         noticeWatch = self.capture.$notice.combineLatest(self.capture.$isOpen).dropFirst().sink { [weak self] notice, open in
@@ -392,8 +392,7 @@ final class TodayNotchController {
         guard presents else { shownWithoutPanel = true; return }
         if panel == nil {
             let created = TodayNotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            // Above the menu bar, which the notch sits in.
-            created.level = .init(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+            created.level = Self.level
             created.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             created.hidesOnDeactivate = false
             created.isReleasedWhenClosed = false
@@ -430,6 +429,9 @@ final class TodayNotchController {
             }
         }
     }
+
+    /// Above the menu bar, which the notch sits in. The droplet uses it too; Glance sits one above.
+    static let level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
 
     func hide() {
         shownWithoutPanel = false
