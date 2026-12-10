@@ -570,10 +570,14 @@ final class GlanceController {
     private let model: AppModel
     let glance = GlanceModel()
     var actions = GlanceActions()
-    /// Called with the new state whenever the panel opens or closes, so the notch can collapse.
-    var openChanged: (Bool) -> Void = { _ in }
-    /// Windows whose clicks the panel leaves alone, like the notch that toggles it.
-    var ownsClick: (NSWindow) -> Bool = { _ in false }
+    /// Called with the new state whenever the panel opens or closes, so the notch and the droplet can fold.
+    private var openObservers: [(Bool) -> Void] = []
+    /// Windows whose clicks the panel leaves alone: the notch's and the droplet's, whose suns toggle it.
+    private var owners: [(NSWindow) -> Bool] = []
+
+    func onOpenChange(_ observer: @escaping (Bool) -> Void) { openObservers.append(observer) }
+    func ownsClicks(_ owns: @escaping (NSWindow) -> Bool) { owners.append(owns) }
+    private func openChanged(_ open: Bool) { openObservers.forEach { $0(open) } }
     private var panel: GlancePanelWindow?
     private var monitors: [Any] = []
     private var orderOut: Task<Void, Never>?
@@ -714,7 +718,7 @@ final class GlanceController {
             close()
             return true
         }
-        if let other = NSApp.window(withWindowNumber: window), ownsClick(other) { return false }
+        if let other = NSApp.window(withWindowNumber: window), owners.contains(where: { $0(other) }) { return false }
         close()
         return false
     }

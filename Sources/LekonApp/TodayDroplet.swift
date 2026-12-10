@@ -45,6 +45,9 @@ struct DropletShape: Shape {
     @Published var notice: QuickCaptureNotice?
     /// The bead is being dragged off its edge, or flying back to one.
     @Published var lifted = false
+    /// The Glance panel is open: the droplet stays folded, as the notch does, so the two never show the same list.
+    @Published var glanceOpen = false
+    @Published var sunHovered = false
 
     nonisolated static let contentWidth: CGFloat = 300
     /// Room for a recalled quick capture result, with its note, above a full list.
@@ -56,6 +59,8 @@ struct DropletShape: Shape {
     nonisolated static let liftedDepth: CGFloat = DropletOutline.radius + 9
     /// The header row of the open panel, where a press can drag the droplet.
     static let headerHeight: CGFloat = 40
+    /// The leading end of the header row the sun's click takes: the content's 2 pt and the header's 16 pt of padding, the 17 pt sun, and slack up to the title.
+    static let sunTargetWidth: CGFloat = 42
 
     /// The expanded content's top-left corner in the panel.
     static func contentOrigin(edge: DropletEdge, panel size: CGSize, height: CGFloat) -> CGPoint {
@@ -137,11 +142,20 @@ struct DropletShape: Shape {
         return DropletShape(outline: outline, edge: edge, lifted: lifted).path(in: CGRect(origin: .zero, size: size)).contains(probe)
     }
 
-    /// Whether a point is on the open panel's header row, which has no buttons, so a press there can drag.
-    func headerContains(_ point: CGPoint) -> Bool {
-        guard expanded else { return false }
+    /// Whether a point is on the open panel's header row, so a press there can drag. Only its sun is a button.
+    func headerContains(_ point: CGPoint) -> Bool { headerRect?.contains(point) == true }
+
+    /// Whether a point is on the open panel's sun, with slack around it as on the notch, so the click target isn't a 17 pt square.
+    func sunContains(_ point: CGPoint) -> Bool {
+        guard let header = headerRect else { return false }
+        return CGRect(x: header.minX, y: header.minY, width: Self.sunTargetWidth, height: header.height).contains(point)
+    }
+
+    /// The open panel's header row (top-left origin); nil while the droplet is a bead.
+    private var headerRect: CGRect? {
+        guard expanded else { return nil }
         let origin = Self.contentOrigin(edge: edge, panel: panelSize, height: min(Self.maxContentHeight, contentHeight))
-        return CGRect(x: origin.x, y: origin.y, width: Self.contentWidth, height: Self.headerHeight).contains(point)
+        return CGRect(x: origin.x, y: origin.y, width: Self.contentWidth, height: Self.headerHeight)
     }
 
     /// Hover reaches a little past the small bead, and past the open panel's edges, so a pointer near it counts.
@@ -169,6 +183,8 @@ struct TodayDropletView: View {
     var press: () -> Void
     /// The Done button: folds the notice, or the list under a recalled one, now.
     var done: () -> Void = {}
+    /// The sun's action: opens the Glance panel, as the notch's sun does.
+    var toggleGlance: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var remaining: Int { model.today?.remaining ?? 0 }
@@ -266,18 +282,21 @@ struct TodayDropletView: View {
     }
 
     private var headerPadding: CGFloat { layout.edge == .top ? 6 : 0 }
+    private var glanceActionName: String { layout.glanceOpen ? "Close the Glance panel" : "Open the Glance panel" }
 
     /// Quick capture's result, Run or Cancel, or error, in the same words and buttons as the notch.
     private func noticePanel(_ notice: QuickCaptureNotice) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                NotchSun(working: capture.isWorking)
+                NotchSun(working: capture.isWorking, hovered: layout.sunHovered)
                 Text("Lekon").font(.headline)
                 Spacer(minLength: 0)
             }
             .font(.system(size: 13, weight: .semibold))
             .padding(.horizontal, 16).padding(.top, headerPadding)
             .frame(height: 40)
+            .accessibilityElement(children: .combine)
+            .accessibilityAction(named: glanceActionName, toggleGlance)
             NotchCaptureNotice(notice: notice, capture: capture, done: done)
                 .padding(.horizontal, 2).padding(.bottom, 2)
         }
@@ -289,7 +308,7 @@ struct TodayDropletView: View {
     private var todayPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                NotchSun(working: capture.isWorking)
+                NotchSun(working: capture.isWorking, hovered: layout.sunHovered)
                 Text("Today").font(.headline)
                 Spacer(minLength: 0)
                 Text("\(remaining)").font(Font(TodayNotchView.countFont)).contentTransition(.numericText())
@@ -301,6 +320,8 @@ struct TodayDropletView: View {
             .padding(.horizontal, 16).padding(.top, headerPadding)
             .frame(height: 40)
             .accessibilityElement(children: .combine)
+            // The pointer clicks the sun; assistive tech gets the same action on the header.
+            .accessibilityAction(named: glanceActionName, toggleGlance)
             .accessibilityIdentifier("droplet.header")
             if let recalled = capture.hoverNotice {
                 NotchCaptureNotice(notice: recalled, capture: capture, done: done)
@@ -409,6 +430,12 @@ final class TodayDropletController {
     private var heldArea: CGRect?
     /// Where the last mouse move left the pointer.
     private var pointerInside = false
+    /// The Glance panel the notch's sun opens; the droplet's sun opens the same one. Nil until shared.
+    private(set) var glance: GlanceController?
+    /// Asked first when the sun is clicked, as on the notch; true means the morning window opened instead of Glance.
+    private var opensMorning: () -> Bool = { false }
+    /// The press began on the open panel's sun, so a release without a drag opens Glance.
+    private var pressOnSun = false
 
     init(model: AppModel, capture: QuickCapture, presents: Bool = true, defaults: UserDefaults = InstanceScope.current.defaults,
          currentDisplay: @escaping () -> String = { TodayNotchController.indicatorScreen()?.displayUUID ?? "" },
@@ -437,6 +464,28 @@ final class TodayDropletController {
     }
 
     var isVisible: Bool { presents ? panel?.isVisible == true : shownWithoutPanel }
+
+    /// Share the notch's Glance panel, so the droplet's sun opens the same one, after the same morning check.
+    func share(_ glance: GlanceController, opensMorning: @escaping () -> Bool) {
+        self.glance = glance
+        self.opensMorning = opensMorning
+        glance.onOpenChange { [weak self] open in self?.glanceChanged(open) }
+        glance.ownsClicks { [weak self] window in window === self?.panel }
+    }
+
+    /// The sun's click, as on the notch: the morning window when it waits, otherwise Glance opens on the droplet's display, or closes.
+    func toggleGlance() {
+        guard let glance else { return }
+        if !glance.isOpen, opensMorning() { return }
+        glance.toggle(on: TodayNotchController.indicatorScreen())
+    }
+
+    /// Glance shows today's list already, so the list folds when it opens and hover leaves it shut meanwhile. An open quick capture notice stays.
+    private func glanceChanged(_ open: Bool) {
+        layout.glanceOpen = open
+        pending?.cancel(); pending = nil
+        if open, layout.expanded, layout.notice == nil { setPanel(false) }
+    }
 
     /// The user's choice. A notice quick capture still needs keeps the droplet up after the choice turns it off.
     func setVisible(_ visible: Bool) {
@@ -498,7 +547,8 @@ final class TodayDropletController {
             created.mouseDown = { [weak self] point in self?.mouseDown(at: point) ?? false }
             created.mouseDragged = { [weak self] in if let self, let point = self.pointerOnScreen() { self.pressMoved(to: point) } }
             created.mouseUp = { [weak self] in if let self, let point = self.pointerOnScreen() { self.pressEnded(at: point) } }
-            let view = TodayDropletHostingView(rootView: TodayDropletView(model: model, layout: layout, capture: capture, press: { [weak self] in self?.press() }, done: { [weak self] in self?.done() }))
+            let view = TodayDropletHostingView(rootView: TodayDropletView(model: model, layout: layout, capture: capture, press: { [weak self] in self?.press() },
+                                                                          done: { [weak self] in self?.done() }, toggleGlance: { [weak self] in self?.toggleGlance() }))
             view.sizingOptions = []
             created.contentView = view
             panel = created
@@ -513,7 +563,11 @@ final class TodayDropletController {
         if timer == nil {
             // Same polling as the notch: catches the MCP helper's writes and the midnight rollover.
             timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.model.refreshToday() }
+                MainActor.assumeIsolated {
+                    self?.model.refreshToday()
+                    // The notch is hidden while the droplet shows, so the droplet keeps an open Glance current.
+                    if self?.glance?.isOpen == true { self?.glance?.refresh() }
+                }
             }
         }
     }
@@ -524,7 +578,7 @@ final class TodayDropletController {
         timer?.invalidate(); timer = nil
         mouseMonitors.forEach(NSEvent.removeMonitor); mouseMonitors = []
         pending?.cancel(); pending = nil
-        drag = nil; dragScreen = nil
+        drag = nil; dragScreen = nil; pressOnSun = false
         flight?.cancel(); flight = nil
         layout.lifted = false
         layout.expanded = false
@@ -563,6 +617,7 @@ final class TodayDropletController {
         let metrics = Self.metrics(screen)
         let center = metrics.restingCenter(position: placement.position, edge: placement.edge)
         panel.setFrame(TodayDropletLayout.panelFrame(edge: placement.edge, center: center, screen: screen.frame), display: true)
+        glance?.reanchor(on: ScreenGeometry(screen))
         // The panel moved under a pointer that may not: read where the pointer is now, so a hold from the old place does not stay.
         if !mouseMonitors.isEmpty { mouseMoved() }
     }
@@ -584,19 +639,23 @@ final class TodayDropletController {
         return CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
     }
 
-    /// A press on the closed bead, or on the open panel's header, may become a drag. A click on the bead still opens it, on release.
-    /// The list's buttons and an open quick capture notice keep their clicks.
+    /// A press on the closed bead, or on the open panel's header, may become a drag. A click on the bead still opens it, and one on the sun opens Glance, on release.
+    /// The list's buttons and an open quick capture notice keep their clicks; the notice's header does not drag, so its sun opens Glance at once.
     private func mouseDown(at point: CGPoint) -> Bool {
         if flight != nil { return true }
+        let onSun = layout.sunContains(point)
+        let noticeOpen = reportsCapture && capture.isOpen
+        if onSun, noticeOpen { toggleGlance(); return true }
         let onBead = !layout.expanded && layout.shapeContains(point)
-        let onHeader = layout.headerContains(point) && !(reportsCapture && capture.isOpen)
+        let onHeader = layout.headerContains(point) && !noticeOpen
         guard onBead || onHeader, let screen = TodayNotchController.indicatorScreen(), let pointer = pointerOnScreen() else { return false }
-        pressBegan(at: pointer, screen: Self.metrics(screen))
+        pressBegan(at: pointer, screen: Self.metrics(screen), onSun: onSun)
         return true
     }
 
-    /// The press begins, at a point on the droplet's display (top-left origin). Hover waits until it ends.
-    func pressBegan(at point: CGPoint, screen: DropletScreen) {
+    /// The press begins, at a point on the droplet's display (top-left origin), on the open panel's sun or not. Hover waits until it ends.
+    func pressBegan(at point: CGPoint, screen: DropletScreen, onSun: Bool = false) {
+        pressOnSun = onSun
         pending?.cancel(); pending = nil
         // Done's held area belongs to the panel where Done was pressed; after a drag the drop's own hold, on the bead, decides.
         heldArea = nil
@@ -625,15 +684,16 @@ final class TodayDropletController {
                                              inset: screen.depth(bead, edge: press.edge) - TodayDropletLayout.liftedDepth, screen: frame)
     }
 
-    /// A release without a drag is a click: it opens the closed bead. After a drag the droplet goes to where it rests, saved for this display,
+    /// A release without a drag is a click: on the sun it opens Glance, and while Glance is open any click closes it, as on the notch; otherwise it opens the closed bead. After a drag the droplet goes to where it rests, saved for this display,
     /// on the approved curve, and hover waits for the pointer to leave before it opens the list.
     func pressEnded(at point: CGPoint) {
         // The release is a move too: past the threshold it is a drag, past the lift line the bead has left its edge.
         pressMoved(to: point)
         guard let press = drag, let screen = dragScreen else { return }
-        drag = nil; dragScreen = nil
+        let onSun = pressOnSun
+        drag = nil; dragScreen = nil; pressOnSun = false
         guard press.moved else {
-            if !layout.expanded { setExpanded(true) }
+            if onSun || layout.glanceOpen { toggleGlance() } else if !layout.expanded { setExpanded(true) }
             return
         }
         let (placement, center) = press.drop(at: point, screen: screen)
@@ -717,6 +777,7 @@ final class TodayDropletController {
             holdUntilExit = false; heldArea = nil
         }
         if reportsCapture, capture.isOpen { pending?.cancel(); pending = nil; return }
+        if layout.glanceOpen { pending?.cancel(); pending = nil; return }
         let showingList = layout.expanded && layout.notice == nil
         if inside == showingList { pending?.cancel(); pending = nil; return }
         guard pending == nil else { return }
@@ -767,6 +828,8 @@ final class TodayDropletController {
             let onShape = layout.shapeContains(point)
             if panel.ignoresMouseEvents == onShape { panel.ignoresMouseEvents = !onShape }
         }
+        let onSun = !layout.glanceOpen && layout.sunContains(point)
+        if layout.sunHovered != onSun { layout.sunHovered = onSun }
         pointerMoved(at: point)
     }
 
@@ -788,6 +851,8 @@ final class TodayIndicators {
 
     init(chip: TodayChipController, notch: TodayNotchController, droplet: TodayDropletController) {
         self.chip = chip; self.notch = notch; self.droplet = droplet
+        // One Glance panel: the droplet's sun opens the one the notch's sun does.
+        droplet.share(notch.glance, opensMorning: { [weak notch] in notch?.opensMorning?() ?? false })
         observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: InstanceScope.current.defaults, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.apply() }
         }

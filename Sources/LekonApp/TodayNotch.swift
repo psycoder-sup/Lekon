@@ -340,8 +340,8 @@ final class TodayNotchController {
         self.capture = capture ?? QuickCapture(app: model)
         self.loadProjects = loadProjects
         glance = GlanceController(model: model, presents: presentsGlance)
-        glance.openChanged = { [weak self] open in self?.glanceChanged(open) }
-        glance.ownsClick = { [weak self] window in window === self?.panel }
+        glance.onOpenChange { [weak self] open in self?.glanceChanged(open) }
+        glance.ownsClicks { [weak self] window in window === self?.panel }
         // Published values arrive before the object changes, so read them from the sink, not from capture.
         // A notice that is already there, such as one recovered at launch, waits for the indicators to be routed and shown.
         noticeWatch = self.capture.$notice.combineLatest(self.capture.$isOpen).dropFirst().sink { [weak self] notice, open in
