@@ -662,9 +662,15 @@ final class GlanceController {
         return NSRect(x: screen.frame.maxX - width, y: top - height - GlanceView.shadowMargin, width: width, height: height + GlanceView.shadowMargin)
     }
 
+    /// Above the notch and the droplet: a droplet on the right edge, or an open quick capture notice in it, would otherwise cover the sheet and take its clicks.
+    static let level = NSWindow.Level(rawValue: TodayNotchController.level.rawValue + 1)
+
+    /// The panel's window level once made, for tests.
+    var panelLevel: NSWindow.Level? { panel?.level }
+
     private func makePanel() -> GlancePanelWindow {
         let created = GlancePanelWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        created.level = .statusBar
+        created.level = Self.level
         created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
         created.hidesOnDeactivate = false
         created.isReleasedWhenClosed = false

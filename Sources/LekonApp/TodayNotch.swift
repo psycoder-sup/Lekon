@@ -392,8 +392,7 @@ final class TodayNotchController {
         guard presents else { shownWithoutPanel = true; return }
         if panel == nil {
             let created = TodayNotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            // Above the menu bar, which the notch sits in.
-            created.level = .init(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+            created.level = Self.level
             created.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             created.hidesOnDeactivate = false
             created.isReleasedWhenClosed = false
@@ -430,6 +429,9 @@ final class TodayNotchController {
             }
         }
     }
+
+    /// Above the menu bar, which the notch sits in. The droplet uses it too; Glance sits one above.
+    static let level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
 
     func hide() {
         shownWithoutPanel = false

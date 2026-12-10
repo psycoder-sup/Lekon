@@ -249,7 +249,7 @@ struct TodayDropletView: View {
             .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
             .accessibilityAction(.default, press)
             .accessibilityLabel("Today, \(remaining) remaining, \(model.nextActionCount) next actions" + (capture.isWorking ? ", Lekon is working on a capture" : ""))
-            .accessibilityHint(layout.expanded ? "Collapse" : "Expand")
+            .accessibilityHint(layout.glanceOpen ? "Close the Glance panel" : layout.expanded ? "Collapse" : "Expand")
             // A folded result comes back for the pointer on hover; assistive tech gets its Undo here, as on the notch.
             .accessibilityActions { if capture.recallable != nil { Button("Undo the last capture") { capture.undo() } } }
             .accessibilityIdentifier("droplet.bead")
@@ -534,8 +534,8 @@ final class TodayDropletController {
         guard presents else { shownWithoutPanel = true; return }
         if panel == nil {
             let created = TodayDropletPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            // Above the menu bar, which a top droplet hangs over, like the notch.
-            created.level = .init(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+            // Above the menu bar, which a top droplet hangs over, like the notch; below Glance, which can open beside it on the right.
+            created.level = Self.level
             created.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             created.hidesOnDeactivate = false
             created.isReleasedWhenClosed = false
@@ -572,9 +572,14 @@ final class TodayDropletController {
         }
     }
 
+    /// The panel's window level, the notch's.
+    static let level = TodayNotchController.level
+
+    /// Like the notch, a hidden droplet closes the Glance panel its sun opened: no indicator would own it, and nothing would refresh it.
     func hide() {
         shownWithoutPanel = false
         releaseHover()
+        glance?.close()
         timer?.invalidate(); timer = nil
         mouseMonitors.forEach(NSEvent.removeMonitor); mouseMonitors = []
         pending?.cancel(); pending = nil
@@ -745,6 +750,8 @@ final class TodayDropletController {
 
     /// The default accessibility action, the same as a click. On an open notice it is Done; a plan waiting for Run stays.
     func press() {
+        // While Glance is open the press closes it instead of opening the list beside it, as on the notch.
+        if layout.glanceOpen { return toggleGlance() }
         guard layout.expanded, layout.notice != nil, capture.isOpen else { return setExpanded(!layout.expanded) }
         if case .confirming = capture.notice { return }
         done()
@@ -754,6 +761,8 @@ final class TodayDropletController {
     func setExpanded(_ open: Bool) {
         pending?.cancel(); pending = nil
         if open, reportsCapture, capture.isOpen { return }
+        // Glance shows today's list already; the list stays shut while it is open, as on the notch.
+        if open, layout.glanceOpen { return }
         if open { layout.notice = nil }
         setPanel(open)
     }

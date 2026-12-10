@@ -135,4 +135,61 @@ import LekonCore
         #expect(!rig.glance.isOpen)
         #expect(!rig.droplet.layout.glanceOpen)
     }
+
+    /// Review of #40, finding 1: hiding the droplet closes the Glance panel its sun opened, as hiding the notch does.
+    @Test func hidingTheDropletClosesGlance() {
+        guard !NSScreen.screens.isEmpty else { return }
+        let rig = rig()
+        defer { rig.defaults.removePersistentDomain(forName: rig.name); rig.glance.close() }
+        rig.droplet.toggleGlance()
+        #expect(rig.glance.isOpen)
+        rig.droplet.setVisible(false)
+        #expect(!rig.droplet.isVisible)
+        #expect(!rig.glance.isOpen)
+        #expect(!rig.droplet.layout.glanceOpen)
+    }
+
+    /// Review of #40, finding 2: the bead's accessibility press closes an open Glance instead of opening the list beside it, as on the notch.
+    @Test func theAccessibilityPressClosesGlanceInsteadOfExpanding() {
+        guard !NSScreen.screens.isEmpty else { return }
+        let rig = rig()
+        defer { rig.defaults.removePersistentDomain(forName: rig.name); rig.glance.close() }
+        rig.droplet.toggleGlance()
+        #expect(rig.glance.isOpen)
+        rig.droplet.setExpanded(true)
+        #expect(!rig.droplet.layout.expanded, "the list stays shut while Glance is open")
+        rig.droplet.press()
+        #expect(!rig.glance.isOpen)
+        #expect(!rig.droplet.layout.expanded)
+        // With Glance closed the press is the old toggle again.
+        rig.droplet.press()
+        #expect(rig.droplet.layout.expanded)
+    }
+
+    /// Review of #40, finding 3: on the right edge the bead, and an open quick capture notice, overlap Glance's sheet, so Glance must be the window on top.
+    @Test func glanceSitsAboveADropletThatOverlapsItsSheet() throws {
+        let display = ScreenGeometry(frame: NSRect(x: 0, y: 0, width: 1512, height: 982), visibleFrame: NSRect(x: 0, y: 70, width: 1512, height: 874), safeTop: 38)
+        let glanceFrame = GlanceController.frame(on: display)
+        let sheet = NSRect(x: glanceFrame.maxX - GlanceView.edgeInset - GlanceView.width, y: glanceFrame.minY + GlanceView.shadowMargin,
+                           width: GlanceView.width, height: glanceFrame.height - GlanceView.shadowMargin)
+        let center = screen.restingCenter(position: 0.5, edge: .right)
+        let panel = TodayDropletLayout.panelFrame(edge: .right, center: center, screen: display.frame)
+        // The bead reaches 22.5 pt in from the right edge; the sheet starts 10 pt in.
+        let bead = NSRect(x: display.frame.maxX - DropletOutline.collapsed.reach, y: panel.midY - DropletOutline.radius, width: DropletOutline.collapsed.reach, height: 2 * DropletOutline.radius)
+        #expect(bead.intersects(sheet))
+        // An open notice, 300 pt wide, covers most of the sheet.
+        let notice = NSRect(x: display.frame.maxX - TodayDropletLayout.contentWidth, y: panel.midY - 80, width: TodayDropletLayout.contentWidth, height: 160)
+        #expect(notice.intersection(sheet).width > 250)
+        // So Glance is above both indicators, and the click in the overlap reaches the sheet.
+        #expect(GlanceController.level.rawValue > TodayDropletController.level.rawValue)
+        #expect(GlanceController.level.rawValue > TodayNotchController.level.rawValue)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-glance-level-\(UUID().uuidString)")
+        let model = AppModel(databaseURL: directory.appendingPathComponent("db.sqlite"), suggestionsConfiguration: { _ in
+            ProposalEngine.Configuration(binaryOverride: URL(fileURLWithPath: "/nonexistent/claude"), workingDirectory: directory.appendingPathComponent("agent"))
+        })
+        let glance = GlanceController(model: model, presents: false)
+        glance.open(on: display)
+        defer { glance.close() }
+        #expect(glance.panelLevel == GlanceController.level)
+    }
 }
