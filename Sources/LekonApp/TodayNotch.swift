@@ -377,7 +377,7 @@ final class TodayNotchController {
     private func releaseHover() {
         guard holdsHover else { return }
         holdsHover = false
-        capture.hover(false)
+        capture.hover(false, by: self)
     }
 
     /// The Done button: the notice folds now, and so does the list when it was open under a recalled result.
@@ -541,7 +541,7 @@ final class TodayNotchController {
     func pointerMoved(inside: Bool, onSun: Bool = false) {
         pointerInside = inside
         if layout.sunHovered != onSun { layout.sunHovered = onSun }
-        if reportsCapture { capture.hover(inside); holdsHover = inside }
+        if reportsCapture { capture.hover(inside, by: self); holdsHover = inside }
         if holdUntilExit { if inside { return } else { holdUntilExit = false } }
         // Glance shows today's list already, so hovering doesn't expand the notch while it's open. An open quick capture notice holds the notch the same way;
         // a folded one lets the list open as usual, with a result that can still be undone above it.

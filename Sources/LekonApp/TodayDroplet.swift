@@ -381,7 +381,7 @@ final class TodayDropletController {
     private func releaseHover() {
         guard holdsHover else { return }
         holdsHover = false
-        capture.hover(false)
+        capture.hover(false, by: self)
     }
 
     /// The Done button: the notice folds now, and so does the list when it was open under a recalled result.
@@ -508,7 +508,7 @@ final class TodayDropletController {
     /// An open notice waits while the pointer is on it, as in the notch, and the list does not open over it.
     func pointerMoved(inside: Bool) {
         pointerInside = inside
-        if reportsCapture { capture.hover(inside); holdsHover = inside }
+        if reportsCapture { capture.hover(inside, by: self); holdsHover = inside }
         if holdUntilExit { if inside { pending?.cancel(); pending = nil; return } else { holdUntilExit = false } }
         if reportsCapture, capture.isOpen { pending?.cancel(); pending = nil; return }
         let showingList = layout.expanded && layout.notice == nil
@@ -595,9 +595,12 @@ final class TodayIndicators {
     /// Quick capture reports in the chosen indicator, even while "Show Today Chip" hides it: the notch or the droplet.
     /// The floating chip has no room for it, so with the chip nothing comes up.
     static func route(_ style: TodayIndicatorStyle, notch: TodayNotchController, droplet: TodayDropletController) {
-        notch.reportsCapture = style == .notch
-        // The droplet keeps the working line in its bead; the notch opens on it for a few seconds. Set first, so the droplet never opens on it.
+        // The departing indicator lets go first, so it never takes back what the incoming one has just taken, such as the pointer's hold.
+        if style != .notch { notch.reportsCapture = false }
+        if style != .droplet { droplet.reportsCapture = false }
+        // The droplet keeps the working line in its bead; the notch opens on it for a few seconds. Set before the droplet reports, so it never opens on it.
         droplet.capture.opensWorkingLine = style != .droplet
+        notch.reportsCapture = style == .notch
         droplet.reportsCapture = style == .droplet
     }
 }

@@ -666,3 +666,50 @@ extension QuickCaptureDropletTests {
         #expect(!rig.droplet.layout.expanded, "A ten-minute-old result should no longer open automatically")
     }
 }
+
+@MainActor
+extension QuickCaptureDropletTests {
+    // Review finding: switching from Droplet to Notch with the pointer resting where both reach, the incoming notch took the pointer's hold
+    // and the departing droplet then cleared it, so the result folded under the pointer. Steps as the re-review probe ran them.
+    @Test func theIncomingNotchKeepsThePointersHoldWhenTheDropletLetsGo() async throws {
+        let rig = rig(.droplet)
+        rig.capture.text = "overlapping result"
+        rig.capture.submit(plain: false)
+        await rig.capture.settle()
+        rig.droplet.pointerMoved(inside: true)
+        #expect(rig.timers.waiting.isEmpty)
+        // The notch reports first and samples the pointer as a real show() does; only then does the droplet let go.
+        rig.notch.reportsCapture = true
+        rig.notch.pointerMoved(inside: true)
+        rig.capture.opensWorkingLine = true
+        rig.droplet.reportsCapture = false
+        rig.notch.setVisible(true)
+        rig.droplet.setVisible(false)
+        #expect(rig.timers.waiting.isEmpty, "the pointer is still on the incoming notch")
+        #expect(rig.capture.isOpen)
+        rig.notch.pointerMoved(inside: false)
+        #expect(rig.timers.waiting == [open], "it folds once the pointer leaves the notch")
+    }
+
+    // The same stationary pointer, in both directions, through route().
+    @Test func aStationaryPointerKeepsItsHoldThroughASwitchEitherWay() async throws {
+        for (from, to) in [(TodayIndicatorStyle.droplet, TodayIndicatorStyle.notch), (.notch, .droplet)] {
+            let rig = rig(from)
+            rig.capture.text = "overlapping result"
+            rig.capture.submit(plain: false)
+            if from == .notch { rig.timers.fire(open) }
+            await rig.capture.settle()
+            let outgoing: (Bool) -> Void = from == .droplet ? { rig.droplet.pointerMoved(inside: $0) } : { rig.notch.pointerMoved(inside: $0, onSun: false) }
+            let incoming: (Bool) -> Void = to == .droplet ? { rig.droplet.pointerMoved(inside: $0) } : { rig.notch.pointerMoved(inside: $0, onSun: false) }
+            outgoing(true)
+            TodayIndicators.route(to, notch: rig.notch, droplet: rig.droplet)
+            incoming(true)
+            rig.notch.setVisible(to == .notch)
+            rig.droplet.setVisible(to == .droplet)
+            #expect(rig.timers.waiting.isEmpty, "\(from) to \(to): the pointer still holds the result")
+            #expect(rig.capture.isOpen)
+            incoming(false)
+            #expect(rig.timers.waiting == [open], "\(from) to \(to): it folds once the pointer leaves")
+        }
+    }
+}
