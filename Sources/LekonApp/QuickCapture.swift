@@ -79,7 +79,8 @@ final class QuickCapture: ObservableObject {
     private var cancelTimer: (() -> Void)?
     private var hovering = false
     /// Each indicator with the pointer on it. One leaving, or giving its hold back on a style switch, never clears another's.
-    private var hoverOwners: Set<ObjectIdentifier> = []
+    /// Whether each holder is still alive: an indicator that goes away without letting go no longer holds anything.
+    private var hoverOwners: [ObjectIdentifier: () -> Bool] = [:]
     private let now: @MainActor () -> Date
     /// When the folded result's Undo stops coming back on hover: `recallSeconds` after it first folded, whatever the pointer does.
     private var recallDeadline: Date?
@@ -210,11 +211,16 @@ final class QuickCapture: ObservableObject {
     /// The pointer is on the notch or the droplet, named by `owner`. An open notice waits while any indicator has it and folds a few seconds after the last one lets go; a folded result's recall time runs on regardless.
     func hover(_ inside: Bool, by owner: AnyObject? = nil) {
         let id = owner.map(ObjectIdentifier.init) ?? ObjectIdentifier(QuickCapture.self)
-        if inside { hoverOwners.insert(id) } else { hoverOwners.remove(id) }
+        if inside {
+            hoverOwners[id] = owner.map { owner in { [weak owner] in owner != nil } } ?? { true }
+        } else {
+            hoverOwners[id] = nil
+        }
+        hoverOwners = hoverOwners.filter { $0.value() }
         let held = !hoverOwners.isEmpty
         guard hovering != held else { return }
         hovering = held
-        if inside { if isOpen { stopTimer() } } else { startTimer() }
+        if held { if isOpen { stopTimer() } } else { startTimer() }
     }
 
     /// The Done button, and the timer: the notch folds away now. A plan waiting for Run never folds; it needs Run or Cancel.

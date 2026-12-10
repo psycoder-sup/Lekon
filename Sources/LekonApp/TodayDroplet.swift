@@ -473,6 +473,8 @@ final class TodayDropletController {
         case .right: CGPoint(x: frame.maxX - size.width, y: frame.maxY - center - size.height / 2)
         }
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        // The panel moved under a pointer that may not: read where the pointer is now, so a hold from the old place does not stay.
+        if !mouseMonitors.isEmpty { mouseMoved() }
     }
 
     /// A click on the closed bead opens it at once; on the open panel the list's buttons take it.
