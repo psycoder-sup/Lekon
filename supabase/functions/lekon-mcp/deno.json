@@ -1,0 +1,10 @@
+{
+  "imports": {
+    "mcp/server": "npm:@modelcontextprotocol/sdk@1.29.0/server/mcp.js",
+    "mcp/server-http": "npm:@modelcontextprotocol/sdk@1.29.0/server/webStandardStreamableHttp.js",
+    "mcp/types": "npm:@modelcontextprotocol/sdk@1.29.0/types.js",
+    "mcp/client": "npm:@modelcontextprotocol/sdk@1.29.0/client/index.js",
+    "mcp/client-http": "npm:@modelcontextprotocol/sdk@1.29.0/client/streamableHttp.js",
+    "zod": "npm:zod@3.25.76"
+  }
+}

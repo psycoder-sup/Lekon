@@ -23,6 +23,7 @@ Supabase stack in Docker; nothing here links or talks to a hosted project.
 | `migrations/…_sync_account_deletion.sql` | Deleting a user records it in the deletion ledger (`private.deleted_accounts`: id and time only) and, best effort, deletes its entries in Supabase Auth's audit log (email, IP address) |
 | `migrations/…_sync_auth_history_retention.sql` | The daily job that keeps the audit log 30 days and the ledger a year |
 | `functions/delete-account/` | Settings → Delete Account: checks the caller's token with Supabase Auth, requires a password sign-in in the last five minutes, deletes the user with the service role (the cascade removes every row). `handler.test.ts` is its unit test |
+| `functions/lekon-mcp/` | [Local Streamable HTTP MCP](functions/lekon-mcp/README.md) for synced task listing and Inbox capture |
 | `restore/after-restore.sql` | What a dump does not carry, put back after a restore (the new-account and deletion triggers on `auth.users`, both daily purges, the publication setting, `extra_float_digits`) |
 | `config.toml` | Local stack settings. Ports are moved to `544xx` so they do not clash with other local tools; the hook is enabled |
 | `tests/database/*.test.sql` | pgTAP: isolation, entitlements, limits, stops and purge, the shared vectors, the protocol, numbers, deletion (every table with a `user_id`), the Realtime publication |
