@@ -48,7 +48,7 @@ system loses trust. Lekon's bet is that this step belongs in a conversation.
 
 | Deferred | Why |
 | --- | --- |
-| Remote MCP over HTTPS + OAuth | Requires a hosted server that runs the tools. This is what unlocks ChatGPT and Grok. |
+| Remote MCP over HTTPS + OAuth | A [Claude connector](../remote-mcp/README.md) for synced list and Inbox capture is proposed in decision 0014. The full tool contract and other remote clients are outside that scope. |
 | iOS app on shared data | Waits for sync (below). A local-only iPhone app is being built ahead of it under [DECISIONS.md](DECISIONS.md) 0013. |
 | A `lekon` CLI | The MCP server already covers the Claude Code story. |
 | Recurrence | Real, but not needed to test the thesis. Design before building. |

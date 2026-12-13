@@ -1,0 +1,26 @@
+{
+  "name": "lekon-remote-mcp",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.14.0 || ^24.0.0"
+  },
+  "scripts": {
+    "connector": "node --experimental-strip-types remote-mcp/server.ts",
+    "connector:check": "tsc -p remote-mcp/tsconfig.json",
+    "connector:test": "node --experimental-strip-types remote-mcp/oauth_check.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "oidc-provider": "9.16.1",
+    "pg": "8.22.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "@types/oidc-provider": "9.16.1",
+    "@types/pg": "8.15.5",
+    "playwright-core": "1.66.0",
+    "typescript": "5.9.3"
+  }
+}
