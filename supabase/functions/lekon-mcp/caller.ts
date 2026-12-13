@@ -3,14 +3,31 @@ export const uuid =
 
 export type Project = { url?: string; key?: string };
 
+export type Task = { id: string; title: string; status: string };
+
 export type Caller = {
   id: string;
-  data: (path: string, body?: unknown) => Promise<Response>;
+  list: (limit: number, cursor?: string) => Promise<Task[]>;
+  task: (id: string) => Promise<Task | undefined>;
+  pushCapture: (
+    id: string,
+    title: string,
+    millis: number,
+    ref: string,
+  ) => Promise<{
+    accepted?: number;
+    error?: { code?: string };
+  }>;
 };
 
 export class Refusal extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string) {
     super(code);
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -25,7 +42,7 @@ function claims(token: string): Record<string, unknown> {
   }
 }
 
-export async function authenticate(
+export async function authenticateLocal(
   request: Request,
   { url, key }: Project,
 ): Promise<Caller> {
@@ -65,15 +82,73 @@ export async function authenticate(
     throw new Refusal(403, "account_disabled");
   }
 
+  const id: string = user.id;
+  const data = (path: string, body?: unknown) =>
+    fetch(`${url}/rest/v1/${path}`, {
+      headers: { ...headers, "content-type": "application/json" },
+      method: body === undefined ? "GET" : "POST",
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+      redirect: "error",
+    });
+  async function tasks(query: Record<string, string>): Promise<Task[]> {
+    const response = await data(`tasks?${new URLSearchParams({
+      user_id: `eq.${id}`,
+      deleted: "eq.false",
+      select: "id,title,status",
+      ...query,
+    })}`);
+    if (!response.ok) throw new Error("task_read_failed");
+    return await response.json();
+  }
   return {
-    id: user.id,
-    data: (path, body) =>
-      fetch(`${url}/rest/v1/${path}`, {
-        headers: { ...headers, "content-type": "application/json" },
-        method: body === undefined ? "GET" : "POST",
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal,
-        redirect: "error",
+    id,
+    list: (limit, cursor) =>
+      tasks({
+        order: "id.asc",
+        limit: String(limit),
+        ...(cursor ? { id: `gt.${cursor}` } : {}),
       }),
+    task: async (id) => (await tasks({ id: `eq.${id}`, limit: "1" }))[0],
+    pushCapture: async (id, title, millis) => {
+      const clock = `${
+        String(millis).padStart(13, "0")
+      }-0000-b8011252-4f40-4961-8bc5-4f30db2d2510`;
+      const stamp = millis / 1000;
+      const response = await data("rpc/sync_push", [{
+        table: "tasks",
+        id,
+        fields: {
+          title,
+          notes: null,
+          status: "inbox",
+          project_id: null,
+          estimate_minutes: null,
+          waiting_on: null,
+          waiting_since: null,
+          due_day: null,
+          due_at: null,
+          due_timezone: null,
+          completed_at: null,
+          dropped_at: null,
+          merged_into: null,
+          created_at: stamp,
+          updated_at: stamp,
+          source: "mcp:http",
+        },
+        clocks: {
+          title: clock,
+          notes: clock,
+          state: clock,
+          project: clock,
+          estimate: clock,
+          meta: clock,
+        },
+      }]);
+      const push = await response.json();
+      return response.ok
+        ? push
+        : { error: { code: push?.error?.code ?? "service_unavailable" } };
+    },
   };
 }

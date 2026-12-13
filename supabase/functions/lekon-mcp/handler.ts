@@ -1,7 +1,7 @@
-import { McpServer } from "mcp/server";
-import { WebStandardStreamableHTTPServerTransport } from "mcp/server-http";
-import { SUPPORTED_PROTOCOL_VERSIONS } from "mcp/types";
-import { authenticate, type Project, Refusal } from "./caller.ts";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
+import { type Caller, Refusal } from "./caller.ts";
 import { tools } from "./tools.ts";
 
 const maxBody = 16_384;
@@ -48,12 +48,13 @@ function accepts(header: string, type: string): boolean {
 
 export async function handle(
   request: Request,
-  project: Project,
+  authenticate: (request: Request) => Promise<Caller>,
+  challenge = "Bearer",
 ): Promise<Response> {
   // This endpoint serves native clients. Reject every browser Origin, including "null".
   if (request.headers.has("origin")) return refuse(403, "origin_not_allowed");
   try {
-    const caller = await authenticate(request, project);
+    const caller = await authenticate(request);
     if (request.method !== "POST") {
       return refuse(405, "method_not_allowed", { allow: "POST" });
     }
@@ -112,10 +113,20 @@ export async function handle(
     }
   } catch (error) {
     if (error instanceof Refusal) {
-      const headers = error.status === 401
-        ? { "www-authenticate": "Bearer" }
-        : undefined;
-      return refuse(error.status, error.code, headers);
+      if (error.status === 401) {
+        const invalid = challenge !== "Bearer" &&
+          request.headers.has("authorization");
+        return refuse(401, error.code, {
+          "www-authenticate": challenge +
+            (invalid ? ', error="invalid_token"' : ""),
+        });
+      }
+      if (error.code === "insufficient_scope") {
+        return refuse(error.status, error.code, {
+          "www-authenticate": challenge + ', error="insufficient_scope"',
+        });
+      }
+      return refuse(error.status, error.code);
     }
     return refuse(503, "service_unavailable");
   }

@@ -1,7 +1,7 @@
 // Run against a disposable local stack with the lekon-mcp Edge Function served.
-import { Client } from "mcp/client";
-import { StreamableHTTPClientTransport } from "mcp/client-http";
-import type { CallToolResult } from "mcp/types";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 const api = new URL(Deno.env.get("LEKON_API_URL")!);
 const key = Deno.env.get("LEKON_ANON_KEY")!;
@@ -10,7 +10,7 @@ const db = Deno.env.get("LEKON_DB_CONTAINER")!;
 if (
   api.protocol !== "http:" ||
   !["127.0.0.1", "localhost"].includes(api.hostname) ||
-  api.username || api.password || !key || !/^supabase_db_[\w-]+$/.test(db)
+  api.username || api.password || !key || !/^supabase_db_[\w.-]+$/.test(db)
 ) {
   throw new Error("MCP checks require a disposable local Supabase stack");
 }

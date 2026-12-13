@@ -528,3 +528,27 @@ while the sync design is settled, and keeping every read and write behind
 **Consequence.** Until sync lands, the phone and the Mac are two separate
 Lekons. The app is not distributed yet: no App ID, profile or TestFlight build
 exists. The MVP table's "iOS app" row now points here.
+
+---
+
+## 0014 — Delegate list and capture to a Claude remote connector
+
+**Status:** Proposed for the hosted connector. This narrows the remote MCP
+deferral in 0007 and extends the sync hub in 0012.
+
+The connector is an optional HTTPS service for users with an existing Lekon
+account. Its only operations are listing synced task IDs, titles and statuses,
+and capturing titles to the Inbox. The user signs in to Lekon and consents to
+sharing these operations with Claude. The existing local SQLite and stdio
+paths and the no-tools rules for the in-app agent still apply.
+
+Lekon verifies identity through Supabase Auth. A separate authorization
+server registers one trusted confidential Claude client, requires an exact
+callback and Authorization Code with S256 PKCE, and issues opaque tokens
+for the one MCP resource. The hosted MCP exchanges no bearer with Supabase.
+Its database login uses a private set of functions for the verified account.
+Capture goes through the same RLS, entitlements, and sync-push rules as the
+native app.
+
+See the [remote connector setup](../remote-mcp/README.md) for the boundaries,
+test coverage and owner-side setup.

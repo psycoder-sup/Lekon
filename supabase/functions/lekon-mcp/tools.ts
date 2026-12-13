@@ -1,15 +1,11 @@
-import type { McpServer } from "mcp/server";
-import type { CallToolResult } from "mcp/types";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { type Caller, uuid } from "./caller.ts";
 
-const taskFields = "id,title,status";
 const captureRef =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const dayMs = 86_400_000;
-const clockDevice = "b8011252-4f40-4961-8bc5-4f30db2d2510";
-
-type Task = { id: string; title: string; status: string };
 
 function result(value: Record<string, unknown>): CallToolResult {
   return {
@@ -20,19 +16,6 @@ function result(value: Record<string, unknown>): CallToolResult {
 
 function failure(code: string): CallToolResult {
   return { ...result({ error: { code } }), isError: true };
-}
-
-async function tasks(
-  caller: Caller,
-  query: Record<string, string>,
-): Promise<Task[]> {
-  const response = await caller.data(`tasks?${new URLSearchParams({
-    user_id: `eq.${caller.id}`,
-    deleted: "eq.false",
-    ...query,
-  })}`);
-  if (!response.ok) throw new Error("task_read_failed");
-  return await response.json();
 }
 
 async function captureId(account: string, reference: string): Promise<string> {
@@ -95,12 +78,7 @@ export const tools: RegisterTool[] = [
       annotations: { readOnlyHint: true },
     }, ({ limit, cursor }: z.output<typeof listInput>) =>
       safely(async () => {
-        const rows = await tasks(caller, {
-          select: taskFields,
-          order: "id.asc",
-          limit: String(limit + 1),
-          ...(cursor ? { id: `gt.${cursor}` } : {}),
-        });
+        const rows = await caller.list(limit + 1, cursor);
         const page = rows.slice(0, limit);
         return result({
           tasks: page,
@@ -125,53 +103,17 @@ export const tools: RegisterTool[] = [
         }
 
         const id = await captureId(caller.id, client_ref);
-        const clock = `${String(millis).padStart(13, "0")}-0000-${clockDevice}`;
-        const stamp = millis / 1000;
         // An identical clock never replaces a stored field group. The retry
         // window closes well before the sync job can purge this task's tombstone.
-        const response = await caller.data("rpc/sync_push", [{
-          table: "tasks",
-          id,
-          fields: {
-            title,
-            notes: null,
-            status: "inbox",
-            project_id: null,
-            estimate_minutes: null,
-            waiting_on: null,
-            waiting_since: null,
-            due_day: null,
-            due_at: null,
-            due_timezone: null,
-            completed_at: null,
-            dropped_at: null,
-            merged_into: null,
-            created_at: stamp,
-            updated_at: stamp,
-            source: "mcp:http",
-          },
-          clocks: {
-            title: clock,
-            notes: clock,
-            state: clock,
-            project: clock,
-            estimate: clock,
-            meta: clock,
-          },
-        }]);
-        const push = await response.json();
-        if (!response.ok) {
-          const code = push?.error?.code;
+        const push = await caller.pushCapture(id, title, millis, client_ref);
+        if (push.error) {
+          const code = push.error.code ?? "";
           return failure(pushErrors.has(code) ? code : "service_unavailable");
         }
         if (push?.accepted !== 0 && push?.accepted !== 1) {
           return failure("service_unavailable");
         }
-        const [task] = await tasks(caller, {
-          select: taskFields,
-          id: `eq.${id}`,
-          limit: "1",
-        });
+        const task = await caller.task(id);
         if (!task || task.title !== title) {
           return failure("capture_conflict");
         }

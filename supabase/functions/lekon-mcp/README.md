@@ -17,10 +17,12 @@ reference for a distinct capture. The server handles requests up to 16 KiB.
 ## Connect a local client
 
 Use a disposable Supabase stack. Start it with `supabase start`, then run
-`supabase functions serve lekon-mcp` from the same Supabase working directory
-if the stack is serving a different checkout. The default URL above uses the
-ports in this repository's config. If you changed the local ports, use the API
-URL reported by `supabase status`.
+`supabase functions serve lekon-mcp --env-file <local-env-file>` in that
+working directory with `LEKON_LOCAL_MCP=1` in the file. The function also
+requires the local CLI gateway hostname in `SUPABASE_URL`. The default URL
+above uses the ports in this repository's config. If you changed them, use the
+API URL reported by `supabase status`. For Claude's hosted OAuth connector,
+see the [remote connector setup](../../../remote-mcp/README.md).
 
 Use a local Supabase account with a confirmed email and password. The
 following example uses Deno 2 and the MCP TypeScript SDK 1.29.0. Supply the
