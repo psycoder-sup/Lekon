@@ -81,6 +81,7 @@ public actor ProposalEngine {
     public private(set) var availability: AgentAvailability = .notInstalled
     public private(set) var maxWorkers: Int
     private var launch: AgentLaunch?
+    private var claudeLogin: ClaudeCodeLogin?
     private var queue: [String] = []
     private var enqueuedAt: [String: Date] = [:]
     private var inFlight: [String: WorkerID] = [:]
@@ -111,7 +112,7 @@ public actor ProposalEngine {
     private static func clamp(_ value: Int, _ pool: AgentManifest.Pool) -> Int { min(max(value, pool.minWorkers), pool.maxWorkers) }
 
     @discardableResult
-    public func start() async -> AgentAvailability {
+    public func start(checkClaudeSignIn: Bool = false) async -> AgentAvailability {
         lifecycle += 1
         let generation = lifecycle
         let environment = AgentEnvironment.withoutSecrets(configuration.environment)
@@ -123,21 +124,49 @@ public actor ProposalEngine {
         owned.untrack(lookup: generation)
         guard generation == lifecycle else { return availability }
         launch = nil
+        claudeLogin = nil
         startupFailures = 0
         spawnHeldUntil = nil
-        if case .ready(let url, _) = found, let backend = configuration.manifest.backend(configuration.kind) {
+        if case .ready(let url, let version) = found, let backend = configuration.manifest.backend(configuration.kind) {
             do {
                 let manager = FileManager.default
                 try manager.createDirectory(at: configuration.workingDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configuration.workingDirectory.path)
                 let line = try backend.launch(workingDirectory: configuration.workingDirectory, systemPrompt: configuration.manifest.systemPrompt, model: configuration.model, environment: environment)
                 launch = AgentLaunch(executable: url, arguments: line.arguments, workingDirectory: configuration.workingDirectory, environment: line.environment, signedOutPatterns: backend.signedOutPatterns, wire: backend.wire)
+                if checkClaudeSignIn, configuration.kind == .claudeCode {
+                    let login = ClaudeCodeLogin(executable: url, workingDirectory: configuration.workingDirectory, environment: line.environment, version: version)
+                    claudeLogin = login
+                    return await checkClaudeLogin(login)
+                }
             } catch {
                 let failure = AgentAvailability.failed("Lekon could not prepare the agent folder: \(error.localizedDescription)")
                 setAvailability(failure)
                 return failure
             }
         }
+        setAvailability(found)
+        pump()
+        return found
+    }
+
+    public var claudeCodeLogin: ClaudeCodeLogin? {
+        availability == .notSignedIn ? claudeLogin : nil
+    }
+
+    /// Recheck the executable and profile we handed to Terminal, even if PATH has since changed.
+    public func recheckClaudeCodeLogin() async -> AgentAvailability {
+        guard let login = claudeCodeLogin else { return availability }
+        return await checkClaudeLogin(login)
+    }
+
+    private func checkClaudeLogin(_ login: ClaudeCodeLogin) async -> AgentAvailability {
+        let generation = lifecycle
+        let check = Task { await login.availability() }
+        owned.track(lookup: check, generation: generation)
+        let found = await withTaskCancellationHandler { await check.value } onCancel: { check.cancel() }
+        owned.untrack(lookup: generation)
+        guard generation == lifecycle else { return availability }
         setAvailability(found)
         pump()
         return found
@@ -155,6 +184,7 @@ public actor ProposalEngine {
         barIdleTimer?.cancel()
         barGeneration += 1
         launch = nil
+        claudeLogin = nil
         pausedUntil = nil
         spawnHeldUntil = nil
         queue.removeAll()

@@ -9,11 +9,14 @@ final class SuggestionsRuntime: ObservableObject {
     @Published private(set) var availability: AgentAvailability? { didSet { if let availability, availability != oldValue { LekonLog.app.notice("suggestions: \(String(describing: availability), privacy: .public)") } } }
     @Published private(set) var test: SuggestionsTestState = .idle
     @Published private(set) var isRunning = false
+    @Published private(set) var isSigningIn = false
+    @Published private(set) var signInMessage: String?
     /// False until the first `apply` has decided between Off and an engine, so a caller at launch can tell "starting" from "off".
     @Published private(set) var settled = false
 
     private let openStore: () throws -> LekonStore
     private let configure: (SuggestionsPreferences) -> ProposalEngine.Configuration
+    private let launchSignIn: (ClaudeCodeLogin) async throws -> Int32
     private var engine: ProposalEngine?
     private var activity: NSObjectProtocol?
     var didStart: (@MainActor () -> Void)?
@@ -24,9 +27,10 @@ final class SuggestionsRuntime: ObservableObject {
     private var generation = 0
     private var preferences = SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: SuggestionsPreferences.defaultWorkers)
 
-    init(store: @escaping () throws -> LekonStore, configuration: @escaping (SuggestionsPreferences) -> ProposalEngine.Configuration = SuggestionsRuntime.defaultConfiguration) {
+    init(store: @escaping () throws -> LekonStore, configuration: @escaping (SuggestionsPreferences) -> ProposalEngine.Configuration = SuggestionsRuntime.defaultConfiguration, launchSignIn: @escaping (ClaudeCodeLogin) async throws -> Int32 = ClaudeCodeTerminal.signIn) {
         openStore = store
         configure = configuration
+        self.launchSignIn = launchSignIn
     }
 
     nonisolated static func defaultConfiguration(_ preferences: SuggestionsPreferences) -> ProposalEngine.Configuration {
@@ -51,6 +55,7 @@ final class SuggestionsRuntime: ObservableObject {
         events = nil
         availability = nil
         test = .idle
+        signInMessage = nil
         isRunning = false
         endActivity()
         didStop?()
@@ -81,7 +86,7 @@ final class SuggestionsRuntime: ObservableObject {
             }
         }
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Suggestions watch the inbox")
-        let found = await next.start()
+        let found = await next.start(checkClaudeSignIn: true)
         received(found, from: next)
         if engine === next { didStart?() }
     }
@@ -122,6 +127,45 @@ final class SuggestionsRuntime: ObservableObject {
 
     var agentName: String { preferences.choice.kind?.productName ?? "The agent" }
 
+    func signInToClaudeCode() async {
+        guard preferences.choice == .claudeCode, availability == .notSignedIn,
+              !isSigningIn, !isRunning, let engine else { return }
+        isSigningIn = true
+        signInMessage = nil
+        test = .idle
+        defer { isSigningIn = false }
+        guard let login = await engine.claudeCodeLogin, self.engine === engine else { return }
+        guard FileManager.default.isExecutableFile(atPath: login.executable.path) else {
+            received(await engine.recheckClaudeCodeLogin(), from: engine)
+            return
+        }
+        do {
+            let status = try await launchSignIn(login)
+            guard self.engine === engine else { return }
+            switch status {
+            case 0:
+                let found = await engine.recheckClaudeCodeLogin()
+                guard self.engine === engine else { return }
+                received(found, from: engine)
+                if found == .notSignedIn {
+                    signInMessage = "Claude Code is still signed out. Try signing in again or press Test to recheck."
+                }
+            case 129, 130, 143:
+                signInMessage = "Sign-in canceled."
+            default:
+                signInMessage = "Claude Code sign-in did not complete. See Terminal for details."
+            }
+        } catch {
+            guard self.engine === engine else { return }
+            switch error {
+            case is CancellationError, ClaudeCodeTerminal.LaunchError.interrupted:
+                signInMessage = "Sign-in canceled."
+            default:
+                signInMessage = "Could not start Claude Code sign-in in Terminal."
+            }
+        }
+    }
+
     /// Today's picks from the running engine. Off counts as not installed; the morning window says so.
     func suggestToday() async throws -> [MorningPick] {
         guard let engine else { throw ProposalEngine.SuggestError.unavailable(.notInstalled) }
@@ -136,12 +180,13 @@ final class SuggestionsRuntime: ObservableObject {
 
     /// A not-ready engine is probed again first, so signing in, updating, or installing is picked up without toggling Off and On.
     func runTest() async {
-        guard !isRunning, preferences.choice.kind != nil else { return }
+        guard !isRunning, preferences.choice.kind != nil, !(preferences.choice == .claudeCode && isSigningIn) else { return }
         if engine == nil { await apply(preferences) }
         guard let engine else { return }
         isRunning = true
+        signInMessage = nil
         test = .running
-        if case .ready = await engine.availability {} else { received(await engine.start(), from: engine) }
+        if case .ready = await engine.availability {} else { received(await engine.start(checkClaudeSignIn: true), from: engine) }
         let clock = ContinuousClock()
         let started = clock.now
         let outcome: SuggestionsTestState

@@ -151,10 +151,9 @@ private func defaults() -> UserDefaults {
         #expect(shown.headline == "Not installed" && shown.offersChoose)
     }
 
-    @Test func notSignedInTellsTheUserToSignInThroughTerminalWithoutALogin() {
+    @Test func notSignedInExplainsWhereToFinishAndHowToRecheck() {
         let shown = display(.notSignedIn)
-        #expect(shown.detail == "Run claude in Terminal and sign in, then press Test.")
-        #expect(!(shown.detail ?? "").lowercased().contains("log in"))
+        #expect(shown.detail == "Finish sign-in in Terminal or your browser. Use Test to check again.")
     }
 
     @Test func unsupportedVersionNamesBothVersions() {
@@ -180,14 +179,22 @@ private func defaults() -> UserDefaults {
         let limited = SuggestionsTestState.failure(.rateLimited(until: Date()), choice: .claudeCode, minimumVersion: "2.1.321")
         if case .failed(let text) = limited { #expect(text.contains("limit")) } else { Issue.record("expected failed") }
         #expect(SuggestionsTestState.failure(.superseded, choice: .claudeCode, minimumVersion: "2.1.321") == .idle)
-        #expect(SuggestionsTestState.failure(.unavailable(.notSignedIn), choice: .claudeCode, minimumVersion: "2.1.321") == .failed("Run claude in Terminal and sign in, then press Test."))
+        #expect(SuggestionsTestState.failure(.unavailable(.notSignedIn), choice: .claudeCode, minimumVersion: "2.1.321") == .failed("Sign in to Claude Code, then press Test."))
         #expect(SuggestionsTestState.failure(.unavailable(.notSignedIn), choice: .codex, minimumVersion: "0.172.0") == .failed("Run codex in Terminal and sign in, then press Test."))
     }
 }
 
 private let fakeAgent = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/fake-agent")
 
-private struct SpawnLine: Decodable { var event: String; var pid: Int32; var arguments: [String]? }
+private struct SpawnLine: Decodable {
+    var event: String
+    var pid: Int32
+    var arguments: [String]?
+    var executable: String?
+    var home: String?
+    var cwd: String?
+    var environment: [String]?
+}
 
 @MainActor
 private struct Rig {
@@ -196,7 +203,7 @@ private struct Rig {
     let store: LekonStore
     let log: URL
 
-    init(scenario: String = "ok", binary: URL = fakeAgent, extraEnvironment: [String: String] = [:]) throws {
+    init(scenario: String = "ok", binary: URL = fakeAgent, extraEnvironment: [String: String] = [:], launchSignIn: @escaping (ClaudeCodeLogin) async throws -> Int32 = ClaudeCodeTerminal.signIn) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = try LekonStore.open(databaseURL: directory.appendingPathComponent("db.sqlite"), origin: "tests")
         let log = directory.appendingPathComponent("fake-agent.log")
@@ -205,18 +212,20 @@ private struct Rig {
         self.log = log
         runtime = SuggestionsRuntime(store: { store }, configuration: { preferences in
             var configuration = SuggestionsRuntime.defaultConfiguration(preferences)
-            configuration.binaryOverride = binary
+            configuration.binaryOverride = preferences.pathOverride ?? binary
             configuration.workingDirectory = directory.appendingPathComponent("agent")
             configuration.environment.merge(["FAKE_AGENT_SCENARIO": scenario, "FAKE_AGENT_LOG": log.path, "FAKE_AGENT_STATE": directory.appendingPathComponent("marker").path]) { $1 }
             configuration.environment.merge(extraEnvironment) { $1 }
             return configuration
-        })
+        }, launchSignIn: launchSignIn)
     }
 
-    private func spawns() -> [SpawnLine] {
+    func lines() -> [SpawnLine] {
         guard let text = try? String(contentsOf: log, encoding: .utf8) else { return [] }
-        return text.split(separator: "\n").compactMap { try? JSONDecoder().decode(SpawnLine.self, from: Data($0.utf8)) }.filter { $0.event == "spawn" }
+        return text.split(separator: "\n").compactMap { try? JSONDecoder().decode(SpawnLine.self, from: Data($0.utf8)) }
     }
+
+    private func spawns() -> [SpawnLine] { lines().filter { $0.event == "spawn" } }
 
     func alivePids() -> Set<Int32> { Set(spawns().map(\.pid).filter { kill($0, 0) == 0 }) }
 
@@ -271,6 +280,8 @@ private func on(_ workers: Int = 3) -> SuggestionsPreferences { SuggestionsPrefe
         await rig.runtime.apply(.load(from: settings))
         #expect(await eventually(.seconds(3)) { rig.spawnedModels() == ["gpt-6.2-sol"] })
         #expect(rig.spawnedArguments().first?.first == "exec")
+        await rig.runtime.signInToClaudeCode()
+        #expect(rig.lines().allSatisfy { $0.event != "status" && $0.event != "login" })
         await rig.runtime.apply(SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: 3))
     }
 
@@ -304,9 +315,104 @@ private func on(_ workers: Int = 3) -> SuggestionsPreferences { SuggestionsPrefe
         let rig = try Rig(scenario: "not_signed_in")
         await rig.runtime.apply(on())
         await rig.runtime.runTest()
-        #expect(rig.runtime.test == .failed("Run claude in Terminal and sign in, then press Test."))
+        #expect(rig.runtime.test == .failed("Sign in to Claude Code, then press Test."))
         #expect(await eventually(.seconds(2)) { rig.runtime.availability == .notSignedIn })
         await rig.runtime.apply(SuggestionsPreferences(choice: .off, pathOverride: nil, maxWorkers: 3))
+    }
+
+    @Test func signInUsesTheSelectedBinaryAndProfileAndRechecksWithoutTest() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lekon-login-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let selected = directory.appendingPathComponent("claude's CLI $(touch stray);&=x")
+        let home = directory.appendingPathComponent("test user's home")
+        try FileManager.default.copyItem(at: fakeAgent, to: selected)
+        let rig = try Rig(extraEnvironment: [
+            "HOME": home.path,
+            "FAKE_AGENT_AUTH_STATE": directory.appendingPathComponent("authenticated").path
+        ], launchSignIn: runSignInScript)
+        var preferences = on()
+        preferences.pathOverride = selected
+        preferences.model = "sonnet"
+        await rig.runtime.apply(preferences)
+        #expect(rig.runtime.availability == .notSignedIn)
+        #expect(rig.lines().map(\.event) == ["status"])
+
+        let signIn = Task { await rig.runtime.signInToClaudeCode() }
+        #expect(await eventually(.seconds(2)) { rig.runtime.isSigningIn })
+        await rig.runtime.signInToClaudeCode()
+        await signIn.value
+        #expect(rig.runtime.availability == .ready(selected, version: "2.1.400"))
+        #expect(rig.runtime.test == .idle && rig.runtime.signInMessage == nil)
+        let auth = rig.lines().filter { $0.event == "status" || $0.event == "login" }
+        #expect(auth.map(\.event) == ["status", "login", "status"])
+        for entry in auth {
+            #expect(entry.executable == selected.path)
+            #expect(entry.home == home.path)
+            let cwd = try #require(entry.cwd)
+            #expect(URL(fileURLWithPath: cwd).resolvingSymlinksInPath() == rig.directory.appendingPathComponent("agent").resolvingSymlinksInPath())
+            #expect(entry.environment?.contains("CLAUDE_CONFIG_DIR") == false)
+            #expect(entry.environment?.contains("CLAUDE_CODE_OAUTH_TOKEN") == false)
+        }
+        #expect(!FileManager.default.fileExists(atPath: rig.directory.appendingPathComponent("agent/stray").path))
+        #expect(await eventually(.seconds(3)) { rig.spawnedModels() == ["sonnet"] })
+        await rig.runtime.shutdown()
+    }
+
+    @Test(arguments: [
+        (130, "Sign-in canceled."),
+        (1, "Claude Code sign-in did not complete. See Terminal for details."),
+        (0, "Claude Code is still signed out. Try signing in again or press Test to recheck.")
+    ])
+    func signInCancellationFailureAndUnchangedStatusRemainRetryable(exit: Int, message: String) async throws {
+        let rig = try Rig(scenario: "not_signed_in", extraEnvironment: ["FAKE_AGENT_LOGIN_EXIT": String(exit)], launchSignIn: runSignInScript)
+        await rig.runtime.apply(on())
+        await rig.runtime.signInToClaudeCode()
+        #expect(rig.runtime.availability == .notSignedIn)
+        #expect(rig.runtime.signInMessage == message)
+        #expect(!rig.runtime.isSigningIn)
+        await rig.runtime.shutdown()
+    }
+
+    @Test func terminalLaunchFailureLeavesSignInAvailable() async throws {
+        let rig = try Rig(scenario: "not_signed_in", launchSignIn: { login in
+            try await ClaudeCodeTerminal.signIn(login) { _ in throw ClaudeCodeTerminal.LaunchError.terminalUnavailable }
+        })
+        await rig.runtime.apply(on())
+        await rig.runtime.signInToClaudeCode()
+        #expect(rig.runtime.availability == .notSignedIn)
+        #expect(rig.runtime.signInMessage == "Could not start Claude Code sign-in in Terminal.")
+        #expect(!rig.runtime.isSigningIn)
+        await rig.runtime.shutdown()
+    }
+
+    @Test func removingTheSelectedBinaryBeforeSignInShowsNotInstalled() async throws {
+        let rig = try Rig(scenario: "not_signed_in", launchSignIn: { _ in
+            Issue.record("Terminal should not open for a missing CLI")
+            return 1
+        })
+        let selected = rig.directory.appendingPathComponent("selected-claude")
+        try FileManager.default.copyItem(at: fakeAgent, to: selected)
+        var preferences = on()
+        preferences.pathOverride = selected
+        await rig.runtime.apply(preferences)
+        #expect(rig.runtime.availability == .notSignedIn)
+        try FileManager.default.removeItem(at: selected)
+        await rig.runtime.signInToClaudeCode()
+        #expect(rig.runtime.availability == .notInstalled)
+        await rig.runtime.shutdown()
+    }
+
+    private func runSignInScript(_ login: ClaudeCodeLogin) async throws -> Int32 {
+        try await ClaudeCodeTerminal.signIn(login) { script in
+            // Run the same .command file outside Terminal, with synthetic shell-only values.
+            try await Task.sleep(for: .milliseconds(75))
+            _ = try await AgentBinary.capture(script, [], environment: [
+                "HOME": "/wrong-home",
+                "CLAUDE_CONFIG_DIR": "/wrong-profile",
+                "CLAUDE_CODE_OAUTH_TOKEN": "fake-shell-token"
+            ], timeout: .seconds(3))
+        }
     }
 
     @Test func missingBinaryIsNotInstalledAndStartsNoProcess() async throws {
@@ -343,7 +449,7 @@ private func on(_ workers: Int = 3) -> SuggestionsPreferences { SuggestionsPrefe
         let rig = try Rig(binary: wrapper)
         await rig.runtime.apply(on())
         await rig.runtime.runTest()
-        #expect(rig.runtime.test == .failed("Run claude in Terminal and sign in, then press Test."))
+        #expect(rig.runtime.test == .failed("Sign in to Claude Code, then press Test."))
         try FileManager.default.removeItem(at: flag)
         await rig.runtime.runTest()
         guard case .proposed = rig.runtime.test else { Issue.record("got \(rig.runtime.test)"); return }

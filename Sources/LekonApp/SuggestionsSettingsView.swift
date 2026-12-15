@@ -147,7 +147,8 @@ struct SuggestionsSettingsView: View {
     private var agentSection: some View {
         Section("Agent") {
             LabeledContent("Status") {
-                Text(display.headline).foregroundStyle(color(display.tone)).accessibilityIdentifier("suggestions.status")
+                Text(choice == .claudeCode && runtime.isSigningIn ? "Signing in…" : display.headline)
+                    .foregroundStyle(color(display.tone)).accessibilityIdentifier("suggestions.status")
             }
             if let detail = display.detail {
                 Text(detail).foregroundStyle(.secondary).textSelection(.enabled).accessibilityIdentifier("suggestions.status.detail")
@@ -157,6 +158,14 @@ struct SuggestionsSettingsView: View {
             }
             if let version = display.version {
                 LabeledContent("Version") { Text(version).textSelection(.enabled) }.accessibilityIdentifier("suggestions.version")
+            }
+            if choice == .claudeCode, runtime.availability == .notSignedIn {
+                Button("Sign in to Claude Code") { Task { await runtime.signInToClaudeCode() } }
+                    .disabled(runtime.isSigningIn || runtime.isRunning)
+                    .accessibilityIdentifier("suggestions.signIn")
+            }
+            if choice == .claudeCode, let message = runtime.signInMessage {
+                Text(message).foregroundStyle(.secondary).accessibilityIdentifier("suggestions.signIn.result")
             }
             if display.offersChoose {
                 HStack {
@@ -169,7 +178,7 @@ struct SuggestionsSettingsView: View {
             }
             HStack {
                 Button("Test") { Task { await runtime.runTest() } }
-                    .disabled(runtime.isRunning || runtime.availability == nil)
+                    .disabled(runtime.isRunning || runtime.availability == nil || (choice == .claudeCode && runtime.isSigningIn))
                     .accessibilityIdentifier("suggestions.test")
                 if let summary = runtime.test.summary {
                     Text(summary).foregroundStyle(isFailure ? Color.red : Color.primary).textSelection(.enabled).accessibilityIdentifier("suggestions.test.result")
