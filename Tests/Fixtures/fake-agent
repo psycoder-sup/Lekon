@@ -22,6 +22,8 @@ FAKE_AGENT_STATE names a marker file. With it, rate_limited and crash misbehave 
 FAKE_AGENT_RETRY_SECONDS is the rate-limit delay the fake states, relative to now.
 FAKE_AGENT_IGNORE_SIGNALS=1 ignores SIGINT and SIGTERM.
 FAKE_AGENT_VERSION and FAKE_AGENT_VERSION_DELAY shape the --version reply.
+FAKE_AGENT_AUTH_STATE names the synthetic sign-in marker, created by auth login.
+FAKE_AGENT_LOGIN_EXIT overrides the auth login exit code.
 FAKE_AGENT_LOG receives one JSON line per spawn, helper, request start, request end, and stated retry time.
 The codex mode supports ok, slow, malformed, not_signed_in, rate_limited, and error, which replays FAKE_AGENT_RESULT as one event.
 """
@@ -59,8 +61,19 @@ def result(**fields):
     emit({"type": "result", "subtype": "success", "is_error": False, **fields})
 
 
-note("spawn", arguments=sys.argv[1:], cwd=os.getcwd(), environment=sorted(os.environ.keys()), codexHome=os.environ.get("CODEX_HOME"))
 scenario = os.environ.get("FAKE_AGENT_SCENARIO", "ok")
+auth_state = os.environ.get("FAKE_AGENT_AUTH_STATE")
+if sys.argv[1:] in (["auth", "status"], ["auth", "login"]):
+    note(sys.argv[2], executable=sys.argv[0], cwd=os.getcwd(), home=os.environ.get("HOME"), environment=sorted(os.environ.keys()))
+    if sys.argv[2] == "status":
+        signed_in = os.path.exists(auth_state) if auth_state else scenario != "not_signed_in"
+        print(json.dumps({"loggedIn": signed_in}))
+        sys.exit(0 if signed_in else 1)
+    status = int(os.environ.get("FAKE_AGENT_LOGIN_EXIT", "0"))
+    if status == 0 and auth_state:
+        open(auth_state, "w").close()
+    sys.exit(status)
+note("spawn", arguments=sys.argv[1:], cwd=os.getcwd(), environment=sorted(os.environ.keys()), codexHome=os.environ.get("CODEX_HOME"))
 marker = os.environ.get("FAKE_AGENT_STATE")
 if scenario in ("rate_limited", "crash") and marker:
     if os.path.exists(marker):

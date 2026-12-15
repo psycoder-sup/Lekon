@@ -230,7 +230,11 @@ for it like any other inbox item.
   object. Lekon validates that object and stores it as a proposal. The agent
   never writes to the store.
 - The user signs in through the vendor's own flow, in the vendor's own binary.
-  Lekon has no login button and starts no login.
+  For Claude Code, a user who is signed out can choose **Sign in to Claude
+  Code** in Settings → Suggestions. Lekon opens the selected binary's
+  `auth login` in Terminal with the same sanitized environment as Suggestions,
+  then checks that binary's `auth status` after a successful exit. The
+  button is the only way Lekon starts the command.
 - Lekon never reads, stores, or forwards credentials or session tokens. It does
   not read the vendor's credential files or keychain entries and does not set
   token environment variables.

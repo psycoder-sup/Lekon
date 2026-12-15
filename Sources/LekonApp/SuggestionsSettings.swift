@@ -141,7 +141,10 @@ struct AvailabilityDisplay: Equatable {
         case .notInstalled:
             return AvailabilityDisplay(tone: .problem, headline: "Not installed", detail: "Lekon could not find \(choice.label). Install it, or choose its location.", path: nil, version: nil, offersChoose: true)
         case .notSignedIn:
-            return AvailabilityDisplay(tone: .warning, headline: "Not signed in", detail: "Run \(choice.backend?.executable ?? "the agent") in Terminal and sign in, then press Test.", path: nil, version: nil, offersChoose: true)
+            let detail = choice == .claudeCode
+                ? "Finish sign-in in Terminal or your browser. Use Test to check again."
+                : "Run \(choice.backend?.executable ?? "the agent") in Terminal and sign in, then press Test."
+            return AvailabilityDisplay(tone: .warning, headline: "Not signed in", detail: detail, path: nil, version: nil, offersChoose: true)
         case .unsupportedVersion(let version):
             return AvailabilityDisplay(tone: .warning, headline: "Unsupported version", detail: "Version \(version) is older than the minimum, \(minimumVersion). Update \(choice.label), then press Test.", path: nil, version: version, offersChoose: true)
         case .failed(let tail):
@@ -173,6 +176,7 @@ enum SuggestionsTestState: Equatable {
     static func failure(_ error: ProposalEngine.SuggestError, choice: SuggestionsChoice, minimumVersion: String) -> SuggestionsTestState {
         switch error {
         case .superseded: .idle
+        case .unavailable(.notSignedIn) where choice == .claudeCode: .failed("Sign in to Claude Code, then press Test.")
         case .unavailable(let availability):
             .failed(AvailabilityDisplay.make(choice: choice, availability: availability, minimumVersion: minimumVersion).detail ?? "The agent is not available.")
         case .rateLimited(let until):
